@@ -1,0 +1,19 @@
+import type { Request, Response } from "express";
+import { created, ok } from "../../shared/response.js";
+import * as service from "./service.js";
+
+export async function signup(req: Request, res: Response): Promise<void> {
+  const result = await service.signup(req.body);
+  created(res, result);
+}
+
+export async function verify(req: Request, res: Response): Promise<void> {
+  const token = String(req.query.token ?? "");
+  await service.verifyEmail(token);
+  ok(res, { verified: true });
+}
+
+export async function login(req: Request, res: Response): Promise<void> {
+  const result = await service.login(req.body);
+  ok(res, result);
+}

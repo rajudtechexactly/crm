@@ -1,0 +1,37 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(here, "../../.env") });
+dotenv.config({ path: path.resolve(here, "../../../../.env") });
+
+function req(key: string, fallback?: string): string {
+  const v = process.env[key] ?? fallback;
+  if (v === undefined) throw new Error(`Missing env var: ${key}`);
+  return v;
+}
+
+export const config = {
+  env: process.env.NODE_ENV ?? "development",
+  apiPort: Number(process.env.API_PORT ?? 4000),
+  appUrl: req("APP_URL", "http://localhost:5173"),
+  apiUrl: req("API_URL", "http://localhost:4000"),
+  corsOrigin: req("CORS_ORIGIN", "http://localhost:5173"),
+  databaseUrl: req("DATABASE_URL", "postgres://crm:crm@localhost:5432/crm"),
+  bcryptRounds: Number(process.env.BCRYPT_ROUNDS ?? 12),
+  verifyTokenTtlHours: Number(process.env.VERIFY_TOKEN_TTL_HOURS ?? 24),
+  jwt: {
+    accessSecret: req("JWT_ACCESS_SECRET", "dev-access-secret-change-me"),
+    accessTtl: process.env.ACCESS_TTL ?? "7d",
+  },
+  smtp: {
+    host: process.env.SMTP_HOST ?? "",
+    port: Number(process.env.SMTP_PORT ?? 2525),
+    user: process.env.SMTP_USER ?? "",
+    pass: process.env.SMTP_PASS ?? "",
+    from: process.env.EMAIL_FROM ?? "CRM <no-reply@crm.local>",
+  },
+} as const;
+
+export const isTest = config.env === "test";

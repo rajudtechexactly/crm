@@ -1,0 +1,24 @@
+{
+  "name": "crm-saas",
+  "version": "0.0.1",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "api:dev": "npm -w @crm/api run dev",
+    "api:test": "npm -w @crm/api run test",
+    "web:dev": "npm -w @crm/web run dev",
+    "db:migrate": "npm -w @crm/db run migrate",
+    "db:rollback": "npm -w @crm/db run rollback",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4"
+  },
+  "optionalDependencies": {
+    "@esbuild/win32-x64": "0.27.7"
+  }
+}

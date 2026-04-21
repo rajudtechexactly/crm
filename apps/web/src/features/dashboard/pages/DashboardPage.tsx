@@ -1,0 +1,74 @@
+import { Link } from "react-router-dom";
+import { Building2, Inbox, Receipt, Users } from "lucide-react";
+import { Card } from "@/shared/ui/Card";
+import { useAuthStore } from "@/shared/auth/store";
+
+const quickActions = [
+  { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: true },
+  { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: true },
+  { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
+  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true },
+];
+
+export function DashboardPage() {
+  const user = useAuthStore((s) => s.user);
+  const firstName = user?.email.split("@")[0] ?? "there";
+
+  return (
+    <div className="mx-auto max-w-5xl px-6 py-10">
+      <header className="mb-8">
+        <p className="text-xs font-medium uppercase tracking-wide text-brand-600">
+          Workspace
+        </p>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+          Hello, {firstName} 👋
+        </h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Your dashboard will light up as you add leads and invoices.
+        </p>
+      </header>
+
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {quickActions.map((a) => (
+          <Link
+            key={a.to}
+            to={a.to}
+            onClick={(e) => a.disabled && e.preventDefault()}
+            className={
+              a.disabled
+                ? "pointer-events-none opacity-60"
+                : "transition-transform hover:-translate-y-0.5"
+            }
+          >
+            <Card className="h-full p-5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+                  <a.icon className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium">{a.label}</div>
+                  <div className="text-xs text-slate-500">{a.desc}</div>
+                </div>
+              </div>
+              {a.disabled && (
+                <div className="mt-4 text-xs font-medium text-slate-400">
+                  Coming soon
+                </div>
+              )}
+            </Card>
+          </Link>
+        ))}
+      </section>
+
+      <section className="mt-10">
+        <Card className="p-8 text-center">
+          <h2 className="text-lg font-medium">Nothing to show yet</h2>
+          <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
+            Once you add leads, deals and invoices, they'll appear here as KPIs and
+            recent activity.
+          </p>
+        </Card>
+      </section>
+    </div>
+  );
+}

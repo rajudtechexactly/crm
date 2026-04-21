@@ -1,0 +1,50 @@
+import { z } from "zod";
+
+export const signupSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+  password: z
+    .string()
+    .min(10, "At least 10 characters")
+    .regex(/[a-z]/, "Must include a lowercase letter")
+    .regex(/[A-Z]/, "Must include an uppercase letter")
+    .regex(/[0-9]/, "Must include a digit"),
+  orgName: z
+    .string()
+    .trim()
+    .min(3, "At least 3 characters")
+    .max(80, "At most 80 characters"),
+});
+
+export type SignupInput = z.infer<typeof signupSchema>;
+
+export type SignupResponse = {
+  userId: string;
+  tenantId: string;
+};
+
+export const verifyTokenSchema = z.object({
+  token: z.string().min(10),
+});
+
+export type VerifyTokenInput = z.infer<typeof verifyTokenSchema>;
+
+export type Role = "OWNER" | "ADMIN" | "MEMBER";
+
+export const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+  password: z.string().min(1, "Password is required"),
+});
+
+export type LoginInput = z.infer<typeof loginSchema>;
+
+export type CurrentUser = {
+  id: string;
+  email: string;
+  role: Role;
+  tenantId: string;
+};
+
+export type LoginResponse = {
+  accessToken: string;
+  user: CurrentUser;
+};

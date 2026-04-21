@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+apps/*/node_modules/
+packages/*/node_modules/
+
+# Build output
+dist/
+build/
+apps/*/dist/
+apps/*/build/
+packages/*/dist/
+packages/*/build/
+
+# Vite
+apps/web/.vite/
+apps/web/dist-ssr/
+
+# Prisma
+packages/db/node_modules/.prisma/
+
+# Environment
+.env
+.env.local
+.env.*.local
+apps/*/.env
+apps/*/.env.local
+packages/*/.env
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Coverage
+coverage/
+apps/*/coverage/
+packages/*/coverage/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Tooling caches
+.turbo/
+.next/
+.cache/

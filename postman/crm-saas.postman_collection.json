@@ -1,0 +1,101 @@
+{
+  "info": {
+    "name": "CRM SaaS",
+    "description": "CRM + Invoice SaaS — API collection. Folders mirror EPICs from jira-stories.md. Add requests to the correct EPIC folder as each story ships.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_postman_id": "crm-saas-00000000"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000", "type": "string" },
+    { "key": "verifyToken", "value": "", "type": "string" }
+  ],
+  "auth": { "type": "noauth" },
+  "item": [
+    {
+      "name": "EPIC 1 — Authentication",
+      "description": "Signup, verify, login, logout, refresh, forgot/reset password, invites.",
+      "item": [
+        {
+          "name": "Signup (1.1+2.1)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/signup", "host": ["{{baseUrl}}"], "path": ["auth", "signup"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"owner@example.com\",\n  \"password\": \"Aa1bcdefghij\",\n  \"orgName\": \"Acme Co\"\n}"
+            },
+            "description": "Creates tenant + OWNER user in one tx, emails a verify link.\n\nAC:\n- 201 on success with { tenantId, userId }\n- 409 EMAIL_IN_USE on duplicate\n- 400 VALIDATION_ERROR on invalid fields"
+          },
+          "response": []
+        },
+        {
+          "name": "Verify Email (1.1+2.1)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/verify?token={{verifyToken}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "verify"],
+              "query": [{ "key": "token", "value": "{{verifyToken}}" }]
+            },
+            "description": "Activates a user by verification token (set `verifyToken` from the email link).\n\nAC:\n- 200 { verified: true }\n- 410 TOKEN_EXPIRED / TOKEN_ALREADY_USED\n- 400 TOKEN_INVALID"
+          },
+          "response": []
+        },
+        {
+          "name": "Login (1.2+1.4)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  if (body && body.success && body.data && body.data.accessToken) {",
+                  "    pm.environment.set('accessToken', body.data.accessToken);",
+                  "    if (body.data.user && body.data.user.tenantId) {",
+                  "      pm.environment.set('tenantId', body.data.user.tenantId);",
+                  "    }",
+                  "  }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/login", "host": ["{{baseUrl}}"], "path": ["auth", "login"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"owner@example.com\",\n  \"password\": \"Aa1bcdefghij\"\n}"
+            },
+            "description": "Issues an access token (7d). Auto-saved to `{{accessToken}}` via the Tests script. Use it as `Authorization: Bearer {{accessToken}}` on every other request.\n\nAC:\n- 200 { accessToken, user }\n- 401 INVALID_CREDENTIALS (same message for wrong pw and unknown email — no enumeration)\n- 403 EMAIL_NOT_VERIFIED if signup not confirmed\n- 400 VALIDATION_ERROR on bad input"
+          },
+          "response": []
+        }
+      ]
+    },
+    { "name": "EPIC 2 — Multi-Tenancy", "item": [] },
+    { "name": "EPIC 3 — CRM (Leads & Contacts)", "item": [] },
+    { "name": "EPIC 4 — Invoice", "item": [] },
+    { "name": "EPIC 5 — Admin Panel", "item": [] },
+    { "name": "EPIC 6 — System (Validation & Errors)", "item": [] },
+    { "name": "EPIC 7 — CRM (Deals)", "item": [] },
+    { "name": "EPIC 8 — Payments", "item": [] },
+    { "name": "EPIC 9 — Notifications", "item": [] },
+    { "name": "EPIC 10 — System Refinements", "item": [] },
+    { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
+    { "name": "EPIC 12 — Chat", "item": [] },
+    { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },
+    { "name": "EPIC 14 — Analytics", "item": [] },
+    { "name": "EPIC 15 — Microservices", "item": [] },
+    { "name": "EPIC 16 — CRM Automation", "item": [] },
+    { "name": "EPIC 17 — Advanced RBAC", "item": [] },
+    { "name": "EPIC 18 — Performance", "item": [] },
+    { "name": "EPIC 19 — System Hardening", "item": [] }
+  ]
+}

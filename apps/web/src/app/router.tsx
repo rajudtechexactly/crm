@@ -1,0 +1,70 @@
+import { createBrowserRouter, Navigate } from "react-router-dom";
+import { SignupPage } from "@/features/auth/pages/SignupPage";
+import { VerifyEmailPage } from "@/features/auth/pages/VerifyEmailPage";
+import { LoginPage } from "@/features/auth/pages/LoginPage";
+import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
+import { AppShell } from "./AppShell";
+import { RequireAuth } from "./RequireAuth";
+import { RedirectIfAuthed } from "./RedirectIfAuthed";
+
+function Placeholder({ title }: { title: string }) {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center">
+      <div className="text-center">
+        <h1 className="text-xl font-semibold">{title}</h1>
+        <p className="mt-2 text-sm text-slate-500">Coming soon in a later story.</p>
+      </div>
+    </div>
+  );
+}
+
+export const router = createBrowserRouter([
+  {
+    path: "/signup",
+    element: (
+      <RedirectIfAuthed>
+        <SignupPage />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    path: "/login",
+    element: (
+      <RedirectIfAuthed>
+        <LoginPage />
+      </RedirectIfAuthed>
+    ),
+  },
+  { path: "/verify-email", element: <VerifyEmailPage /> },
+  {
+    path: "/forgot-password",
+    element: (
+      <RedirectIfAuthed>
+        <Placeholder title="Forgot password (Story 1.3)" />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    path: "/resend-verification",
+    element: (
+      <RedirectIfAuthed>
+        <Placeholder title="Resend verification" />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    element: (
+      <RequireAuth>
+        <AppShell />
+      </RequireAuth>
+    ),
+    children: [
+      { path: "/", element: <DashboardPage /> },
+      { path: "/leads", element: <Placeholder title="Leads (Story 3.1+3.2+3.4)" /> },
+      { path: "/contacts", element: <Placeholder title="Contacts (Story 3.3)" /> },
+      { path: "/invoices", element: <Placeholder title="Invoices (Story 4.x)" /> },
+      { path: "/settings/tenant", element: <Placeholder title="Tenant settings (Story 2.4)" /> },
+    ],
+  },
+  { path: "*", element: <Navigate to="/" replace /> },
+]);
