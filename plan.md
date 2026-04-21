@@ -26,64 +26,66 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `1.5` · **Epic:** Authentication · **Priority / Points:** `P0 | 5`
-**Title:** RBAC: Role & Permission Model
-**Description:** Roles `OWNER`, `ADMIN`, `MEMBER` per tenant. Middleware enforces role on routes. Signup creator → `OWNER`.
+**Jira ID:** `1.6` · **Epic:** Authentication · **Priority / Points:** `P1 | 5`
+**Title:** Invite Team Member
+**Description:** OWNER/ADMIN invites users by email; invitee accepts to join the tenant with the assigned role.
 **Acceptance Criteria:**
-- Given a user with `MEMBER` role, When they call an `ADMIN`-only endpoint, Then 403 is returned.
-- Given an `OWNER`, When they invite a user, Then role can be assigned at invite time.
-- Given seed data, When a tenant is created, Then the creator is auto-assigned `OWNER`.
+- Given an OWNER, When they submit email + role, Then an invite token is emailed.
+- Given a valid invite token, When invitee signs up, Then they join the existing tenant (no new tenant created).
+- Given an expired invite (>7d), When used, Then it is rejected.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 1.1+2.1 done (`Role` enum + `createWithOwner` already assigns `OWNER`), 1.2+1.4 done (`requireAuth` + JWT carries `role`).
-- **Migrations:** none — `users.role` enum (`OWNER/ADMIN/MEMBER`) already exists.
-- **Env:** none new.
-- **New endpoints:** `GET /auth/me` (requireAuth) for the current user · example ADMIN-only route wired to prove the 403 path (e.g., `GET /admin/ping`).
-- **FE:** `useRole()` hook + `<RoleGate minRole="ADMIN">` component · axios 403 → toast "You don't have permission for that" · topbar already shows `user.role`.
+- **Deps:** 1.1+2.1, 1.2+1.4, 1.5 done — RBAC primitives (`requireRole`), `EmailService`, `AuthLayout` all available.
+- **Migrations:** `invites(id, tenant_id, email, role, token_hash UNIQUE, invited_by_user_id, expires_at, used_at?, created_at)`.
+- **Env:** `INVITE_TTL_DAYS=7` (new, defaults to 7).
+- **New endpoints:** `POST /users/invite` (requireAuth + ADMIN) · `GET /auth/invite-info?token=` (public preview) · `POST /auth/accept-invite` (public → creates user + auto-login).
+- **FE routes:** `/accept-invite?token=` (public, `RedirectIfAuthed`) · "Invite teammate" dashboard card → modal, gated with `RoleGate minRole="ADMIN"`.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | none |
-| API | `shared/rbac.ts` (role rank helper) · `shared/middleware/requireRole.ts` · `modules/auth/{controller,routes}.ts` (add `/auth/me`) · `modules/admin/routes.ts` (demo admin-only ping) |
-| Tests | `apps/api/shared/middleware/requireRole.test.ts` · assertion in `signup.test.ts` that creator role is `OWNER` |
-| FE | `apps/web/src/shared/auth/useRole.ts` · `apps/web/src/shared/ui/RoleGate.tsx` · `shared/api/client.ts` (403 → toast) · sidebar/nav uses `RoleGate` to hide ADMIN-only links for MEMBER |
-| Types | `packages/shared-types/auth.ts` — `hasRole(actual, min)` helper; `Role` already exported |
-| Postman | EPIC 1 folder: `Me (protected)` · `Admin ping (403 demo)` |
+| DB | `packages/db/prisma/schema.prisma` — add `Invite` · `prisma migrate dev --name invites` |
+| API | `apps/api/modules/users/{service,controller,routes,schema}.ts` · `modules/auth/{service,controller,routes}.ts` (add `accept-invite` + `invite-info`) · `shared/email/templates.ts` (add `invite`) |
+| Tests | `apps/api/modules/users/invite.test.ts` · `apps/api/modules/auth/accept-invite.test.ts` |
+| FE | `apps/web/src/features/team/{components/InviteMemberDialog,api/useInvite,schema}.tsx` · `apps/web/src/features/auth/{pages/AcceptInvite,api/useAcceptInvite,api/useInviteInfo,schema}.tsx` |
+| Types | `packages/shared-types/auth.ts` — `inviteSchema`, `acceptInviteSchema`, `InviteInfo` |
+| Postman | EPIC 1 folder: `Invite`, `Invite info`, `Accept Invite` |
 
 ## 4. Implementation Steps
 **BE:**
-1. `shared/rbac.ts`: rank map `{MEMBER:1, ADMIN:2, OWNER:3}` · `isAtLeast(actual, min): boolean` · `hasRole` exported via shared-types.
-2. `shared/middleware/requireRole.ts`: factory `requireRole(min: Role)` → reads `req.context.role` (set by `requireAuth`), throws `Errors.forbidden('FORBIDDEN','Requires role X or higher')` if rank insufficient. Composes: `[requireAuth, requireRole('ADMIN')]`.
-3. `GET /auth/me` (requireAuth) → returns the `CurrentUser` payload from the store; used by FE as a session-sanity ping.
-4. Stand up a tiny `modules/admin/routes.ts` with `GET /admin/ping` guarded by `[requireAuth, requireRole('ADMIN')]` — exists to prove AC 1 with an integration test and to slot later admin endpoints (Story 5.1 etc.) into the same module.
-5. Tests: MEMBER hitting admin-only → 403 with `FORBIDDEN` · OWNER hitting same → 200 · unauthenticated → 401 · signup.test.ts already asserts creator's role is `OWNER` (AC 3 — verify / extend).
+1. Prisma: `Invite { id, tenantId, email, role Role, tokenHash @unique, invitedByUserId, expiresAt, usedAt?, createdAt }` + `migrate dev`.
+2. `UsersService.invite(ctx, {email, role})`: validate — ADMIN cannot invite OWNER (only OWNER can) → 403 `CANNOT_INVITE_OWNER`; email already in tenant → 409 `ALREADY_MEMBER`; generate 32B hex, store SHA-256 hash (TTL from `INVITE_TTL_DAYS`), email `invite` template with raw link `${APP_URL}/accept-invite?token=…`.
+3. `AuthService.getInviteInfo(token)`: SHA-256 lookup → 410 if missing/used/expired; return `{email, role, tenantName, invitedBy}` for FE preview.
+4. `AuthService.acceptInvite(token, password)`: SHA-256 lookup → 410 if missing/used/expired; tx: create user `{ tenantId, email, passwordHash: bcrypt(password,12), role, isVerified: true }`, mark invite `usedAt`, revoke sibling open invites for same email+tenant; sign access JWT; return `{accessToken, user}`.
+5. Zod: `inviteSchema {email, role ∈ [OWNER, ADMIN, MEMBER]}` · `acceptInviteSchema {token, password}` (same password rule as signup).
+6. Routes: `POST /users/invite` → `[requireAuth, requireRole('ADMIN'), validate, handler]` · `GET /auth/invite-info` (public) · `POST /auth/accept-invite` (public, auth-limited).
+7. New `invite` email template — brand button, inviter name, tenant name, role badge, "Accept invitation" CTA.
+8. Tests: OWNER invites ADMIN/MEMBER · ADMIN invites MEMBER · ADMIN invites OWNER → 403 · MEMBER invites → 403 · duplicate email in tenant → 409 · accept valid → user created, `isVerified=true`, `tenant_id` matches · accept expired/used → 410.
 
 **FE:**
-1. `useRole(min: Role): boolean` — reads `user.role` from auth store, returns `isAtLeast` check.
-2. `<RoleGate minRole="ADMIN">` — renders children only if `useRole(min)` passes; optional `fallback` prop.
-3. Sidebar / topbar: wrap ADMIN-only nav items (e.g., "Invite teammate", "Tenant settings") in `RoleGate` so MEMBER users never see them.
-4. axios 403 handling: global interceptor branch → `toast.error("You don't have permission for that.")` (in addition to throwing the typed `ApiClientError`, so pages can still handle locally if needed).
-5. Topbar already displays `user.role` — keep. Optionally add a small role-tinted badge (OWNER=indigo, ADMIN=amber, MEMBER=slate).
+1. `InviteMemberDialog` (shadcn-style Radix Dialog) triggered from dashboard card "Invite teammate" (wrapped in `RoleGate minRole='ADMIN'`). Form: email + role select (OWNER option disabled unless current user is OWNER). On submit → toast + close.
+2. `AcceptInvitePage` (uses `AuthLayout`): on mount fetch `/auth/invite-info?token=`; show tenant name + role badge + email; render password + confirm form with `PasswordStrength`; submit → auto-login via `setSession(remember=true)` → redirect `/`.
+3. `useInvite`, `useInviteInfo`, `useAcceptInvite` hooks. Map `CANNOT_INVITE_OWNER` / `ALREADY_MEMBER` / `TOKEN_*` codes to friendly toasts.
+4. Wrap `/accept-invite` in `RedirectIfAuthed` — if already signed in, show CTA to sign out first rather than silently joining the wrong tenant.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `requireRole.test.ts::MEMBER on admin-only route returns 403 FORBIDDEN` + `::OWNER passes` |
-| 2 | RBAC model supports role-on-invite (Zod + `Role` type exported, `requireRole('OWNER')` guards the invite route) — end-to-end proof ships with Story 1.6 |
-| 3 | `signup.test.ts::creates tenant + user with role=OWNER` (assertion already exists; tightened to check rank, not just string) |
+| 1 | `invite.test.ts::OWNER can invite with email + role — token row stored + invite email sent` |
+| 2 | `accept-invite.test.ts::valid token creates user in existing tenant with invited role, no new tenant created` |
+| 3 | `accept-invite.test.ts::expired token returns 410 TOKEN_EXPIRED` |
 
 ## 6. Definition of Done
-**BE:** 3/3 AC · central rank helper (no string-compare `role === 'ADMIN'` anywhere outside `rbac.ts`) · `requireRole` composes with `requireAuth` · 403 returns `FORBIDDEN` envelope · lint/types/tests green.
-**FE:** `useRole` + `RoleGate` wrap every ADMIN-only nav item · global 403 toast · topbar role badge · mobile@360 · zero console warnings.
-**Ship:** manual smoke (login as OWNER → `/admin/ping` 200 → temporarily flip user's `role` to `MEMBER` in DB, refresh token, re-hit → 403 + toast) · Postman `Me` + `Admin ping` under EPIC 1 · PR linked to Jira `1.5`.
+**BE:** 3/3 AC · `requireRole('ADMIN')` guards `POST /users/invite` · OWNER-privilege check in service (ADMIN cannot invite OWNER) · duplicate-in-tenant guard (409 `ALREADY_MEMBER`) · SHA-256 hash at rest, raw token only in email · 7d TTL · invitee is `isVerified=true` (email proven via link click) · sibling-invite revoke on accept · lint/types/tests green.
+**FE:** `InviteMemberDialog` behind `RoleGate(ADMIN)` (role select disables OWNER unless current user is OWNER) · `AcceptInvitePage` with tenant/role preview + password strength meter · typed error-code mapping to toasts · auto-login on accept + redirect `/` · `/accept-invite` guarded by `RedirectIfAuthed` with "sign out first" CTA when already authed · mobile@360.
+**Ship:** manual smoke (OWNER invites a new email → inbox → click link → preview tenant+role → set password → lands on `/` in the same tenant with correct role) · Postman `Invite` + `Invite info` + `Accept Invite` added · PR linked to Jira `1.6`.
 
 ## 7. Notes / Decisions
-- **Role rank:** OWNER(3) > ADMIN(2) > MEMBER(1). All gating uses `isAtLeast`; no scattered string equality.
-- **Route composition:** `router.get('/thing', requireAuth, requireRole('ADMIN'), handler)` is the canonical pattern — copy it on every protected route from Story 2.4 onward.
-- **AC 2 is enabled here, proved in Story 1.6:** the invite flow will validate `{ email, role }` and guard with `requireRole('ADMIN')`; this story delivers the primitives.
-- **Creator → OWNER** was already implemented in Story 1.1+2.1 (`createWithOwner`); this story adds the *enforcement* layer for everything else.
-- **Future (Story 17):** custom per-tenant roles + field-level perms will extend this with a permission matrix. For now, three fixed roles are sufficient.
-- JWT carries `role` at issue time; rotating a user's role requires them to re-login (stateless trade-off). Acceptable for MVP.
+- **Privilege rule:** OWNER can invite any role · ADMIN can invite ADMIN or MEMBER only. Enforced in `UsersService.invite` (defense in depth — `requireRole('ADMIN')` is the outer gate).
+- **Email normalized** to lowercase at Zod parse; duplicate check compares normalized forms.
+- **Invitee is verified on accept** — clicking the email link proves ownership, so no separate verify flow.
+- **Sibling-invite revoke on accept** — mirrors the password-reset pattern: older open invites for the same email+tenant are marked used to avoid stale links.
+- **Signup vs. accept-invite:** `POST /auth/signup` creates a *new tenant* (creator=OWNER); `POST /auth/accept-invite` creates a *user in an existing tenant* with the invite's role. Different endpoints, different invariants.
+- **Future:** list pending invites, resend, revoke — ship with team-management UI (2.4 / follow-up).

@@ -4,6 +4,7 @@ import { VerifyEmailPage } from "@/features/auth/pages/VerifyEmailPage";
 import { LoginPage } from "@/features/auth/pages/LoginPage";
 import { ForgotPasswordPage } from "@/features/auth/pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/features/auth/pages/ResetPasswordPage";
+import { AcceptInvitePage } from "@/features/auth/pages/AcceptInvitePage";
 import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
@@ -51,6 +52,14 @@ export const router = createBrowserRouter([
     element: (
       <RedirectIfAuthed>
         <ResetPasswordPage />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    path: "/accept-invite",
+    element: (
+      <RedirectIfAuthed>
+        <AcceptInvitePage />
       </RedirectIfAuthed>
     ),
   },

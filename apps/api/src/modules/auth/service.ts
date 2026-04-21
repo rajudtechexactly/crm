@@ -6,8 +6,10 @@ import { AppError, Errors } from "../../shared/errors.js";
 import { config } from "../../shared/config.js";
 import { signAccess } from "../../shared/jwt.js";
 import type {
+  AcceptInviteInput,
   CurrentUser,
   ForgotPasswordInput,
+  InviteInfo,
   LoginInput,
   LoginResponse,
   ResetPasswordInput,
@@ -130,6 +132,94 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
       data: { usedAt: new Date() },
     }),
   ]);
+}
+
+export async function getInviteInfo(rawToken: string): Promise<InviteInfo> {
+  const db = prisma();
+  const row = await db.invite.findUnique({
+    where: { tokenHash: sha256(rawToken) },
+    include: {
+      tenant: { select: { name: true } },
+      invitedBy: { select: { email: true } },
+    },
+  });
+  if (!row) throw new AppError("TOKEN_INVALID", 410, "Invalid invite link");
+  if (row.usedAt) {
+    throw new AppError("TOKEN_ALREADY_USED", 410, "Invite already accepted");
+  }
+  if (row.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("TOKEN_EXPIRED", 410, "Invite has expired");
+  }
+  return {
+    email: row.email,
+    role: row.role as Role,
+    tenantName: row.tenant.name,
+    invitedBy: row.invitedBy.email,
+  };
+}
+
+export async function acceptInvite(
+  input: AcceptInviteInput,
+): Promise<LoginResponse> {
+  const db = prisma();
+  const row = await db.invite.findUnique({
+    where: { tokenHash: sha256(input.token) },
+  });
+  if (!row) throw new AppError("TOKEN_INVALID", 410, "Invalid invite link");
+  if (row.usedAt) {
+    throw new AppError("TOKEN_ALREADY_USED", 410, "Invite already accepted");
+  }
+  if (row.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("TOKEN_EXPIRED", 410, "Invite has expired");
+  }
+
+  const existing = await db.user.findFirst({
+    where: { tenantId: row.tenantId, email: row.email },
+    select: { id: true },
+  });
+  if (existing) {
+    throw new AppError(
+      "ALREADY_MEMBER",
+      409,
+      "This email is already part of the workspace",
+    );
+  }
+
+  const passwordHash = await bcrypt.hash(input.password, config.bcryptRounds);
+
+  const user = await db.$transaction(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        tenantId: row.tenantId,
+        email: row.email,
+        passwordHash,
+        role: row.role,
+        isVerified: true,
+      },
+    });
+    await tx.invite.update({
+      where: { id: row.id },
+      data: { usedAt: new Date() },
+    });
+    // Sibling revoke: kill all other open invites for same email+tenant.
+    await tx.invite.updateMany({
+      where: {
+        tenantId: row.tenantId,
+        email: row.email,
+        usedAt: null,
+        id: { not: row.id },
+      },
+      data: { usedAt: new Date() },
+    });
+    return created;
+  });
+
+  const accessToken = signAccess({
+    sub: user.id,
+    tenantId: user.tenantId,
+    role: user.role,
+  });
+  return { accessToken, user: toCurrentUser(user) };
 }
 
 export async function getCurrentUser(userId: string): Promise<CurrentUser> {

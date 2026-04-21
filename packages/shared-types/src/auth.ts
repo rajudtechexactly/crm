@@ -78,3 +78,24 @@ export const resetPasswordSchema = z.object({
 });
 
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+export const inviteSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+  role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
+});
+
+export type InviteInput = z.infer<typeof inviteSchema>;
+
+export const acceptInviteSchema = z.object({
+  token: z.string().min(10, "Invalid invite link"),
+  password: passwordRule,
+});
+
+export type AcceptInviteInput = z.infer<typeof acceptInviteSchema>;
+
+export type InviteInfo = {
+  email: string;
+  role: Role;
+  tenantName: string;
+  invitedBy: string;
+};

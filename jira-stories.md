@@ -60,7 +60,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.5 — RBAC: Role & Permission Model
+### Story 1.5 — RBAC: Role & Permission Model (✅ Done!)
 **Description:** Roles `OWNER`, `ADMIN`, `MEMBER` per tenant. Middleware enforces role on routes. Signup creator → `OWNER`.
 **Acceptance Criteria:**
 - Given a user with `MEMBER` role, When they call an `ADMIN`-only endpoint, Then 403 is returned.
@@ -71,7 +71,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.6 — Invite Team Member
+### Story 1.6 — Invite Team Member (✅ Done!)
 **Description:** OWNER/ADMIN invites users by email; invitee accepts to join tenant with assigned role.
 **Acceptance Criteria:**
 - Given an OWNER, When they submit email + role, Then an invite token is emailed.

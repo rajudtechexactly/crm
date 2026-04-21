@@ -33,3 +33,14 @@ export async function me(req: Request, res: Response): Promise<void> {
   const user = await service.getCurrentUser(userId);
   ok(res, { user });
 }
+
+export async function inviteInfo(req: Request, res: Response): Promise<void> {
+  const token = String(req.query.token ?? "");
+  const info = await service.getInviteInfo(token);
+  ok(res, info);
+}
+
+export async function acceptInvite(req: Request, res: Response): Promise<void> {
+  const result = await service.acceptInvite(req.body);
+  ok(res, result);
+}

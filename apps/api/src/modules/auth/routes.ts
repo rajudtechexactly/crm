@@ -9,6 +9,8 @@ import {
   loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
+  acceptInviteSchema,
+  inviteInfoQuerySchema,
 } from "./schema.js";
 import { isTest } from "../../shared/config.js";
 import { requireAuth } from "../../shared/middleware/requireAuth.js";
@@ -62,3 +64,14 @@ authRouter.post(
   asyncHandler(controller.resetPassword),
 );
 authRouter.get("/me", requireAuth, asyncHandler(controller.me));
+authRouter.get(
+  "/invite-info",
+  validate(inviteInfoQuerySchema, "query"),
+  asyncHandler(controller.inviteInfo),
+);
+authRouter.post(
+  "/accept-invite",
+  authLimiter,
+  validate(acceptInviteSchema, "body"),
+  asyncHandler(controller.acceptInvite),
+);
