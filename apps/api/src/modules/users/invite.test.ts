@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import request from "supertest";
 import { createApp } from "../../app.js";
-import { prisma } from "../../shared/db.js";
+// State inspection uses the raw client — tests read rows across tenant contexts.
+import { rawPrisma } from "../../shared/db-escape.js";
 import { createWithOwner } from "../tenants/repo.js";
 import { signAccess } from "../../shared/jwt.js";
 import { memoryEmail } from "../../test/setup.js";
@@ -20,7 +21,7 @@ async function seedInviter(role: Role = "OWNER"): Promise<{
   tenantId: string;
   token: string;
 }> {
-  const db = prisma();
+  const db = rawPrisma();
   const created = await db.$transaction((tx) => createWithOwner(tx, seed));
   await db.user.update({
     where: { id: created.userId },
@@ -46,7 +47,7 @@ describe("POST /users/invite", () => {
     expect(res.status).toBe(201);
     expect(res.body.data.inviteId).toEqual(expect.any(String));
 
-    const invites = await prisma().invite.findMany();
+    const invites = await rawPrisma().invite.findMany();
     expect(invites).toHaveLength(1);
     expect(invites[0]!.tenantId).toBe(tenantId);
     expect(invites[0]!.role).toBe("ADMIN");

@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import request from "supertest";
 import { createApp } from "../../app.js";
-import { prisma } from "../../shared/db.js";
+// Test seeding + state inspection is cross-tenant — use the raw client.
+import { rawPrisma } from "../../shared/db-escape.js";
 import { createWithOwner, sha256 } from "../tenants/repo.js";
 import type { Role } from "@crm/shared-types";
 
@@ -22,7 +23,7 @@ async function seedInvite(opts?: {
   usedAt?: Date;
   raw?: string;
 }): Promise<{ tenantId: string; inviteId: string; raw: string; email: string }> {
-  const db = prisma();
+  const db = rawPrisma();
   const { userId, tenantId } = await db.$transaction((tx) =>
     createWithOwner(tx, owner),
   );
@@ -70,7 +71,7 @@ describe("POST /auth/accept-invite", () => {
     const { tenantId, raw, email } = await seedInvite({ role: "ADMIN" });
     const password = "JoinPass1abcdef";
 
-    const tenantsBefore = await prisma().tenant.count();
+    const tenantsBefore = await rawPrisma().tenant.count();
 
     const res = await request(app)
       .post("/auth/accept-invite")
@@ -85,17 +86,17 @@ describe("POST /auth/accept-invite", () => {
       tenantId,
     });
 
-    const tenantsAfter = await prisma().tenant.count();
+    const tenantsAfter = await rawPrisma().tenant.count();
     expect(tenantsAfter).toBe(tenantsBefore);
 
-    const createdUser = await prisma().user.findFirst({ where: { email } });
+    const createdUser = await rawPrisma().user.findFirst({ where: { email } });
     expect(createdUser).not.toBeNull();
     expect(createdUser!.tenantId).toBe(tenantId);
     expect(createdUser!.role).toBe("ADMIN");
     expect(createdUser!.isVerified).toBe(true);
     expect(await bcrypt.compare(password, createdUser!.passwordHash)).toBe(true);
 
-    const invites = await prisma().invite.findMany();
+    const invites = await rawPrisma().invite.findMany();
     expect(invites[0]!.usedAt).not.toBeNull();
   });
 
@@ -103,7 +104,7 @@ describe("POST /auth/accept-invite", () => {
     const { tenantId, raw, email } = await seedInvite({ role: "ADMIN" });
     // Add a sibling open invite to same email+tenant.
     const sibling = crypto.randomBytes(32).toString("hex");
-    const db = prisma();
+    const db = rawPrisma();
     const inviter = await db.user.findFirst({ where: { email: owner.email } });
     await db.invite.create({
       data: {

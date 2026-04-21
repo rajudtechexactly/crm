@@ -84,7 +84,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 2: Multi-Tenancy
 
-### Story 2.2 + 2.3 — Tenant Context Middleware + Scoped Repository Layer
+### Story 2.2 + 2.3 — Tenant Context Middleware + Scoped Repository Layer (✅ Done!)
 **Description:** Express middleware extracts `tenant_id` from JWT and attaches to `req.context`. A `BaseTenantRepo` class auto-injects `WHERE tenant_id = $1` on every query. Together these are the foundation that prevents cross-tenant data leakage.
 **Acceptance Criteria:**
 - Given an authenticated request, When middleware runs, Then `req.context.tenantId` is populated.

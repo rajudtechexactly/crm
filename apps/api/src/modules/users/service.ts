@@ -55,15 +55,17 @@ export async function invite(ctx: Ctx, input: InviteInput): Promise<{ inviteId: 
   const tokenHash = sha256(rawToken);
   const expiresAt = inviteExpiresAt();
 
+  // `tenantId` is auto-injected by the Prisma extension from the ALS context
+  // (set by the tenantContext middleware). Cast to `never` bypasses Prisma's
+  // strict input-type requirement for `tenantId`.
   const row = await db.invite.create({
     data: {
-      tenantId: ctx.tenantId,
       email: input.email,
       role: input.role,
       tokenHash,
       invitedByUserId: ctx.userId,
       expiresAt,
-    },
+    } as never,
   });
 
   const acceptUrl = `${config.appUrl}/accept-invite?token=${rawToken}`;

@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "../../shared/db.js";
+// Public flows discover a tenant FROM the token, so they must bypass the
+// tenant-scope extension for the invite lookup + the user/invite writes that
+// follow. See shared/db-escape.ts for policy.
+import { rawPrisma } from "../../shared/db-escape.js";
 import { emailService } from "../../shared/email/EmailService.js";
 import { AppError, Errors } from "../../shared/errors.js";
 import { config } from "../../shared/config.js";
@@ -135,8 +139,10 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
 }
 
 export async function getInviteInfo(rawToken: string): Promise<InviteInfo> {
-  const db = prisma();
-  const row = await db.invite.findUnique({
+  // Public endpoint — tenant is discovered FROM the token, so the scoped
+  // client can't be used (no req.context yet). See shared/db-escape.ts.
+  const raw = rawPrisma();
+  const row = await raw.invite.findUnique({
     where: { tokenHash: sha256(rawToken) },
     include: {
       tenant: { select: { name: true } },
@@ -161,8 +167,9 @@ export async function getInviteInfo(rawToken: string): Promise<InviteInfo> {
 export async function acceptInvite(
   input: AcceptInviteInput,
 ): Promise<LoginResponse> {
-  const db = prisma();
-  const row = await db.invite.findUnique({
+  // Public endpoint — see comment in getInviteInfo.
+  const raw = rawPrisma();
+  const row = await raw.invite.findUnique({
     where: { tokenHash: sha256(input.token) },
   });
   if (!row) throw new AppError("TOKEN_INVALID", 410, "Invalid invite link");
@@ -173,7 +180,7 @@ export async function acceptInvite(
     throw new AppError("TOKEN_EXPIRED", 410, "Invite has expired");
   }
 
-  const existing = await db.user.findFirst({
+  const existing = await raw.user.findFirst({
     where: { tenantId: row.tenantId, email: row.email },
     select: { id: true },
   });
@@ -187,7 +194,7 @@ export async function acceptInvite(
 
   const passwordHash = await bcrypt.hash(input.password, config.bcryptRounds);
 
-  const user = await db.$transaction(async (tx) => {
+  const user = await raw.$transaction(async (tx) => {
     const created = await tx.user.create({
       data: {
         tenantId: row.tenantId,
