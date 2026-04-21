@@ -45,6 +45,34 @@
           "response": []
         },
         {
+          "name": "Forgot Password (1.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/forgot-password", "host": ["{{baseUrl}}"], "path": ["auth", "forgot-password"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"owner@example.com\"\n}"
+            },
+            "description": "Requests a password-reset email. Always returns 204 (anti-enumeration — never reveals whether the email is registered).\n\nAC:\n- 204 for any valid email shape\n- 400 VALIDATION_ERROR on bad shape\n- For dev: when SMTP creds are unset, the API logs the reset link to its console — copy the token into `{{resetToken}}` to test the next request."
+          },
+          "response": []
+        },
+        {
+          "name": "Reset Password (1.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/reset-password", "host": ["{{baseUrl}}"], "path": ["auth", "reset-password"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{resetToken}}\",\n  \"password\": \"NewPass1abcdef\"\n}"
+            },
+            "description": "Consumes a reset token and sets the new password.\n\nAC:\n- 200 { reset: true } on valid token + password (sibling tokens revoked)\n- 410 TOKEN_EXPIRED / TOKEN_ALREADY_USED / TOKEN_INVALID\n- 400 VALIDATION_ERROR if password fails policy"
+          },
+          "response": []
+        },
+        {
           "name": "Login (1.2+1.4)",
           "event": [
             {

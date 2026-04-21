@@ -48,3 +48,23 @@ export type LoginResponse = {
   accessToken: string;
   user: CurrentUser;
 };
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+});
+
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+const passwordRule = z
+  .string()
+  .min(10, "At least 10 characters")
+  .regex(/[a-z]/, "Must include a lowercase letter")
+  .regex(/[A-Z]/, "Must include an uppercase letter")
+  .regex(/[0-9]/, "Must include a digit");
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(10, "Invalid reset link"),
+  password: passwordRule,
+});
+
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;

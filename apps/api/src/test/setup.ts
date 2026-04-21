@@ -13,6 +13,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   const db = prisma();
   await db.$transaction([
+    db.passwordResetToken.deleteMany(),
     db.emailVerificationToken.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),

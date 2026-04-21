@@ -3,7 +3,13 @@ import rateLimit from "express-rate-limit";
 import { validate } from "../../shared/middleware/validate.js";
 import { asyncHandler } from "../../shared/middleware/asyncHandler.js";
 import * as controller from "./controller.js";
-import { signupSchema, verifyQuerySchema, loginSchema } from "./schema.js";
+import {
+  signupSchema,
+  verifyQuerySchema,
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+} from "./schema.js";
 import { isTest } from "../../shared/config.js";
 
 export const authRouter = Router();
@@ -41,4 +47,16 @@ authRouter.post(
   authLimiter,
   validate(loginSchema, "body"),
   asyncHandler(controller.login),
+);
+authRouter.post(
+  "/forgot-password",
+  authLimiter,
+  validate(forgotPasswordSchema, "body"),
+  asyncHandler(controller.forgotPassword),
+);
+authRouter.post(
+  "/reset-password",
+  authLimiter,
+  validate(resetPasswordSchema, "body"),
+  asyncHandler(controller.resetPassword),
 );

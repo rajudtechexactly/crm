@@ -26,67 +26,63 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `1.2 + 1.4` · **Epic:** Authentication · **Priority / Points:** `P0 | 5`
-**Title:** Login / Logout (stateless access token)
-**Description:** Stateless JWT auth. Login issues a long-lived (7d) access token returned in JSON. Client persists it in `localStorage` and sends `Authorization: Bearer …` on every request. Logout = client clears storage; no server-side session/refresh row.
+**Jira ID:** `1.3` · **Epic:** Authentication · **Priority / Points:** `P0 | 3`
+**Title:** Forgot Password / Reset Flow
+**Description:** Users request a password reset link and set a new password.
 **Acceptance Criteria:**
-- Given valid credentials, When user logs in, Then a 7d access JWT + user object are returned.
-- Given invalid credentials, When user logs in, Then a generic "invalid credentials" error is returned (no user enumeration).
-- Given an unverified user, When they log in, Then `EMAIL_NOT_VERIFIED` (403) is returned.
-- Given a logged-in user, When they sign out, Then the FE clears the token and redirects to `/login`.
-- Given any protected request with a missing / expired access token, When called, Then 401 is returned and FE clears + redirects to `/login`.
+- Given a registered email, When user submits "forgot password", Then a one-time reset token (1hr expiry) is emailed.
+- Given a valid reset token, When user submits new password, Then password is hashed (bcrypt) and updated.
+- Given an expired/invalid token, When user submits, Then request is rejected.
 
 ---
 
 ## 2. Context Check
-- **Deps:** Story 1.1+2.1 done (`users.is_verified` exists); API Foundation in place.
-- **Migrations:** none (refresh_tokens dropped — see Story 1.5+ for any future session table).
-- **Env:** `JWT_ACCESS_SECRET`, `ACCESS_TTL=7d`.
-- **New endpoints:** `POST /auth/login` (200) only. No `/auth/refresh`, no `/auth/logout`.
-- **FE routes:** `/login` (replace placeholder); post-login redirect → `/`. Logout is FE-only.
+- **Deps:** Stories 1.1+2.1 and 1.2+1.4 done; `EmailService` + `SMTP_*` in place.
+- **Migrations:** `password_reset_tokens(id, user_id, token_hash UNIQUE, expires_at, used_at?, created_at)`.
+- **Env:** `RESET_TOKEN_TTL_HOURS=1` (new, defaults to 1).
+- **New endpoints:** `POST /auth/forgot-password` (always 204 — anti-enumeration), `POST /auth/reset-password` (200 / 410).
+- **FE routes:** `/forgot-password` and `/reset-password?token=` (replace placeholders).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | none (refresh_tokens table dropped) |
-| API | `apps/api/modules/auth/{service,controller,routes,schema}.ts` · `shared/jwt.ts` · `shared/middleware/requireAuth.ts` |
-| Tests | `apps/api/modules/auth/login.test.ts` |
-| FE | `apps/web/src/features/auth/{pages/Login,api/useLogin,api/useLogout,schema}.tsx` · `shared/api/client.ts` (401 → clear + redirect) · `shared/auth/store.ts` (Zustand + `persist` to localStorage) |
-| Types | `packages/shared-types/auth.ts` — `loginSchema`, `LoginResponse`, `CurrentUser` |
-| Postman | EPIC 1 folder: `Login` (auto-saves `{{accessToken}}`) |
+| DB | `packages/db/prisma/schema.prisma` — add `PasswordResetToken` · `prisma migrate dev --name password_reset_tokens` |
+| API | `apps/api/modules/auth/{service,controller,routes,schema}.ts` · `shared/email/templates.ts` (add `reset-password`) |
+| Tests | `apps/api/modules/auth/{forgot-password,reset-password}.test.ts` |
+| FE | `apps/web/src/features/auth/{pages/ForgotPassword,pages/ResetPassword,api/useForgotPassword,api/useResetPassword,schema}.tsx` |
+| Types | `packages/shared-types/auth.ts` — `forgotPasswordSchema`, `resetPasswordSchema` |
+| Postman | EPIC 1 folder: `Forgot Password`, `Reset Password` |
 
 ## 4. Implementation Steps
 **BE:**
-1. `shared/jwt.ts`: `signAccess({sub,tenantId,role})` HS256, TTL from `ACCESS_TTL` (default 7d) · `verifyAccess`.
-2. `AuthService.login(email,pw)`: lookup → bcrypt compare. Missing OR mismatch → `AppError('INVALID_CREDENTIALS',401)` (same message — no enumeration). `!isVerified` → `AppError('EMAIL_NOT_VERIFIED',403)`. Sign access; return `{accessToken, user:{id,email,role,tenantId}}`.
-3. Zod `loginSchema` (email, password min 1). Thin controller. Login rate-limit 10/min/IP (inline).
-4. `requireAuth` middleware: pulls Bearer token, `verifyAccess`, attaches `req.context = {userId,tenantId,role}` for every later protected route.
-5. Tests: happy login · wrong pw / unknown email both → `INVALID_CREDENTIALS` · unverified → `EMAIL_NOT_VERIFIED`.
+1. Prisma: `PasswordResetToken { id, userId, tokenHash @unique, expiresAt, usedAt?, createdAt }` + `migrate dev`.
+2. `AuthService.requestPasswordReset(email)`: find user; if exists → random 32B hex, store SHA-256 hash row (TTL 1h), send `reset-password` template with raw link `${APP_URL}/reset-password?token=…`. **No-op silently if email unknown** (no enumeration). Always 204.
+3. `AuthService.resetPassword(token, newPassword)`: SHA-256 lookup → 410 `TOKEN_INVALID` / `TOKEN_EXPIRED` if missing/`usedAt`/expired. tx: bcrypt(12) → `users.passwordHash`; mark `usedAt`; **revoke all other unused reset tokens for that user** (defense-in-depth).
+4. Add `reset-password` email template with brand-styled HTML + clear link.
+5. Zod `forgotPasswordSchema` (email). `resetPasswordSchema` (token, password — same rules as signup).
+6. Thin controllers, login rate-limit applies to both endpoints.
+7. Tests: known email → 204 + token row + email sent · unknown email → 204 + no row + no email (anti-enum) · valid token sets new bcrypt hash + revokes siblings · expired/used/unknown → 410.
 
 **FE:**
-1. Zustand `authStore` — `{accessToken, user, setSession, clear}` with `persist` middleware → `localStorage` key `crm.auth` (survives page reload, no bootstrap call needed).
-2. `LoginPage`: RHF + Zod → on success `setSession` + redirect to `/`. Map `EMAIL_NOT_VERIFIED` → CTA to `/verify-email`.
-3. axios interceptor: attach `Authorization: Bearer ${accessToken}`; on **401** → `clear()` + redirect `/login` (no retry — stateless tokens, nothing to refresh).
-4. `useLogout` → just `clear()` + redirect `/login`. No backend call.
-5. `RedirectIfAuthed` guards `/login` and `/signup` so authed users bounce to `/`.
+1. `ForgotPasswordPage` (uses `AuthLayout`): RHF + Zod → on success toast "If that email exists, we've sent a reset link" + show "check inbox" state (success regardless of server outcome — anti-enumeration on the client too).
+2. `ResetPasswordPage` (uses `AuthLayout`): read `?token=`, RHF (password + confirmPassword) + Zod (passwords must match), `FieldInput` with show/hide + strength meter (reuse signup component) → on success toast + redirect `/login`. Map `TOKEN_EXPIRED`/`TOKEN_INVALID` to inline error + CTA back to `/forgot-password`.
+3. Wrap both routes in `RedirectIfAuthed`; `LoginPage` "Forgot password?" link already targets `/forgot-password`.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `login.test.ts::returns access token + user on valid credentials` |
-| 2 | `login.test.ts::wrong pw and unknown email both return INVALID_CREDENTIALS (no enumeration)` |
-| 3 | `login.test.ts::unverified user is blocked with EMAIL_NOT_VERIFIED` |
-| 4 | manual smoke — Sign out button → `clear()` + redirect `/login`; localStorage `crm.auth` cleared |
-| 5 | manual smoke — delete localStorage entry, hit `/leads` → 401 → interceptor clears + redirects `/login` |
+| 1 | `forgot-password.test.ts::issues token + sends email for known email; silent 204 for unknown` |
+| 2 | `reset-password.test.ts::valid token sets new bcrypt hash, marks token used, revokes siblings` |
+| 3 | `reset-password.test.ts::expired/used/invalid token returns 410` |
 
 ## 6. Definition of Done
-**BE:** 5/5 AC · constant-time bcrypt compare · no user enumeration · rate-limit login (10/min/IP) · `requireAuth` middleware ready for protected routes · lint/types/tests green · standard envelope.
-**FE:** LoginPage with loading/empty/error · session survives reload via Zustand `persist` · 401 → clear + redirect to `/login` · logout = pure client clear · `RedirectIfAuthed` guards `/login` `/signup` · keyboard-complete · toasts on failures · mobile@360 · zero console warnings.
-**Ship:** manual smoke (login → reload still on dashboard → sign out → can't reach `/` → log back in) · Postman `Login` request added under EPIC 1 (auto-saves `{{accessToken}}`) · PR linked to Jira `1.2+1.4`.
+**BE:** 3/3 AC · always-204 from `/forgot-password` (anti-enumeration) · SHA-256 hash at rest, raw token only in email · bcrypt(12) for new password · sibling reset tokens revoked on use · login rate-limit applies · lint/types/tests green · standard envelope.
+**FE:** ForgotPassword + ResetPassword pages with `AuthLayout` polish · shared Zod (matches signup rules) · password-match validation · password strength meter on reset · toasts on success/error · mobile@360 · zero console warnings · both routes guarded by `RedirectIfAuthed`.
+**Ship:** manual smoke (forgot → inbox → click link → set new pw → login with new pw works → old pw rejected) · Postman `Forgot Password` + `Reset Password` added under EPIC 1 · PR linked to Jira `1.3`.
 
 ## 7. Notes / Decisions
-- **Stateless access-token-only auth** (user choice). No refresh tokens, no httpOnly cookies, no `refresh_tokens` table — all dropped in migration `remove_refresh_tokens`.
-- **Trade-off accepted:** access token persisted in `localStorage` is JS-readable (XSS risk). User explicitly chose simplicity over the cookie/refresh dance.
-- **Token TTL:** 7 days. Tune `ACCESS_TTL` to taste. Server has no revoke list — early "logout everywhere" requires rotating `JWT_ACCESS_SECRET` or adding a denylist later.
-- **Login-gate (from 1.1+2.1 AC 2):** `!isVerified` → `EMAIL_NOT_VERIFIED` (403); FE maps to resend-verification CTA.
-- **`requireAuth` middleware** ships here for reuse by every later protected route.
+- **Anti-enumeration:** `/forgot-password` always returns 204. Never reveal whether an email is registered (server *or* UI copy).
+- **TTL:** 1 hour (per AC) — shorter than verify (24h) since password reset is higher-impact.
+- **Sibling-token revoke** on consumption — if user requests reset twice, only the latest works; older tokens are killed.
+- **No session invalidation on reset** (we're stateless JWT, no revoke list). Future hardening: rotate `JWT_ACCESS_SECRET` for global "log out all sessions", or add a per-user `password_changed_at` claim check in `requireAuth`.
+- Token-hash + TTL pattern mirrors `email_verification_tokens` from Story 1.1+2.1 — both follow the same "hash at rest, raw in email, single-use" recipe.

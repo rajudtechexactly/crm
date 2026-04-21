@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "../../shared/db.js";
 import { emailService } from "../../shared/email/EmailService.js";
@@ -6,8 +7,10 @@ import { config } from "../../shared/config.js";
 import { signAccess } from "../../shared/jwt.js";
 import type {
   CurrentUser,
+  ForgotPasswordInput,
   LoginInput,
   LoginResponse,
+  ResetPasswordInput,
   Role,
   SignupInput,
   SignupResponse,
@@ -70,6 +73,63 @@ export async function verifyEmail(rawToken: string): Promise<{ userId: string }>
   });
 
   return { userId: row.userId };
+}
+
+export async function requestPasswordReset(input: ForgotPasswordInput): Promise<void> {
+  const db = prisma();
+  const user = await db.user.findFirst({ where: { email: input.email } });
+  if (!user) return; // anti-enumeration: silent no-op
+
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(
+    Date.now() + config.resetTokenTtlHours * 60 * 60 * 1000,
+  );
+
+  await db.passwordResetToken.create({
+    data: {
+      userId: user.id,
+      tokenHash: sha256(rawToken),
+      expiresAt,
+    },
+  });
+
+  const resetUrl = `${config.appUrl}/reset-password?token=${rawToken}`;
+  await emailService().send("reset-password", input.email, {
+    resetUrl,
+    ttlHours: config.resetTokenTtlHours,
+  });
+}
+
+export async function resetPassword(input: ResetPasswordInput): Promise<void> {
+  const db = prisma();
+  const row = await db.passwordResetToken.findUnique({
+    where: { tokenHash: sha256(input.token) },
+  });
+  if (!row) throw new AppError("TOKEN_INVALID", 410, "Invalid reset link");
+  if (row.usedAt) {
+    throw new AppError("TOKEN_ALREADY_USED", 410, "Reset link already used");
+  }
+  if (row.expiresAt.getTime() <= Date.now()) {
+    throw new AppError("TOKEN_EXPIRED", 410, "Reset link has expired");
+  }
+
+  const newHash = await bcrypt.hash(input.password, config.bcryptRounds);
+
+  await db.$transaction([
+    db.user.update({
+      where: { id: row.userId },
+      data: { passwordHash: newHash },
+    }),
+    db.passwordResetToken.update({
+      where: { id: row.id },
+      data: { usedAt: new Date() },
+    }),
+    // Sibling revoke: kill all other unused reset tokens for this user.
+    db.passwordResetToken.updateMany({
+      where: { userId: row.userId, usedAt: null, id: { not: row.id } },
+      data: { usedAt: new Date() },
+    }),
+  ]);
 }
 
 export async function login(input: LoginInput): Promise<LoginResponse> {

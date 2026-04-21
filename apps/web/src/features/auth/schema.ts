@@ -2,6 +2,8 @@ export {
   signupSchema,
   verifyTokenSchema,
   loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
 } from "@crm/shared-types";
 export type {
   SignupInput,
@@ -9,4 +11,6 @@ export type {
   LoginInput,
   LoginResponse,
   CurrentUser,
+  ForgotPasswordInput,
+  ResetPasswordInput,
 } from "@crm/shared-types";

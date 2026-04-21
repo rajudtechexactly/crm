@@ -17,3 +17,13 @@ export async function login(req: Request, res: Response): Promise<void> {
   const result = await service.login(req.body);
   ok(res, result);
 }
+
+export async function forgotPassword(req: Request, res: Response): Promise<void> {
+  await service.requestPasswordReset(req.body);
+  res.status(204).end();
+}
+
+export async function resetPassword(req: Request, res: Response): Promise<void> {
+  await service.resetPassword(req.body);
+  ok(res, { reset: true });
+}
