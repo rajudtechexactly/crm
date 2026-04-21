@@ -3,8 +3,17 @@ import rateLimit from "express-rate-limit";
 import { validate } from "../../shared/middleware/validate.js";
 import { asyncHandler } from "../../shared/middleware/asyncHandler.js";
 import * as controller from "./controller.js";
-import { signupSchema, verifyQuerySchema, loginSchema } from "./schema.js";
+import {
+  signupSchema,
+  verifyQuerySchema,
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  acceptInviteSchema,
+  inviteInfoQuerySchema,
+} from "./schema.js";
 import { isTest } from "../../shared/config.js";
+import { requireAuth } from "../../shared/middleware/requireAuth.js";
 
 export const authRouter = Router();
 
@@ -41,4 +50,28 @@ authRouter.post(
   authLimiter,
   validate(loginSchema, "body"),
   asyncHandler(controller.login),
+);
+authRouter.post(
+  "/forgot-password",
+  authLimiter,
+  validate(forgotPasswordSchema, "body"),
+  asyncHandler(controller.forgotPassword),
+);
+authRouter.post(
+  "/reset-password",
+  authLimiter,
+  validate(resetPasswordSchema, "body"),
+  asyncHandler(controller.resetPassword),
+);
+authRouter.get("/me", requireAuth, asyncHandler(controller.me));
+authRouter.get(
+  "/invite-info",
+  validate(inviteInfoQuerySchema, "query"),
+  asyncHandler(controller.inviteInfo),
+);
+authRouter.post(
+  "/accept-invite",
+  authLimiter,
+  validate(acceptInviteSchema, "body"),
+  asyncHandler(controller.acceptInvite),
 );

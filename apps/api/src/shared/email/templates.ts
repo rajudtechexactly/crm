@@ -16,8 +16,57 @@ const verifyEmail: TemplateDef<VerifyEmailPayload> = ({ orgName, verifyUrl }) =>
     </div>`,
 });
 
+type ResetPasswordPayload = { resetUrl: string; ttlHours: number };
+
+const resetPassword: TemplateDef<ResetPasswordPayload> = ({ resetUrl, ttlHours }) => ({
+  subject: "Reset your CRM SaaS password",
+  text: `You requested a password reset.\nReset it here: ${resetUrl}\nThis link expires in ${ttlHours} hour(s). If you didn't request this, ignore this email.`,
+  html: `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+      <h2>Reset your password</h2>
+      <p>We received a request to reset the password on your CRM SaaS account.</p>
+      <p style="margin:24px 0">
+        <a href="${resetUrl}" style="background:#4f46e5;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none">Set a new password</a>
+      </p>
+      <p style="color:#6b7280;font-size:13px">This link expires in ${ttlHours} hour(s).</p>
+      <p style="color:#6b7280;font-size:13px">If you didn't request this, you can safely ignore this email — your password won't change.</p>
+    </div>`,
+});
+
+type InvitePayload = {
+  tenantName: string;
+  invitedBy: string;
+  role: string;
+  acceptUrl: string;
+  ttlDays: number;
+};
+
+const invite: TemplateDef<InvitePayload> = ({
+  tenantName,
+  invitedBy,
+  role,
+  acceptUrl,
+  ttlDays,
+}) => ({
+  subject: `You're invited to join ${tenantName} on CRM SaaS`,
+  text: `${invitedBy} invited you to join ${tenantName} as ${role}.\nAccept: ${acceptUrl}\nThis link expires in ${ttlDays} days.`,
+  html: `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+      <h2>You're invited to ${escape(tenantName)}</h2>
+      <p><strong>${escape(invitedBy)}</strong> invited you to join <strong>${escape(tenantName)}</strong> on CRM SaaS as
+        <span style="background:#eef2ff;color:#4338ca;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600">${escape(role)}</span>.</p>
+      <p style="margin:24px 0">
+        <a href="${acceptUrl}" style="background:#4f46e5;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none">Accept invitation</a>
+      </p>
+      <p style="color:#6b7280;font-size:13px">This link expires in ${ttlDays} days.</p>
+      <p style="color:#6b7280;font-size:13px">If you weren't expecting this email, you can safely ignore it.</p>
+    </div>`,
+});
+
 export const templates = {
   "verify-email": verifyEmail,
+  "reset-password": resetPassword,
+  invite,
 };
 
 export type TemplateName = keyof typeof templates;

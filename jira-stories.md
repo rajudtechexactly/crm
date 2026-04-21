@@ -24,7 +24,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 1: Authentication
 
-### Story 1.1 + 2.1 — User Signup with Tenant Bootstrap & Email Verification (Done)
+### Story 1.1 + 2.1 — User Signup with Tenant Bootstrap & Email Verification (✅ Done!)
 **Description:** New users register with email + password + org name. The signup transaction creates a tenant row, the first user (auto-assigned `OWNER`), and sends an email verification link. Activation completes on click.
 **Acceptance Criteria:**
 - Given a new visitor on the signup page, When they submit valid email + password + org name, Then a `tenants` row (UUID) and a `users` row (linked via `tenant_id`) are created in one transaction, and a verification email is sent.
@@ -36,7 +36,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.2 + 1.4 — Login / Logout / Token Refresh
+### Story 1.2 + 1.4 — Login / Logout / Token Refresh (✅ Done!)
 **Description:** Full session lifecycle — login issues access (15min) + refresh (7d, httpOnly cookie); refresh endpoint rotates access; logout revokes refresh server-side and clears cookie.
 **Acceptance Criteria:**
 - Given valid credentials, When user logs in, Then access (15min) and refresh (7d) tokens are issued; refresh stored in `refresh_tokens` table.
@@ -49,7 +49,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.3 — Forgot Password / Reset Flow
+### Story 1.3 — Forgot Password / Reset Flow (✅ Done!)
 **Description:** Users request a password reset link and set a new password.
 **Acceptance Criteria:**
 - Given a registered email, When user submits "forgot password", Then a one-time reset token (1hr expiry) is emailed.
@@ -60,7 +60,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.5 — RBAC: Role & Permission Model
+### Story 1.5 — RBAC: Role & Permission Model (✅ Done!)
 **Description:** Roles `OWNER`, `ADMIN`, `MEMBER` per tenant. Middleware enforces role on routes. Signup creator → `OWNER`.
 **Acceptance Criteria:**
 - Given a user with `MEMBER` role, When they call an `ADMIN`-only endpoint, Then 403 is returned.
@@ -71,7 +71,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 1.6 — Invite Team Member
+### Story 1.6 — Invite Team Member (✅ Done!)
 **Description:** OWNER/ADMIN invites users by email; invitee accepts to join tenant with assigned role.
 **Acceptance Criteria:**
 - Given an OWNER, When they submit email + role, Then an invite token is emailed.
@@ -84,7 +84,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 2: Multi-Tenancy
 
-### Story 2.2 + 2.3 — Tenant Context Middleware + Scoped Repository Layer
+### Story 2.2 + 2.3 — Tenant Context Middleware + Scoped Repository Layer (✅ Done!)
 **Description:** Express middleware extracts `tenant_id` from JWT and attaches to `req.context`. A `BaseTenantRepo` class auto-injects `WHERE tenant_id = $1` on every query. Together these are the foundation that prevents cross-tenant data leakage.
 **Acceptance Criteria:**
 - Given an authenticated request, When middleware runs, Then `req.context.tenantId` is populated.

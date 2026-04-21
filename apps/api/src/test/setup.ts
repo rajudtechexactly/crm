@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach } from "vitest";
-import { prisma, closeDb } from "../shared/db.js";
+import { closeDb } from "../shared/db.js";
+// Test cleanup is inherently cross-tenant — truncate tables without scoping.
+import { rawPrisma, closeRawDb } from "../shared/db-escape.js";
 import { setEmailService, MemoryEmailService } from "../shared/email/EmailService.js";
 
 export let memoryEmail: MemoryEmailService;
@@ -11,8 +13,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  const db = prisma();
+  const db = rawPrisma();
   await db.$transaction([
+    db.invite.deleteMany(),
+    db.passwordResetToken.deleteMany(),
     db.emailVerificationToken.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),
@@ -23,4 +27,5 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await closeDb();
+  await closeRawDb();
 });

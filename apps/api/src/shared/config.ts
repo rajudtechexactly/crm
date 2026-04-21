@@ -21,6 +21,8 @@ export const config = {
   databaseUrl: req("DATABASE_URL", "postgres://crm:crm@localhost:5432/crm"),
   bcryptRounds: Number(process.env.BCRYPT_ROUNDS ?? 12),
   verifyTokenTtlHours: Number(process.env.VERIFY_TOKEN_TTL_HOURS ?? 24),
+  resetTokenTtlHours: Number(process.env.RESET_TOKEN_TTL_HOURS ?? 1),
+  inviteTtlDays: Number(process.env.INVITE_TTL_DAYS ?? 7),
   jwt: {
     accessSecret: req("JWT_ACCESS_SECRET", "dev-access-secret-change-me"),
     accessTtl: process.env.ACCESS_TTL ?? "7d",

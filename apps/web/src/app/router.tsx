@@ -2,6 +2,9 @@ import { createBrowserRouter, Navigate } from "react-router-dom";
 import { SignupPage } from "@/features/auth/pages/SignupPage";
 import { VerifyEmailPage } from "@/features/auth/pages/VerifyEmailPage";
 import { LoginPage } from "@/features/auth/pages/LoginPage";
+import { ForgotPasswordPage } from "@/features/auth/pages/ForgotPasswordPage";
+import { ResetPasswordPage } from "@/features/auth/pages/ResetPasswordPage";
+import { AcceptInvitePage } from "@/features/auth/pages/AcceptInvitePage";
 import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
@@ -40,7 +43,23 @@ export const router = createBrowserRouter([
     path: "/forgot-password",
     element: (
       <RedirectIfAuthed>
-        <Placeholder title="Forgot password (Story 1.3)" />
+        <ForgotPasswordPage />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    path: "/reset-password",
+    element: (
+      <RedirectIfAuthed>
+        <ResetPasswordPage />
+      </RedirectIfAuthed>
+    ),
+  },
+  {
+    path: "/accept-invite",
+    element: (
+      <RedirectIfAuthed>
+        <AcceptInvitePage />
       </RedirectIfAuthed>
     ),
   },

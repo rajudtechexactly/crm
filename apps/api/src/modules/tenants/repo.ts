@@ -1,8 +1,15 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Role } from "@crm/db";
-import type { Tx } from "../../shared/db.js";
 import { config } from "../../shared/config.js";
+
+/**
+ * Transaction client passed into `createWithOwner` comes from either the
+ * extended Prisma client or the raw one — their tx types diverge at the TS
+ * level (extensions wrap every delegate), so the parameter is typed loosely
+ * to stay compatible with both callers.
+ */
+type Tx = any;
 
 export type CreateWithOwnerInput = {
   orgName: string;

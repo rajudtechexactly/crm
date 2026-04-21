@@ -13,7 +13,9 @@
       "Bash(timeout 15 npx vite --host 127.0.0.1 --port 5173)",
       "Bash(npm run *)",
       "Bash(npm install *)",
-      "Bash(npx tsc *)"
+      "Bash(npx tsc *)",
+      "Bash(npx eslint *)",
+      "Bash(echo \"exit=$?\")"
     ]
   }
 }

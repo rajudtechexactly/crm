@@ -1,35 +1,65 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Building2, Inbox, Receipt, Users } from "lucide-react";
+import { Building2, Inbox, Receipt, UserPlus, Users } from "lucide-react";
+import type { Role } from "@crm/shared-types";
 import { Card } from "@/shared/ui/Card";
+import { Button } from "@/shared/ui/Button";
 import { useAuthStore } from "@/shared/auth/store";
+import { useRole } from "@/shared/auth/useRole";
+import { InviteMemberDialog } from "@/features/team/components/InviteMemberDialog";
+import { RoleGate } from "@/shared/ui/RoleGate";
 
-const quickActions = [
+type QuickAction = {
+  to: string;
+  label: string;
+  icon: typeof Users;
+  desc: string;
+  disabled: boolean;
+  minRole?: Role;
+};
+
+const quickActions: QuickAction[] = [
   { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: true },
   { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: true },
   { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
-  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true },
+  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true, minRole: "ADMIN" },
 ];
 
 export function DashboardPage() {
   const user = useAuthStore((s) => s.user);
   const firstName = user?.email.split("@")[0] ?? "there";
+  const isAdmin = useRole("ADMIN");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const visibleActions = quickActions.filter(
+    (a) => !a.minRole || (a.minRole === "ADMIN" ? isAdmin : true),
+  );
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-10">
-      <header className="mb-8">
-        <p className="text-xs font-medium uppercase tracking-wide text-brand-600">
-          Workspace
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-          Hello, {firstName} 👋
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Your dashboard will light up as you add leads and invoices.
-        </p>
+      <header className="mb-8 flex items-start justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-brand-600">
+            Workspace
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+            Hello, {firstName} 👋
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Your dashboard will light up as you add leads and invoices.
+          </p>
+        </div>
+        <RoleGate minRole="ADMIN">
+          <Button onClick={() => setInviteOpen(true)} className="shrink-0">
+            <UserPlus className="mr-1.5 h-4 w-4" />
+            Invite teammate
+          </Button>
+        </RoleGate>
       </header>
 
+      <InviteMemberDialog open={inviteOpen} onOpenChange={setInviteOpen} />
+
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {quickActions.map((a) => (
+        {visibleActions.map((a) => (
           <Link
             key={a.to}
             to={a.to}

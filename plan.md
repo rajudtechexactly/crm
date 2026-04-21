@@ -26,67 +26,65 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `1.2 + 1.4` · **Epic:** Authentication · **Priority / Points:** `P0 | 5`
-**Title:** Login / Logout (stateless access token)
-**Description:** Stateless JWT auth. Login issues a long-lived (7d) access token returned in JSON. Client persists it in `localStorage` and sends `Authorization: Bearer …` on every request. Logout = client clears storage; no server-side session/refresh row.
+**Jira ID:** `2.2 + 2.3` · **Epic:** Multi-Tenancy · **Priority / Points:** `P0 | 8`
+**Title:** Tenant Context Middleware + Scoped Repository Layer
+**Description:** Express middleware extracts `tenant_id` from JWT and attaches to `req.context`. A `BaseTenantRepo` class auto-injects `WHERE tenant_id = $1` on every query. Together these are the foundation that prevents cross-tenant data leakage.
 **Acceptance Criteria:**
-- Given valid credentials, When user logs in, Then a 7d access JWT + user object are returned.
-- Given invalid credentials, When user logs in, Then a generic "invalid credentials" error is returned (no user enumeration).
-- Given an unverified user, When they log in, Then `EMAIL_NOT_VERIFIED` (403) is returned.
-- Given a logged-in user, When they sign out, Then the FE clears the token and redirects to `/login`.
-- Given any protected request with a missing / expired access token, When called, Then 401 is returned and FE clears + redirects to `/login`.
+- Given an authenticated request, When middleware runs, Then `req.context.tenantId` is populated.
+- Given a request without a valid token, When middleware runs, Then 401 is returned (except public routes).
+- Given a query in any tenant-scoped repo, When executed, Then `WHERE tenant_id = $1` is appended automatically.
+- Given a developer bypassing the repo, When ESLint runs, Then a custom rule warns on raw `pool.query` of tenant tables.
+- Given two tenants, When tenant A lists leads, Then tenant B's leads are NEVER returned (integration test asserts this).
 
 ---
 
 ## 2. Context Check
-- **Deps:** Story 1.1+2.1 done (`users.is_verified` exists); API Foundation in place.
-- **Migrations:** none (refresh_tokens dropped — see Story 1.5+ for any future session table).
-- **Env:** `JWT_ACCESS_SECRET`, `ACCESS_TTL=7d`.
-- **New endpoints:** `POST /auth/login` (200) only. No `/auth/refresh`, no `/auth/logout`.
-- **FE routes:** `/login` (replace placeholder); post-login redirect → `/`. Logout is FE-only.
+- **Deps:** 1.2+1.4 done (`requireAuth` already sets `req.context = {userId, tenantId, role}`); 1.6 shipped the first tenant-scoped business table (`invites`).
+- **Migrations:** none — all tenant-scoped tables already carry `tenant_id`.
+- **Env:** none new.
+- **New infra:** AsyncLocalStorage tenant context · `tenantContext` middleware · Prisma `$extends` that auto-injects `tenantId` on every query of scoped models · `BaseTenantRepo` helper class · ESLint rule warning on `$queryRaw`/`$executeRaw` outside an explicit escape-hatch file.
+- **FE:** none — pure BE infra.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | none (refresh_tokens table dropped) |
-| API | `apps/api/modules/auth/{service,controller,routes,schema}.ts` · `shared/jwt.ts` · `shared/middleware/requireAuth.ts` |
-| Tests | `apps/api/modules/auth/login.test.ts` |
-| FE | `apps/web/src/features/auth/{pages/Login,api/useLogin,api/useLogout,schema}.tsx` · `shared/api/client.ts` (401 → clear + redirect) · `shared/auth/store.ts` (Zustand + `persist` to localStorage) |
-| Types | `packages/shared-types/auth.ts` — `loginSchema`, `LoginResponse`, `CurrentUser` |
-| Postman | EPIC 1 folder: `Login` (auto-saves `{{accessToken}}`) |
+| DB | none |
+| API | `apps/api/shared/tenantContext.ts` (AsyncLocalStorage) · `shared/middleware/tenantContext.ts` · `shared/db.ts` (extend Prisma client) · `shared/BaseTenantRepo.ts` · `shared/db-escape.ts` (opt-in raw-SQL escape hatch) |
+| Tests | `apps/api/shared/tenant-isolation.test.ts` · existing `invite.test.ts` re-verified end-to-end |
+| Lint | `apps/api/.eslintrc.cjs` (or `eslint.config.js`) · `tools/eslint-rules/no-raw-tenant-query.cjs` (or `no-restricted-syntax`-based guard) |
+| FE | none |
+| Postman | none |
 
 ## 4. Implementation Steps
 **BE:**
-1. `shared/jwt.ts`: `signAccess({sub,tenantId,role})` HS256, TTL from `ACCESS_TTL` (default 7d) · `verifyAccess`.
-2. `AuthService.login(email,pw)`: lookup → bcrypt compare. Missing OR mismatch → `AppError('INVALID_CREDENTIALS',401)` (same message — no enumeration). `!isVerified` → `AppError('EMAIL_NOT_VERIFIED',403)`. Sign access; return `{accessToken, user:{id,email,role,tenantId}}`.
-3. Zod `loginSchema` (email, password min 1). Thin controller. Login rate-limit 10/min/IP (inline).
-4. `requireAuth` middleware: pulls Bearer token, `verifyAccess`, attaches `req.context = {userId,tenantId,role}` for every later protected route.
-5. Tests: happy login · wrong pw / unknown email both → `INVALID_CREDENTIALS` · unverified → `EMAIL_NOT_VERIFIED`.
+1. `shared/tenantContext.ts`: `AsyncLocalStorage<{tenantId, userId, role}>`. Exports `runInTenantContext(ctx, fn)` and `getTenantContext()` (returns `null` when outside a request).
+2. `shared/middleware/tenantContext.ts`: runs AFTER `requireAuth`; wraps `next()` in `als.run({tenantId, userId, role}, next)`. Export `requireTenant` = `[requireAuth, tenantContext]` composition for routes to reuse.
+3. `shared/db.ts`: declare `TENANT_SCOPED_MODELS = ['invite', /* lead, contact, deal, invoice, … */]`. Apply `$extends({ query: { $allModels: { $allOperations: ({model, operation, args, query}) => … } } })` — if `model ∈ scoped` and context set: inject `args.where = { ...args.where, tenantId }` on reads/updates/deletes/count/aggregate, and `args.data = { ...args.data, tenantId }` on `create`. If context missing and model scoped → throw `AppError('TENANT_CONTEXT_MISSING', 500)`. `User` stays *out* of the list (login needs email-by-tenant-agnostic lookup).
+4. `shared/BaseTenantRepo.ts`: generic helper class extending a Prisma delegate. Future `LeadRepo extends BaseTenantRepo<Prisma.LeadDelegate>`. Ships with `list`, `byId`, `create`, `update`, `remove` helpers that go through the extended client.
+5. Refactor `UsersService.invite` + `AuthService.acceptInvite` / `getInviteInfo` to drop their explicit `tenantId` filters — the extension now handles it. Verify tests still pass.
+6. `shared/db-escape.ts`: exports the **raw** Prisma client (pre-extension) for admin / cross-tenant ops (Story 5.x). Any file importing this must have a `// eslint-disable next-line local/no-raw-tenant-query` comment.
+7. ESLint: `no-restricted-syntax` pattern blocking `MemberExpression[object.name=/^prisma/i][property.name=/^\$(query|execute)Raw/]` anywhere except `shared/db-escape.ts`. Add npm `lint` script.
+8. Integration test `tenant-isolation.test.ts`: seed tenant A + tenant B, each with an `Invite` for same email. From inside `runInTenantContext(A)`, assert `prisma.invite.findMany()` returns only A's row. Repeat for `update`, `delete`, `count`. Also assert that querying without a context throws `TENANT_CONTEXT_MISSING`.
 
-**FE:**
-1. Zustand `authStore` — `{accessToken, user, setSession, clear}` with `persist` middleware → `localStorage` key `crm.auth` (survives page reload, no bootstrap call needed).
-2. `LoginPage`: RHF + Zod → on success `setSession` + redirect to `/`. Map `EMAIL_NOT_VERIFIED` → CTA to `/verify-email`.
-3. axios interceptor: attach `Authorization: Bearer ${accessToken}`; on **401** → `clear()` + redirect `/login` (no retry — stateless tokens, nothing to refresh).
-4. `useLogout` → just `clear()` + redirect `/login`. No backend call.
-5. `RedirectIfAuthed` guards `/login` and `/signup` so authed users bounce to `/`.
+**FE:** none — this is pure BE infra, but the `req.context` it produces is what every future tenant-aware feature (leads/contacts/invoices) will consume.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `login.test.ts::returns access token + user on valid credentials` |
-| 2 | `login.test.ts::wrong pw and unknown email both return INVALID_CREDENTIALS (no enumeration)` |
-| 3 | `login.test.ts::unverified user is blocked with EMAIL_NOT_VERIFIED` |
-| 4 | manual smoke — Sign out button → `clear()` + redirect `/login`; localStorage `crm.auth` cleared |
-| 5 | manual smoke — delete localStorage entry, hit `/leads` → 401 → interceptor clears + redirects `/login` |
+| 1 | `requireRole.test.ts` already asserts `req.context.tenantId` flows through; tightened here by `tenant-isolation.test.ts::context is set for authed requests`. |
+| 2 | `requireRole.test.ts::unauthenticated → 401` — still green. |
+| 3 | `tenant-isolation.test.ts::prisma.invite.findMany inside tenant A context returns only A's rows` |
+| 4 | `npm run lint` flags a fixture file containing `prisma.$queryRaw\`SELECT * FROM invites\`` in a non-escape-hatch file. |
+| 5 | `tenant-isolation.test.ts::tenant A API cannot read tenant B's invites end-to-end (bearer A → `/auth/invite-info?token=tokenFromB`)`. |
 
 ## 6. Definition of Done
-**BE:** 5/5 AC · constant-time bcrypt compare · no user enumeration · rate-limit login (10/min/IP) · `requireAuth` middleware ready for protected routes · lint/types/tests green · standard envelope.
-**FE:** LoginPage with loading/empty/error · session survives reload via Zustand `persist` · 401 → clear + redirect to `/login` · logout = pure client clear · `RedirectIfAuthed` guards `/login` `/signup` · keyboard-complete · toasts on failures · mobile@360 · zero console warnings.
-**Ship:** manual smoke (login → reload still on dashboard → sign out → can't reach `/` → log back in) · Postman `Login` request added under EPIC 1 (auto-saves `{{accessToken}}`) · PR linked to Jira `1.2+1.4`.
+**BE:** 5/5 AC · `Invite` auto-scoped (explicit `tenantId` filters removed from `UsersService` / `AuthService`) · every existing test still green · cross-tenant integration test passes · ESLint fails on raw `$queryRaw` outside the escape hatch · `TENANT_SCOPED_MODELS` registry exported + documented · `requireTenant` composition available for all future routes.
+**FE:** N/A (infra-only).
+**Ship:** 45+ existing tests still pass · new `tenant-isolation.test.ts` green · `npm run lint` passes on the repo and fails on a dedicated `.eslint-fixture.ts` · PR linked to Jira `2.2+2.3`.
 
 ## 7. Notes / Decisions
-- **Stateless access-token-only auth** (user choice). No refresh tokens, no httpOnly cookies, no `refresh_tokens` table — all dropped in migration `remove_refresh_tokens`.
-- **Trade-off accepted:** access token persisted in `localStorage` is JS-readable (XSS risk). User explicitly chose simplicity over the cookie/refresh dance.
-- **Token TTL:** 7 days. Tune `ACCESS_TTL` to taste. Server has no revoke list — early "logout everywhere" requires rotating `JWT_ACCESS_SECRET` or adding a denylist later.
-- **Login-gate (from 1.1+2.1 AC 2):** `!isVerified` → `EMAIL_NOT_VERIFIED` (403); FE maps to resend-verification CTA.
-- **`requireAuth` middleware** ships here for reuse by every later protected route.
+- **AsyncLocalStorage vs. request-passing:** chose ALS so every repo call is automatically scoped without threading `ctx` through every function signature. Drawback: context propagation depends on async chain integrity — avoid raw `EventEmitter` listeners; use `als.run(ctx, fn)` when bridging.
+- **`User` is NOT tenant-scoped** at the extension layer — login must find a user by email cross-tenant. Authenticated routes rely on `req.context.tenantId` from the JWT instead.
+- **Escape hatch:** `shared/db-escape.ts` exposes the raw client for admin/cross-tenant ops (Story 5.x). It's the only file allowed to run raw SQL — enforced by ESLint.
+- **Registry grows with each story:** add the new model's delegate name to `TENANT_SCOPED_MODELS` whenever a `tenant_id` column is added (lead, contact, deal, invoice, payment, activity, audit_log, …).
+- **Custom ESLint rule (future):** today's `no-restricted-syntax` blocks all `$queryRaw`; Story 18's perf work will upgrade to a real AST rule that allows raw SQL only with an explicit `tenantId` parameter.

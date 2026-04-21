@@ -1,17 +1,114 @@
 import { PrismaClient } from "@crm/db";
 import { config } from "./config.js";
+import { AppError } from "./errors.js";
+import { getTenantContext } from "./tenantContext.js";
 
-let _prisma: PrismaClient | null = null;
+/**
+ * Models whose rows carry `tenant_id`. Every read, write, update, and delete on
+ * these models is auto-filtered by the caller's tenant, via the Prisma extension
+ * below. Add new tenant-scoped models to this set as they land (lead, contact,
+ * deal, invoice, payment, activity, audit_log, ...).
+ *
+ * Rules:
+ *   - `User` stays OFF this list — login must find a user by email cross-tenant.
+ *     After auth, `req.context.tenantId` is the authority.
+ *   - Tokens (`EmailVerificationToken`, `PasswordResetToken`) are tied to a user
+ *     but their lookup happens pre-auth by a globally unique hash, so they stay
+ *     off this list too.
+ */
+const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set(["Invite"]);
 
-export function prisma(): PrismaClient {
-  if (_prisma) return _prisma;
-  _prisma = new PrismaClient({
+const WHERE_OPS = new Set([
+  "findFirst",
+  "findFirstOrThrow",
+  "findMany",
+  "update",
+  "updateMany",
+  "delete",
+  "deleteMany",
+  "count",
+  "aggregate",
+  "groupBy",
+]);
+
+// `findUnique` / `findUniqueOrThrow` on a scoped model is forbidden because
+// Prisma requires the where clause to match a unique index exactly — adding
+// `tenantId` to it would break the index match. Use `findFirst` instead, or
+// reach for `rawPrisma()` in shared/db-escape.ts for cross-tenant lookups by
+// globally unique tokens (accept-invite, reset-password).
+const FORBIDDEN_SCOPED_OPS = new Set(["findUnique", "findUniqueOrThrow"]);
+
+function buildExtended() {
+  const base = new PrismaClient({
     log:
       config.env === "development"
         ? [{ emit: "event", level: "query" }, "warn", "error"]
         : ["error"],
     datasources: { db: { url: config.databaseUrl } },
   });
+
+  return base.$extends({
+    name: "tenant-scope",
+    query: {
+      $allModels: {
+        async $allOperations({ model, operation, args, query }) {
+          if (!TENANT_SCOPED_MODELS.has(model)) return query(args);
+
+          if (FORBIDDEN_SCOPED_OPS.has(operation)) {
+            throw new AppError(
+              "SCOPED_FIND_UNIQUE",
+              500,
+              `Use findFirst on scoped model ${model}, or rawPrisma() from shared/db-escape.ts for cross-tenant lookups by globally unique key.`,
+            );
+          }
+
+          const ctx = getTenantContext();
+          if (!ctx) {
+            throw new AppError(
+              "TENANT_CONTEXT_MISSING",
+              500,
+              `Query on tenant-scoped model "${model}" executed without a tenant context. Wrap the call in runInTenantContext() or use rawPrisma() if the operation is intentionally cross-tenant.`,
+            );
+          }
+
+          const a = (args as Record<string, unknown>) ?? {};
+
+          if (WHERE_OPS.has(operation)) {
+            const where = (a.where ?? {}) as Record<string, unknown>;
+            a.where = { ...where, tenantId: ctx.tenantId };
+          }
+          if (operation === "create") {
+            const data = (a.data ?? {}) as Record<string, unknown>;
+            a.data = { ...data, tenantId: ctx.tenantId };
+          }
+          if (operation === "createMany") {
+            const data = Array.isArray(a.data) ? a.data : [a.data];
+            a.data = data.map((d: Record<string, unknown>) => ({
+              ...d,
+              tenantId: ctx.tenantId,
+            }));
+          }
+          if (operation === "upsert") {
+            const where = (a.where ?? {}) as Record<string, unknown>;
+            const create = (a.create ?? {}) as Record<string, unknown>;
+            a.where = { ...where, tenantId: ctx.tenantId };
+            a.create = { ...create, tenantId: ctx.tenantId };
+          }
+
+          return query(a);
+        },
+      },
+    },
+  });
+}
+
+type ExtendedClient = ReturnType<typeof buildExtended>;
+
+let _prisma: ExtendedClient | null = null;
+
+export function prisma(): ExtendedClient {
+  if (_prisma) return _prisma;
+  _prisma = buildExtended();
   return _prisma;
 }
 
@@ -21,5 +118,3 @@ export async function closeDb(): Promise<void> {
     _prisma = null;
   }
 }
-
-export type Tx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];

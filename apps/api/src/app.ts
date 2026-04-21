@@ -4,6 +4,8 @@ import helmet from "helmet";
 import { config } from "./shared/config.js";
 import { errorHandler } from "./shared/middleware/errorHandler.js";
 import { authRouter } from "./modules/auth/routes.js";
+import { adminRouter } from "./modules/admin/routes.js";
+import { usersRouter } from "./modules/users/routes.js";
 
 export function createApp(): Application {
   const app = express();
@@ -18,6 +20,8 @@ export function createApp(): Application {
   });
 
   app.use("/auth", authRouter);
+  app.use("/admin", adminRouter);
+  app.use("/users", usersRouter);
 
   app.use(errorHandler);
   return app;

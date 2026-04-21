@@ -30,6 +30,16 @@ export type VerifyTokenInput = z.infer<typeof verifyTokenSchema>;
 
 export type Role = "OWNER" | "ADMIN" | "MEMBER";
 
+export const ROLE_RANK: Record<Role, number> = {
+  MEMBER: 1,
+  ADMIN: 2,
+  OWNER: 3,
+};
+
+export function hasRole(actual: Role, min: Role): boolean {
+  return ROLE_RANK[actual] >= ROLE_RANK[min];
+}
+
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email("Invalid email"),
   password: z.string().min(1, "Password is required"),
@@ -47,4 +57,45 @@ export type CurrentUser = {
 export type LoginResponse = {
   accessToken: string;
   user: CurrentUser;
+};
+
+export const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+});
+
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+
+const passwordRule = z
+  .string()
+  .min(10, "At least 10 characters")
+  .regex(/[a-z]/, "Must include a lowercase letter")
+  .regex(/[A-Z]/, "Must include an uppercase letter")
+  .regex(/[0-9]/, "Must include a digit");
+
+export const resetPasswordSchema = z.object({
+  token: z.string().min(10, "Invalid reset link"),
+  password: passwordRule,
+});
+
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+
+export const inviteSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Invalid email"),
+  role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
+});
+
+export type InviteInput = z.infer<typeof inviteSchema>;
+
+export const acceptInviteSchema = z.object({
+  token: z.string().min(10, "Invalid invite link"),
+  password: passwordRule,
+});
+
+export type AcceptInviteInput = z.infer<typeof acceptInviteSchema>;
+
+export type InviteInfo = {
+  email: string;
+  role: Role;
+  tenantName: string;
+  invitedBy: string;
 };
