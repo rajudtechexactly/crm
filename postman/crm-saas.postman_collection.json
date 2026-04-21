@@ -73,6 +73,30 @@
           "response": []
         },
         {
+          "name": "Me — current user (1.5)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/auth/me", "host": ["{{baseUrl}}"], "path": ["auth", "me"] },
+            "description": "Protected — returns the current user from the access token.\n\nAC:\n- 200 { user: { id, email, role, tenantId } }\n- 401 UNAUTHORIZED without/invalid Bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "Admin ping (1.5 — 403 demo)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/admin/ping", "host": ["{{baseUrl}}"], "path": ["admin", "ping"] },
+            "description": "Guarded by `requireAuth` + `requireRole('ADMIN')`. Proves the 403 path.\n\nAC:\n- 200 for OWNER or ADMIN — returns { pong: true, as: { userId, tenantId, role } }\n- 403 FORBIDDEN for MEMBER\n- 401 UNAUTHORIZED without Bearer"
+          },
+          "response": []
+        },
+        {
           "name": "Login (1.2+1.4)",
           "event": [
             {

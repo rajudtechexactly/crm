@@ -1,18 +1,33 @@
 import { Link } from "react-router-dom";
 import { Building2, Inbox, Receipt, Users } from "lucide-react";
+import type { Role } from "@crm/shared-types";
 import { Card } from "@/shared/ui/Card";
 import { useAuthStore } from "@/shared/auth/store";
+import { useRole } from "@/shared/auth/useRole";
 
-const quickActions = [
+type QuickAction = {
+  to: string;
+  label: string;
+  icon: typeof Users;
+  desc: string;
+  disabled: boolean;
+  minRole?: Role;
+};
+
+const quickActions: QuickAction[] = [
   { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: true },
   { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: true },
   { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
-  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true },
+  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true, minRole: "ADMIN" },
 ];
 
 export function DashboardPage() {
   const user = useAuthStore((s) => s.user);
   const firstName = user?.email.split("@")[0] ?? "there";
+  const isAdmin = useRole("ADMIN");
+  const visibleActions = quickActions.filter(
+    (a) => !a.minRole || (a.minRole === "ADMIN" ? isAdmin : true),
+  );
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-10">
@@ -29,7 +44,7 @@ export function DashboardPage() {
       </header>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {quickActions.map((a) => (
+        {visibleActions.map((a) => (
           <Link
             key={a.to}
             to={a.to}

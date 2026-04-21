@@ -30,6 +30,16 @@ export type VerifyTokenInput = z.infer<typeof verifyTokenSchema>;
 
 export type Role = "OWNER" | "ADMIN" | "MEMBER";
 
+export const ROLE_RANK: Record<Role, number> = {
+  MEMBER: 1,
+  ADMIN: 2,
+  OWNER: 3,
+};
+
+export function hasRole(actual: Role, min: Role): boolean {
+  return ROLE_RANK[actual] >= ROLE_RANK[min];
+}
+
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email("Invalid email"),
   password: z.string().min(1, "Password is required"),

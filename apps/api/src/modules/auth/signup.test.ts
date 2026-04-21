@@ -3,6 +3,7 @@ import request from "supertest";
 import { createApp } from "../../app.js";
 import { prisma } from "../../shared/db.js";
 import { memoryEmail } from "../../test/setup.js";
+import { hasRole } from "../../shared/rbac.js";
 
 const app = createApp();
 
@@ -28,6 +29,7 @@ describe("POST /auth/signup", () => {
     expect(tenants).toHaveLength(1);
     expect(users).toHaveLength(1);
     expect(users[0]!.role).toBe("OWNER");
+    expect(hasRole(users[0]!.role, "ADMIN")).toBe(true);
     expect(users[0]!.isVerified).toBe(false);
     expect(users[0]!.tenantId).toBe(tenants[0]!.id);
 

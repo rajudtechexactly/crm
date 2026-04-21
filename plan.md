@@ -26,63 +26,64 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `1.3` · **Epic:** Authentication · **Priority / Points:** `P0 | 3`
-**Title:** Forgot Password / Reset Flow
-**Description:** Users request a password reset link and set a new password.
+**Jira ID:** `1.5` · **Epic:** Authentication · **Priority / Points:** `P0 | 5`
+**Title:** RBAC: Role & Permission Model
+**Description:** Roles `OWNER`, `ADMIN`, `MEMBER` per tenant. Middleware enforces role on routes. Signup creator → `OWNER`.
 **Acceptance Criteria:**
-- Given a registered email, When user submits "forgot password", Then a one-time reset token (1hr expiry) is emailed.
-- Given a valid reset token, When user submits new password, Then password is hashed (bcrypt) and updated.
-- Given an expired/invalid token, When user submits, Then request is rejected.
+- Given a user with `MEMBER` role, When they call an `ADMIN`-only endpoint, Then 403 is returned.
+- Given an `OWNER`, When they invite a user, Then role can be assigned at invite time.
+- Given seed data, When a tenant is created, Then the creator is auto-assigned `OWNER`.
 
 ---
 
 ## 2. Context Check
-- **Deps:** Stories 1.1+2.1 and 1.2+1.4 done; `EmailService` + `SMTP_*` in place.
-- **Migrations:** `password_reset_tokens(id, user_id, token_hash UNIQUE, expires_at, used_at?, created_at)`.
-- **Env:** `RESET_TOKEN_TTL_HOURS=1` (new, defaults to 1).
-- **New endpoints:** `POST /auth/forgot-password` (always 204 — anti-enumeration), `POST /auth/reset-password` (200 / 410).
-- **FE routes:** `/forgot-password` and `/reset-password?token=` (replace placeholders).
+- **Deps:** 1.1+2.1 done (`Role` enum + `createWithOwner` already assigns `OWNER`), 1.2+1.4 done (`requireAuth` + JWT carries `role`).
+- **Migrations:** none — `users.role` enum (`OWNER/ADMIN/MEMBER`) already exists.
+- **Env:** none new.
+- **New endpoints:** `GET /auth/me` (requireAuth) for the current user · example ADMIN-only route wired to prove the 403 path (e.g., `GET /admin/ping`).
+- **FE:** `useRole()` hook + `<RoleGate minRole="ADMIN">` component · axios 403 → toast "You don't have permission for that" · topbar already shows `user.role`.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` — add `PasswordResetToken` · `prisma migrate dev --name password_reset_tokens` |
-| API | `apps/api/modules/auth/{service,controller,routes,schema}.ts` · `shared/email/templates.ts` (add `reset-password`) |
-| Tests | `apps/api/modules/auth/{forgot-password,reset-password}.test.ts` |
-| FE | `apps/web/src/features/auth/{pages/ForgotPassword,pages/ResetPassword,api/useForgotPassword,api/useResetPassword,schema}.tsx` |
-| Types | `packages/shared-types/auth.ts` — `forgotPasswordSchema`, `resetPasswordSchema` |
-| Postman | EPIC 1 folder: `Forgot Password`, `Reset Password` |
+| DB | none |
+| API | `shared/rbac.ts` (role rank helper) · `shared/middleware/requireRole.ts` · `modules/auth/{controller,routes}.ts` (add `/auth/me`) · `modules/admin/routes.ts` (demo admin-only ping) |
+| Tests | `apps/api/shared/middleware/requireRole.test.ts` · assertion in `signup.test.ts` that creator role is `OWNER` |
+| FE | `apps/web/src/shared/auth/useRole.ts` · `apps/web/src/shared/ui/RoleGate.tsx` · `shared/api/client.ts` (403 → toast) · sidebar/nav uses `RoleGate` to hide ADMIN-only links for MEMBER |
+| Types | `packages/shared-types/auth.ts` — `hasRole(actual, min)` helper; `Role` already exported |
+| Postman | EPIC 1 folder: `Me (protected)` · `Admin ping (403 demo)` |
 
 ## 4. Implementation Steps
 **BE:**
-1. Prisma: `PasswordResetToken { id, userId, tokenHash @unique, expiresAt, usedAt?, createdAt }` + `migrate dev`.
-2. `AuthService.requestPasswordReset(email)`: find user; if exists → random 32B hex, store SHA-256 hash row (TTL 1h), send `reset-password` template with raw link `${APP_URL}/reset-password?token=…`. **No-op silently if email unknown** (no enumeration). Always 204.
-3. `AuthService.resetPassword(token, newPassword)`: SHA-256 lookup → 410 `TOKEN_INVALID` / `TOKEN_EXPIRED` if missing/`usedAt`/expired. tx: bcrypt(12) → `users.passwordHash`; mark `usedAt`; **revoke all other unused reset tokens for that user** (defense-in-depth).
-4. Add `reset-password` email template with brand-styled HTML + clear link.
-5. Zod `forgotPasswordSchema` (email). `resetPasswordSchema` (token, password — same rules as signup).
-6. Thin controllers, login rate-limit applies to both endpoints.
-7. Tests: known email → 204 + token row + email sent · unknown email → 204 + no row + no email (anti-enum) · valid token sets new bcrypt hash + revokes siblings · expired/used/unknown → 410.
+1. `shared/rbac.ts`: rank map `{MEMBER:1, ADMIN:2, OWNER:3}` · `isAtLeast(actual, min): boolean` · `hasRole` exported via shared-types.
+2. `shared/middleware/requireRole.ts`: factory `requireRole(min: Role)` → reads `req.context.role` (set by `requireAuth`), throws `Errors.forbidden('FORBIDDEN','Requires role X or higher')` if rank insufficient. Composes: `[requireAuth, requireRole('ADMIN')]`.
+3. `GET /auth/me` (requireAuth) → returns the `CurrentUser` payload from the store; used by FE as a session-sanity ping.
+4. Stand up a tiny `modules/admin/routes.ts` with `GET /admin/ping` guarded by `[requireAuth, requireRole('ADMIN')]` — exists to prove AC 1 with an integration test and to slot later admin endpoints (Story 5.1 etc.) into the same module.
+5. Tests: MEMBER hitting admin-only → 403 with `FORBIDDEN` · OWNER hitting same → 200 · unauthenticated → 401 · signup.test.ts already asserts creator's role is `OWNER` (AC 3 — verify / extend).
 
 **FE:**
-1. `ForgotPasswordPage` (uses `AuthLayout`): RHF + Zod → on success toast "If that email exists, we've sent a reset link" + show "check inbox" state (success regardless of server outcome — anti-enumeration on the client too).
-2. `ResetPasswordPage` (uses `AuthLayout`): read `?token=`, RHF (password + confirmPassword) + Zod (passwords must match), `FieldInput` with show/hide + strength meter (reuse signup component) → on success toast + redirect `/login`. Map `TOKEN_EXPIRED`/`TOKEN_INVALID` to inline error + CTA back to `/forgot-password`.
-3. Wrap both routes in `RedirectIfAuthed`; `LoginPage` "Forgot password?" link already targets `/forgot-password`.
+1. `useRole(min: Role): boolean` — reads `user.role` from auth store, returns `isAtLeast` check.
+2. `<RoleGate minRole="ADMIN">` — renders children only if `useRole(min)` passes; optional `fallback` prop.
+3. Sidebar / topbar: wrap ADMIN-only nav items (e.g., "Invite teammate", "Tenant settings") in `RoleGate` so MEMBER users never see them.
+4. axios 403 handling: global interceptor branch → `toast.error("You don't have permission for that.")` (in addition to throwing the typed `ApiClientError`, so pages can still handle locally if needed).
+5. Topbar already displays `user.role` — keep. Optionally add a small role-tinted badge (OWNER=indigo, ADMIN=amber, MEMBER=slate).
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `forgot-password.test.ts::issues token + sends email for known email; silent 204 for unknown` |
-| 2 | `reset-password.test.ts::valid token sets new bcrypt hash, marks token used, revokes siblings` |
-| 3 | `reset-password.test.ts::expired/used/invalid token returns 410` |
+| 1 | `requireRole.test.ts::MEMBER on admin-only route returns 403 FORBIDDEN` + `::OWNER passes` |
+| 2 | RBAC model supports role-on-invite (Zod + `Role` type exported, `requireRole('OWNER')` guards the invite route) — end-to-end proof ships with Story 1.6 |
+| 3 | `signup.test.ts::creates tenant + user with role=OWNER` (assertion already exists; tightened to check rank, not just string) |
 
 ## 6. Definition of Done
-**BE:** 3/3 AC · always-204 from `/forgot-password` (anti-enumeration) · SHA-256 hash at rest, raw token only in email · bcrypt(12) for new password · sibling reset tokens revoked on use · login rate-limit applies · lint/types/tests green · standard envelope.
-**FE:** ForgotPassword + ResetPassword pages with `AuthLayout` polish · shared Zod (matches signup rules) · password-match validation · password strength meter on reset · toasts on success/error · mobile@360 · zero console warnings · both routes guarded by `RedirectIfAuthed`.
-**Ship:** manual smoke (forgot → inbox → click link → set new pw → login with new pw works → old pw rejected) · Postman `Forgot Password` + `Reset Password` added under EPIC 1 · PR linked to Jira `1.3`.
+**BE:** 3/3 AC · central rank helper (no string-compare `role === 'ADMIN'` anywhere outside `rbac.ts`) · `requireRole` composes with `requireAuth` · 403 returns `FORBIDDEN` envelope · lint/types/tests green.
+**FE:** `useRole` + `RoleGate` wrap every ADMIN-only nav item · global 403 toast · topbar role badge · mobile@360 · zero console warnings.
+**Ship:** manual smoke (login as OWNER → `/admin/ping` 200 → temporarily flip user's `role` to `MEMBER` in DB, refresh token, re-hit → 403 + toast) · Postman `Me` + `Admin ping` under EPIC 1 · PR linked to Jira `1.5`.
 
 ## 7. Notes / Decisions
-- **Anti-enumeration:** `/forgot-password` always returns 204. Never reveal whether an email is registered (server *or* UI copy).
-- **TTL:** 1 hour (per AC) — shorter than verify (24h) since password reset is higher-impact.
-- **Sibling-token revoke** on consumption — if user requests reset twice, only the latest works; older tokens are killed.
-- **No session invalidation on reset** (we're stateless JWT, no revoke list). Future hardening: rotate `JWT_ACCESS_SECRET` for global "log out all sessions", or add a per-user `password_changed_at` claim check in `requireAuth`.
-- Token-hash + TTL pattern mirrors `email_verification_tokens` from Story 1.1+2.1 — both follow the same "hash at rest, raw in email, single-use" recipe.
+- **Role rank:** OWNER(3) > ADMIN(2) > MEMBER(1). All gating uses `isAtLeast`; no scattered string equality.
+- **Route composition:** `router.get('/thing', requireAuth, requireRole('ADMIN'), handler)` is the canonical pattern — copy it on every protected route from Story 2.4 onward.
+- **AC 2 is enabled here, proved in Story 1.6:** the invite flow will validate `{ email, role }` and guard with `requireRole('ADMIN')`; this story delivers the primitives.
+- **Creator → OWNER** was already implemented in Story 1.1+2.1 (`createWithOwner`); this story adds the *enforcement* layer for everything else.
+- **Future (Story 17):** custom per-tenant roles + field-level perms will extend this with a permission matrix. For now, three fixed roles are sufficient.
+- JWT carries `role` at issue time; rotating a user's role requires them to re-login (stateless trade-off). Acceptable for MVP.

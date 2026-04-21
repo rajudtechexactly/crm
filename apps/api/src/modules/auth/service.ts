@@ -132,6 +132,13 @@ export async function resetPassword(input: ResetPasswordInput): Promise<void> {
   ]);
 }
 
+export async function getCurrentUser(userId: string): Promise<CurrentUser> {
+  const db = prisma();
+  const user = await db.user.findUnique({ where: { id: userId } });
+  if (!user) throw Errors.unauthorized("User no longer exists");
+  return toCurrentUser(user);
+}
+
 export async function login(input: LoginInput): Promise<LoginResponse> {
   const db = prisma();
   const user = await db.user.findFirst({ where: { email: input.email } });

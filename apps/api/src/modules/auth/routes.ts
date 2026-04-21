@@ -11,6 +11,7 @@ import {
   resetPasswordSchema,
 } from "./schema.js";
 import { isTest } from "../../shared/config.js";
+import { requireAuth } from "../../shared/middleware/requireAuth.js";
 
 export const authRouter = Router();
 
@@ -60,3 +61,4 @@ authRouter.post(
   validate(resetPasswordSchema, "body"),
   asyncHandler(controller.resetPassword),
 );
+authRouter.get("/me", requireAuth, asyncHandler(controller.me));

@@ -1,4 +1,5 @@
 import axios, { AxiosError, type AxiosResponse } from "axios";
+import { toast } from "sonner";
 import type { ApiResponse } from "@crm/shared-types";
 import { useAuthStore } from "@/shared/auth/store";
 
@@ -49,6 +50,11 @@ instance.interceptors.response.use(unwrapEnvelope, (err: AxiosError) => {
     if (typeof window !== "undefined" && window.location.pathname !== "/login") {
       window.location.assign("/login");
     }
+  }
+
+  // Global feedback for permission denials.
+  if (status === 403) {
+    toast.error("You don't have permission for that.");
   }
 
   if (err.response) {

@@ -1,9 +1,27 @@
 import { Link, Outlet, useNavigate } from "react-router-dom";
 import { LogOut, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import type { Role } from "@crm/shared-types";
 import { useAuthStore } from "@/shared/auth/store";
 import { useLogout } from "@/features/auth/api/useLogout";
 import { Button } from "@/shared/ui/Button";
+
+const ROLE_STYLES: Record<Role, string> = {
+  OWNER: "bg-indigo-50 text-indigo-700 ring-indigo-200",
+  ADMIN: "bg-amber-50 text-amber-700 ring-amber-200",
+  MEMBER: "bg-slate-100 text-slate-600 ring-slate-200",
+};
+
+function RoleBadge({ role }: { role: string }) {
+  const cls = ROLE_STYLES[role as Role] ?? ROLE_STYLES.MEMBER;
+  return (
+    <span
+      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset ${cls}`}
+    >
+      {role}
+    </span>
+  );
+}
 
 export function AppShell() {
   const user = useAuthStore((s) => s.user);
@@ -29,9 +47,11 @@ export function AppShell() {
 
           <div className="flex items-center gap-3">
             {user && (
-              <div className="hidden text-right text-xs sm:block">
-                <div className="font-medium text-slate-900">{user.email}</div>
-                <div className="text-slate-500">{user.role}</div>
+              <div className="hidden items-center gap-2 text-xs sm:flex">
+                <div className="text-right">
+                  <div className="font-medium text-slate-900">{user.email}</div>
+                </div>
+                <RoleBadge role={user.role} />
               </div>
             )}
             <Button

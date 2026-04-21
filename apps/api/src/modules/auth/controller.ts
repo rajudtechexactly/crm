@@ -27,3 +27,9 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
   await service.resetPassword(req.body);
   ok(res, { reset: true });
 }
+
+export async function me(req: Request, res: Response): Promise<void> {
+  const userId = req.context!.userId;
+  const user = await service.getCurrentUser(userId);
+  ok(res, { user });
+}
