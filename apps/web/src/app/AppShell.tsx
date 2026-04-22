@@ -7,6 +7,7 @@ import { useAuthStore } from "@/shared/auth/store";
 import { useLogout } from "@/features/auth/api/useLogout";
 import { Button } from "@/shared/ui/Button";
 import { Sidebar } from "./Sidebar";
+import { useBranding } from "@/shared/branding/useBranding";
 
 const COLLAPSE_KEY = "crm:nav:collapsed";
 
@@ -38,6 +39,8 @@ export function AppShell() {
   const logout = useLogout();
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
+  // Reflects the current tenant in document.title + favicon for every authed page.
+  useBranding();
 
   useEffect(() => {
     if (typeof window === "undefined") return;

@@ -9,6 +9,7 @@ import { LeadDrawer } from "../components/LeadDrawer";
 import { StatusPill } from "../components/StatusPill";
 import { AssigneeChip } from "../components/AssigneeChip";
 import { useLeads, type LeadsQuery } from "../api/useLeads";
+import { useBranding } from "@/shared/branding/useBranding";
 import type { LeadStatus } from "@crm/shared-types";
 
 const PAGE_SIZE = 20;
@@ -23,6 +24,7 @@ function formatDate(iso: string): string {
 }
 
 export function LeadsListPage() {
+  useBranding("Leads");
   const [page, setPage] = useState(1);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<LeadStatus | "">("");

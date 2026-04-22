@@ -19,6 +19,7 @@ import { useTenant } from "../api/useTenant";
 import { useUpdateTenant } from "../api/useUpdateTenant";
 import { useUpdateProfile } from "../api/useUpdateProfile";
 import { LogoDropzone } from "../components/LogoDropzone";
+import { useBranding } from "@/shared/branding/useBranding";
 
 function ProfileCard() {
   const user = useAuthStore((s) => s.user);
@@ -105,6 +106,7 @@ function ProfileCard() {
 }
 
 export function TenantSettings() {
+  useBranding("Settings");
   const { data, isLoading, isError } = useTenant();
   const update = useUpdateTenant();
   const role = useCurrentRole();

@@ -8,6 +8,7 @@ import { useAuthStore } from "@/shared/auth/store";
 import { useRole } from "@/shared/auth/useRole";
 import { InviteMemberDialog } from "@/features/team/components/InviteMemberDialog";
 import { RoleGate } from "@/shared/ui/RoleGate";
+import { useBranding } from "@/shared/branding/useBranding";
 
 type QuickAction = {
   to: string;
@@ -26,6 +27,7 @@ const quickActions: QuickAction[] = [
 ];
 
 export function DashboardPage() {
+  useBranding("Dashboard");
   const user = useAuthStore((s) => s.user);
   // Prefer the display name; fall back to the email's local part so legacy
   // accounts (created before the name field landed) still get a friendly greeting.
