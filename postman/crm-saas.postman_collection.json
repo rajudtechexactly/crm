@@ -739,6 +739,30 @@
           "response": []
         },
         {
+          "name": "Download invoice PDF (4.4)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/pdf", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "pdf"] },
+            "description": "Streams a PDF of the invoice. Postman shows the binary in the response body — use 'Save Response' → 'Save to file' to write it to disk.\n\nAC:\n- 200 with Content-Type: application/pdf · Content-Disposition: inline; filename=\"INV-2026-0001.pdf\"\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        },
+        {
+          "name": "Send invoice (4.6)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/send", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "send"] },
+            "description": "Atomic send: renders the PDF, enqueues an `invoice-sent` outbox row WITH the PDF base64'd on the payload, and flips status DRAFT → SENT + stamps `sentAt` — all in one tx. The email worker delivers the row on its next tick (default 2s).\n\nAC:\n- 200 with the updated invoice DTO (status='SENT', sentAt populated)\n- 409 INVOICE_ALREADY_SENT if status is not DRAFT\n- 422 CUSTOMER_EMAIL_REQUIRED when customerSnapshot.email is missing\n- 404 NOT_FOUND on cross-tenant id\n- 5xx on render failure → status stays DRAFT, retry safe"
+          },
+          "response": []
+        },
+        {
           "name": "Delete invoice (4.1 — DRAFT only, ADMIN+)",
           "request": {
             "method": "DELETE",

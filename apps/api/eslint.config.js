@@ -30,12 +30,13 @@ export default [
     ignores: ["dist/**", "node_modules/**", "**/*.d.ts"],
   },
   {
-    files: ["src/**/*.ts"],
+    files: ["src/**/*.ts", "src/**/*.tsx"],
     languageOptions: {
       parser: tsParser,
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: "module",
+        ecmaFeatures: { jsx: true },
       },
     },
     rules: {

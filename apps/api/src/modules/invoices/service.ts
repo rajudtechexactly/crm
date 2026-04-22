@@ -12,8 +12,11 @@ import { gstStateCodeOf } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { AppError, Errors } from "../../shared/errors.js";
+import { emailService } from "../../shared/email/EmailService.js";
 import { pickTaxType } from "./gst.js";
 import { nextInvoiceNumber } from "./numbering.js";
+import { renderInvoicePdf } from "./pdf/renderer.js";
+import type { TenantBranding } from "./pdf/template.js";
 import { computeTotals } from "./totals.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
@@ -395,11 +398,109 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
   await prisma().invoice.delete({ where: { id: existing.id } });
 }
 
+async function loadTenantBranding(tenantId: string): Promise<TenantBranding> {
+  const tenant = await rawPrisma().tenant.findUnique({
+    where: { id: tenantId },
+    select: { name: true, gstin: true, address: true, logoUrl: true },
+  });
+  if (!tenant) throw Errors.notFound("Tenant not found");
+  return tenant;
+}
+
+function formatRupees(cents: number, currency = "INR"): string {
+  const value = cents / 100;
+  try {
+    return new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value);
+  } catch {
+    return `${currency} ${value.toFixed(2)}`;
+  }
+}
+
+/**
+ * Render an invoice to a PDF Buffer. Pure read path — no state changes.
+ * Caller streams the bytes back to the client.
+ */
+export async function renderPdf(ctx: Ctx, id: string): Promise<{
+  filename: string;
+  buffer: Buffer;
+}> {
+  const invoice = await byId(ctx, id);
+  const tenant = await loadTenantBranding(ctx.tenantId);
+  const buffer = await renderInvoicePdf(invoice, tenant);
+  return { filename: `${invoice.number}.pdf`, buffer };
+}
+
+/**
+ * Send a DRAFT invoice. Atomic: the PDF render runs first (failure aborts
+ * before any DB write); then a single tx enqueues the email outbox row WITH
+ * the PDF base64'd on the payload AND flips status DRAFT→SENT + stamps
+ * `sentAt`. If anything inside the tx fails, both roll back and status
+ * stays DRAFT (AC4).
+ *
+ * Snapshot-on-enqueue is intentional — re-rendering at delivery time would
+ * let post-enqueue edits leak to the customer (wrong for a sent invoice).
+ */
+export async function send(ctx: Ctx, id: string): Promise<Invoice> {
+  const invoice = await byId(ctx, id);
+  if (invoice.status !== "DRAFT") {
+    throw new AppError(
+      "INVOICE_ALREADY_SENT",
+      409,
+      `Invoice ${invoice.number} is ${invoice.status} — only DRAFT invoices can be sent`,
+    );
+  }
+  const customerEmail = invoice.customerSnapshot.email;
+  if (!customerEmail) {
+    throw new AppError(
+      "CUSTOMER_EMAIL_REQUIRED",
+      422,
+      "Add a customer email before sending the invoice",
+    );
+  }
+
+  const tenant = await loadTenantBranding(ctx.tenantId);
+  // Render synchronously up front — a render failure must NOT touch the DB.
+  const pdfBuffer = await renderInvoicePdf(invoice, tenant);
+
+  const updated = await prisma().$transaction(async (tx) => {
+    await emailService().enqueue(
+      "invoice-sent",
+      customerEmail,
+      {
+        invoiceNumber: invoice.number,
+        customerName: invoice.customerSnapshot.name,
+        totalFormatted: formatRupees(invoice.totalCents, invoice.currency),
+        tenantName: tenant.name,
+      },
+      {
+        client: tx as never,
+        attachments: [
+          {
+            filename: `${invoice.number}.pdf`,
+            contentBase64: pdfBuffer.toString("base64"),
+            contentType: "application/pdf",
+          },
+        ],
+      },
+    );
+    return tx.invoice.update({
+      where: { id: invoice.id },
+      data: { status: "SENT", sentAt: new Date() },
+      include: INCLUDE,
+    });
+  });
+
+  return toDto(updated);
+}
+
 /**
  * Test-only helper exported from the module so the audit-log test can flip a
- * fixture invoice to SENT without going through a full send flow (which
- * doesn't exist yet). Lives in the service so production callers can also
- * use it later when the send-invoice story lands.
+ * fixture invoice to SENT without going through the full send flow.
  */
 export async function _markSentForTest(invoiceId: string): Promise<void> {
   await rawPrisma().invoice.update({

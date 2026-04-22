@@ -181,7 +181,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.4 + 4.6 — Invoice PDF Generation & Email Sending
+### Story 4.4 + 4.6 — Invoice PDF Generation & Email Sending (✅ Done!)
 **Description:** Generate a downloadable invoice PDF (tenant logo, GSTIN, line items) and send it to the customer via email from a "Send" button. Sending flips the invoice from `DRAFT` to `SENT`.
 **Acceptance Criteria:**
 - Given an invoice, When user clicks "Download PDF", Then PDF is generated and streamed.

@@ -3,6 +3,16 @@ import { config, isTest } from "../config.js";
 import { logger } from "../logger.js";
 import { templates, type TemplateName, type TemplatePayload } from "./templates.js";
 
+export type EmailAttachment = {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+};
+
+export type SendOpts = {
+  attachments?: EmailAttachment[];
+};
+
 /**
  * Low-level email delivery. The EmailService writes outbox rows; the
  * EmailWorker reads them and calls a Transport to actually deliver.
@@ -17,6 +27,7 @@ export interface EmailTransport {
     template: T,
     to: string,
     payload: TemplatePayload<T>,
+    opts?: SendOpts,
   ): Promise<void>;
 }
 
@@ -38,6 +49,7 @@ class NodemailerTransport implements EmailTransport {
     template: T,
     to: string,
     payload: TemplatePayload<T>,
+    opts: SendOpts = {},
   ): Promise<void> {
     const rendered = templates[template](payload as never);
     await this.transporter.sendMail({
@@ -46,8 +58,16 @@ class NodemailerTransport implements EmailTransport {
       subject: rendered.subject,
       html: rendered.html,
       text: rendered.text,
+      attachments: opts.attachments?.map((a) => ({
+        filename: a.filename,
+        content: a.content,
+        contentType: a.contentType,
+      })),
     });
-    logger.info({ template, to }, "email sent");
+    logger.info(
+      { template, to, attachments: opts.attachments?.length ?? 0 },
+      "email sent",
+    );
   }
 }
 
@@ -56,10 +76,21 @@ class ConsoleTransport implements EmailTransport {
     template: T,
     to: string,
     payload: TemplatePayload<T>,
+    opts: SendOpts = {},
   ): Promise<void> {
     const rendered = templates[template](payload as never);
     logger.info(
-      { template, to, subject: rendered.subject, payload },
+      {
+        template,
+        to,
+        subject: rendered.subject,
+        payload,
+        attachments: opts.attachments?.map((a) => ({
+          filename: a.filename,
+          bytes: a.content.length,
+          contentType: a.contentType,
+        })),
+      },
       "[DEV EMAIL] skipping SMTP — SMTP creds not set",
     );
     logger.info({ text: rendered.text }, "[DEV EMAIL] body");
@@ -67,16 +98,22 @@ class ConsoleTransport implements EmailTransport {
 }
 
 export class MemoryEmailTransport implements EmailTransport {
-  public readonly sent: Array<{ template: string; to: string; payload: unknown }> = [];
+  public readonly sent: Array<{
+    template: string;
+    to: string;
+    payload: unknown;
+    attachments?: EmailAttachment[];
+  }> = [];
   public shouldFail = false;
 
   async send<T extends TemplateName>(
     template: T,
     to: string,
     payload: TemplatePayload<T>,
+    opts: SendOpts = {},
   ): Promise<void> {
     if (this.shouldFail) throw new Error("transport-failed");
-    this.sent.push({ template, to, payload });
+    this.sent.push({ template, to, payload, attachments: opts.attachments });
   }
 }
 

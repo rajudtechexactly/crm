@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Save } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Download, Save, Send } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { Badge } from "@/shared/ui/Badge";
 import { Card } from "@/shared/ui/Card";
@@ -23,8 +23,11 @@ import {
 import { useInvoice } from "../api/useInvoice";
 import { useCreateInvoice } from "../api/useCreateInvoice";
 import { useUpdateInvoice } from "../api/useUpdateInvoice";
+import { useSendInvoice } from "../api/useSendInvoice";
+import { useDownloadInvoicePdf } from "../api/useDownloadInvoicePdf";
 import { LineItemsEditor } from "../components/LineItemsEditor";
 import { EditSentInvoiceWarningDialog } from "../components/EditSentInvoiceWarningDialog";
+import { SendInvoiceDialog } from "../components/SendInvoiceDialog";
 import { InvoiceStatusPill } from "../components/InvoiceStatusPill";
 import { formatRupees, previewTotals } from "../utils/totals";
 
@@ -72,9 +75,34 @@ export function InvoiceFormPage() {
   const { data: existing, isLoading } = useInvoice(id ?? null);
   const create = useCreateInvoice();
   const update = useUpdateInvoice();
+  const sendInvoice = useSendInvoice();
+  const downloadPdf = useDownloadInvoicePdf();
+
+  async function doDownload(): Promise<void> {
+    if (!existing) return;
+    try {
+      await downloadPdf.mutateAsync({ id: existing.id, number: existing.number });
+    } catch (err) {
+      if (err instanceof ApiClientError) toast.error(err.message);
+      else toast.error("Could not download PDF");
+    }
+  }
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [warningOpen, setWarningOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+
+  async function doSend(): Promise<void> {
+    if (!existing) return;
+    try {
+      const result = await sendInvoice.mutateAsync(existing.id);
+      toast.success(`${result.number} sent to ${result.customerSnapshot.email}`);
+      setSendOpen(false);
+    } catch (err) {
+      if (err instanceof ApiClientError) toast.error(err.message);
+      else toast.error("Send failed");
+    }
+  }
 
   useEffect(() => {
     if (existing) {
@@ -404,6 +432,30 @@ export function InvoiceFormPage() {
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-end gap-2 px-6 py-3">
+          {existing && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={doDownload}
+                disabled={downloadPdf.isPending}
+              >
+                <Download className="mr-1.5 h-4 w-4" />
+                {downloadPdf.isPending ? "Preparing…" : "Download PDF"}
+              </Button>
+              {existing.status === "DRAFT" && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setSendOpen(true)}
+                  disabled={pending || sendInvoice.isPending}
+                >
+                  <Send className="mr-1.5 h-4 w-4" />
+                  {sendInvoice.isPending ? "Sending…" : "Send"}
+                </Button>
+              )}
+            </>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -420,13 +472,22 @@ export function InvoiceFormPage() {
       </div>
 
       {existing && (
-        <EditSentInvoiceWarningDialog
-          open={warningOpen}
-          onOpenChange={setWarningOpen}
-          invoiceNumber={existing.number}
-          pending={update.isPending}
-          onConfirm={() => void doSave()}
-        />
+        <>
+          <EditSentInvoiceWarningDialog
+            open={warningOpen}
+            onOpenChange={setWarningOpen}
+            invoiceNumber={existing.number}
+            pending={update.isPending}
+            onConfirm={() => void doSave()}
+          />
+          <SendInvoiceDialog
+            open={sendOpen}
+            onOpenChange={setSendOpen}
+            invoice={existing}
+            pending={sendInvoice.isPending}
+            onConfirm={() => void doSend()}
+          />
+        </>
       )}
     </form>
   );

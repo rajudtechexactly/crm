@@ -28,3 +28,16 @@ export async function remove(req: Request, res: Response): Promise<void> {
   await service.remove(req.context!, req.params.id!);
   res.status(204).send();
 }
+
+export async function pdf(req: Request, res: Response): Promise<void> {
+  const { filename, buffer } = await service.renderPdf(req.context!, req.params.id!);
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+  res.setHeader("Content-Length", buffer.length.toString());
+  res.send(buffer);
+}
+
+export async function send(req: Request, res: Response): Promise<void> {
+  const result = await service.send(req.context!, req.params.id!);
+  ok(res, result);
+}

@@ -1,6 +1,7 @@
 import { rawPrisma } from "../db-escape.js";
 import { logger } from "../logger.js";
-import { emailTransport } from "./EmailTransport.js";
+import { emailTransport, type EmailAttachment } from "./EmailTransport.js";
+import type { OutboxAttachment } from "./EmailService.js";
 import type { TemplateName, TemplatePayload } from "./templates.js";
 
 const POLL_INTERVAL_MS = 2_000;
@@ -69,10 +70,31 @@ export async function processOutboxBatch(): Promise<{
   for (const row of claimed) {
     const newAttempts = row.attempts + 1;
     try {
+      // Pull attachments off the payload (base64-encoded by EmailService) and
+      // hand decoded Buffers to the transport. The synthetic `__attachments`
+      // key is stripped from the payload before render so templates don't see
+      // it.
+      const fullPayload = (row.payload as Record<string, unknown>) ?? {};
+      const rawAttachments = fullPayload.__attachments as
+        | OutboxAttachment[]
+        | undefined;
+      const attachments: EmailAttachment[] | undefined = rawAttachments?.map(
+        (a) => ({
+          filename: a.filename,
+          contentType: a.contentType,
+          content: Buffer.from(a.contentBase64, "base64"),
+        }),
+      );
+      const { __attachments: _drop, ...templatePayload } = fullPayload as Record<
+        string,
+        unknown
+      > & { __attachments?: unknown };
+      void _drop;
       await emailTransport().send(
         row.template as TemplateName,
         row.to_address,
-        row.payload as TemplatePayload<TemplateName>,
+        templatePayload as TemplatePayload<TemplateName>,
+        attachments ? { attachments } : undefined,
       );
       await db.emailOutbox.update({
         where: { id: row.id },

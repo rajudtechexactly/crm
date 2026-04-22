@@ -9,6 +9,16 @@ import { rawPrisma } from "../db-escape.js";
  */
 type AnyClient = { emailOutbox: { create: (args: unknown) => Promise<unknown> } };
 
+/**
+ * Attachments persisted on the outbox payload (base64 to fit JSONB cleanly).
+ * The worker decodes back to a Buffer before handing off to the transport.
+ */
+export type OutboxAttachment = {
+  filename: string;
+  contentBase64: string;
+  contentType: string;
+};
+
 type EnqueueOpts = {
   /**
    * Prisma client or active transaction the outbox row should be written
@@ -22,6 +32,12 @@ type EnqueueOpts = {
   client?: AnyClient;
   /** Optional override for retry budget. Defaults to 5. */
   maxAttempts?: number;
+  /**
+   * Optional file attachments. We base64 here so retries always re-send the
+   * same bytes — re-rendering at delivery time would let post-enqueue edits
+   * leak to the customer (wrong for sent invoices).
+   */
+  attachments?: OutboxAttachment[];
 };
 
 export interface EmailService {
@@ -41,11 +57,17 @@ class OutboxEmailService implements EmailService {
     opts: EnqueueOpts = {},
   ): Promise<{ id: string }> {
     const client = opts.client ?? (rawPrisma() as unknown as AnyClient);
+    const enrichedPayload: Record<string, unknown> = {
+      ...(payload as unknown as Record<string, unknown>),
+    };
+    if (opts.attachments && opts.attachments.length > 0) {
+      enrichedPayload.__attachments = opts.attachments;
+    }
     const row = (await client.emailOutbox.create({
       data: {
         template,
         toAddress: to,
-        payload: payload as unknown as Record<string, unknown>,
+        payload: enrichedPayload,
         maxAttempts: opts.maxAttempts ?? 5,
       },
     })) as { id: string };

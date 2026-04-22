@@ -63,10 +63,39 @@ const invite: TemplateDef<InvitePayload> = ({
     </div>`,
 });
 
+type InvoiceSentPayload = {
+  invoiceNumber: string;
+  customerName: string;
+  totalFormatted: string;
+  tenantName: string;
+};
+
+const invoiceSent: TemplateDef<InvoiceSentPayload> = ({
+  invoiceNumber,
+  customerName,
+  totalFormatted,
+  tenantName,
+}) => ({
+  subject: `Invoice ${invoiceNumber} from ${tenantName}`,
+  text: `Hello ${customerName},\n\n${tenantName} has sent you invoice ${invoiceNumber} for ${totalFormatted}. The PDF is attached.\n\nThank you for your business.`,
+  html: `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+      <h2 style="margin:0 0 8px">Invoice ${escape(invoiceNumber)}</h2>
+      <p style="color:#475569;margin:0 0 24px">From <strong>${escape(tenantName)}</strong></p>
+      <p>Hello ${escape(customerName)},</p>
+      <p>Please find your invoice attached as a PDF.</p>
+      <p style="margin:24px 0">
+        <span style="display:inline-block;background:#eef2ff;color:#4338ca;padding:8px 16px;border-radius:6px;font-weight:600">Total: ${escape(totalFormatted)}</span>
+      </p>
+      <p style="color:#6b7280;font-size:13px">Thank you for your business.</p>
+    </div>`,
+});
+
 export const templates = {
   "verify-email": verifyEmail,
   "reset-password": resetPassword,
   invite,
+  "invoice-sent": invoiceSent,
 };
 
 export type TemplateName = keyof typeof templates;
