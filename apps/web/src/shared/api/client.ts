@@ -9,6 +9,8 @@ export class ApiClientError extends Error {
     message: string,
     public readonly status: number,
     public readonly details?: Array<{ field: string; message: string }>,
+    /** Opaque error-specific payload (e.g. DUPLICATE_CONTACT_EMAIL → { existingContactId, existingName }). */
+    public readonly meta?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -42,6 +44,7 @@ function unwrapEnvelope(res: AxiosResponse): AxiosResponse {
       body.error.message,
       res.status,
       body.error.details,
+      body.error.meta,
     );
   }
   return res;
@@ -72,6 +75,7 @@ instance.interceptors.response.use(unwrapEnvelope, (err: AxiosError) => {
           body.error.message,
           err.response.status,
           body.error.details,
+          body.error.meta,
         ),
       );
     }

@@ -9,7 +9,8 @@
     { "key": "baseUrl", "value": "http://localhost:4000", "type": "string" },
     { "key": "verifyToken", "value": "", "type": "string" },
     { "key": "leadId", "value": "", "type": "string" },
-    { "key": "memberId", "value": "", "type": "string" }
+    { "key": "memberId", "value": "", "type": "string" },
+    { "key": "contactId", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -415,6 +416,139 @@
             ],
             "url": { "raw": "{{baseUrl}}/leads/{{leadId}}", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}"] },
             "description": "Hard-deletes a lead. OWNER/ADMIN only.\n\nAC:\n- 204 No Content\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        },
+        {
+          "name": "Convert lead → contact (3.3)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  if (body && body.success && body.data && body.data.contact && body.data.contact.id) {",
+                  "    pm.environment.set('contactId', body.data.contact.id);",
+                  "  }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}/convert", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}", "convert"] },
+            "description": "Single-tx: creates a Contact carrying the lead's name/email/phone/company, links lead.convertedContactId, and flips status to QUALIFIED. Saves the new contact id to {{contactId}}.\n\nAC:\n- 200 { contact, lead } — lead.convertedContactId === contact.id, lead.status === 'QUALIFIED'\n- 409 LEAD_ALREADY_CONVERTED on the second call (meta.contactId points at the existing contact)\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        },
+        {
+          "name": "Create contact (3.3)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const body = pm.response.json();",
+                  "  if (body && body.success && body.data && body.data.id) {",
+                  "    pm.environment.set('contactId', body.data.id);",
+                  "  }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/contacts",
+              "host": ["{{baseUrl}}"],
+              "path": ["contacts"],
+              "query": [
+                { "key": "force", "value": "true", "description": "Bypasses the soft duplicate-email guard.", "disabled": true }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Priya Sharma\",\n  \"email\": \"priya@example.com\",\n  \"phone\": \"+91 90000 11111\",\n  \"company\": \"Acme Pvt Ltd\"\n}"
+            },
+            "description": "Creates a contact under the caller's tenant.\n\nAC:\n- 201 with contact DTO\n- 409 DUPLICATE_CONTACT_EMAIL with `meta:{ existingContactId, existingName }` if email already exists in this tenant\n- Send `?force=true` to override the duplicate guard\n- 400 VALIDATION_ERROR on bad payload\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "List contacts — search + paging (3.3)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/contacts?page=1&limit=20&q=&sort=createdAt&order=desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["contacts"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" },
+                { "key": "q", "value": "", "description": "Search across name/email/phone (ILIKE %q%)" },
+                { "key": "leadId", "value": "", "description": "Filter to contacts linked to a specific lead", "disabled": true },
+                { "key": "sort", "value": "createdAt", "description": "createdAt | name" },
+                { "key": "order", "value": "desc" }
+              ]
+            },
+            "description": "Server-paginated list of contacts. Standard envelope with `meta:{page,limit,total}`."
+          },
+          "response": []
+        },
+        {
+          "name": "Get contact (3.3)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/contacts/{{contactId}}", "host": ["{{baseUrl}}"], "path": ["contacts", "{{contactId}}"] },
+            "description": "Returns one contact. Auto-scoped — a token from another tenant gets 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Update contact (3.3)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/contacts/{{contactId}}", "host": ["{{baseUrl}}"], "path": ["contacts", "{{contactId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company\": \"Acme Pvt Ltd\",\n  \"notes\": \"Met at Sales Summit '26.\"\n}"
+            },
+            "description": "Partial update. `updated_at` advances on every successful edit (Prisma `@updatedAt`).\n\nAC:\n- 200 with updated DTO\n- 400 VALIDATION_ERROR on bad payload\n- 404 NOT_FOUND if cross-tenant"
+          },
+          "response": []
+        },
+        {
+          "name": "Delete contact (3.3 — ADMIN+)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/contacts/{{contactId}}", "host": ["{{baseUrl}}"], "path": ["contacts", "{{contactId}}"] },
+            "description": "Hard-deletes a contact. OWNER/ADMIN only.\n\nAC:\n- 204 No Content\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
           },
           "response": []
         }

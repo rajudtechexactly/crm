@@ -85,6 +85,7 @@ export type Lead = {
   status: LeadStatus;
   assigneeId: string | null;
   createdByUserId: string;
+  convertedContactId: string | null;
   notes: string | null;
   createdAt: string;
   updatedAt: string;

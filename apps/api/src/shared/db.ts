@@ -16,7 +16,11 @@ import { getTenantContext } from "./tenantContext.js";
  *     but their lookup happens pre-auth by a globally unique hash, so they stay
  *     off this list too.
  */
-const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set(["Invite", "Lead"]);
+const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
+  "Invite",
+  "Lead",
+  "Contact",
+]);
 
 const WHERE_OPS = new Set([
   "findFirst",

@@ -1,9 +1,19 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
-import { Building2, Mail, Phone, Sparkles, Trash2, X } from "lucide-react";
+import {
+  ArrowRightCircle,
+  Building2,
+  Link2,
+  Mail,
+  Phone,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { FieldInput } from "@/shared/ui/FieldInput";
 import { Label } from "@/shared/ui/Label";
@@ -17,6 +27,7 @@ import { useLead } from "../api/useLead";
 import { useUpdateLead } from "../api/useUpdateLead";
 import { useDeleteLead } from "../api/useDeleteLead";
 import { useAssignLead } from "../api/useAssignLead";
+import { useConvertLead } from "../api/useConvertLead";
 import { AssigneePicker } from "./AssigneePicker";
 import { StatusPill } from "./StatusPill";
 
@@ -26,10 +37,12 @@ type Props = {
 };
 
 export function LeadDrawer({ leadId, onClose }: Props) {
+  const navigate = useNavigate();
   const { data, isLoading } = useLead(leadId);
   const update = useUpdateLead();
   const assign = useAssignLead();
   const del = useDeleteLead();
+  const convert = useConvertLead();
   const canAssign = useRole("ADMIN");
   const canDelete = useRole("ADMIN");
   const [confirmText, setConfirmText] = useState("");
@@ -99,6 +112,19 @@ export function LeadDrawer({ leadId, onClose }: Props) {
     } catch (err) {
       if (err instanceof ApiClientError) toast.error(err.message);
       else toast.error("Could not assign lead");
+    }
+  }
+
+  async function onConvert() {
+    if (!data) return;
+    try {
+      const result = await convert.mutateAsync(data.id);
+      toast.success(`Converted to contact "${result.contact.name}"`);
+      onClose();
+      navigate(`/contacts`);
+    } catch (err) {
+      if (err instanceof ApiClientError) toast.error(err.message);
+      else toast.error("Conversion failed");
     }
   }
 
@@ -176,6 +202,36 @@ export function LeadDrawer({ leadId, onClose }: Props) {
                     disabled={assign.isPending}
                   />
                 </div>
+              )}
+
+              {data.convertedContactId ? (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-800">
+                  <Link2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    Already converted to a contact.{" "}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate(`/contacts`);
+                      }}
+                      className="font-medium underline hover:no-underline"
+                    >
+                      Open contacts →
+                    </button>
+                  </span>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onConvert}
+                  disabled={convert.isPending}
+                  className="w-full justify-center"
+                >
+                  <ArrowRightCircle className="mr-1.5 h-4 w-4" />
+                  {convert.isPending ? "Converting…" : "Convert to contact"}
+                </Button>
               )}
 
               <div className="space-y-1.5">

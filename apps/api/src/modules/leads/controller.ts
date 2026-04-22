@@ -39,3 +39,9 @@ export async function assign(req: Request, res: Response): Promise<void> {
   const result = await service.assign(ctx, req.params.id!, req.body);
   ok(res, result);
 }
+
+export async function convert(req: Request, res: Response): Promise<void> {
+  const ctx = req.context!;
+  const result = await service.convert(ctx, req.params.id!);
+  ok(res, result);
+}

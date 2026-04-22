@@ -50,3 +50,9 @@ leadsRouter.patch(
   validate(leadAssignSchema, "body"),
   asyncHandler(controller.assign),
 );
+
+leadsRouter.post(
+  "/:id/convert",
+  ...requireTenant,
+  asyncHandler(controller.convert),
+);

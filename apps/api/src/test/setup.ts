@@ -51,7 +51,11 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   const db = rawPrisma();
+  // Lead has a FK back to Contact (`converted_contact_id`); null it out before
+  // dropping contacts so the constraint doesn't get in the way.
+  await db.lead.updateMany({ data: { convertedContactId: null } });
   await db.$transaction([
+    db.contact.deleteMany(),
     db.lead.deleteMany(),
     db.invite.deleteMany(),
     db.passwordResetToken.deleteMany(),

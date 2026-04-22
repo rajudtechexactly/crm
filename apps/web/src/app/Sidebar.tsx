@@ -2,6 +2,7 @@ import { NavLink, Link } from "react-router-dom";
 import {
   ChevronsLeft,
   ChevronsRight,
+  Contact2,
   LayoutDashboard,
   Settings,
   Sparkles,
@@ -25,6 +26,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/leads", label: "Leads", icon: Users },
+      { to: "/contacts", label: "Contacts", icon: Contact2 },
     ],
   },
   {

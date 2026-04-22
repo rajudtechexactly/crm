@@ -12,6 +12,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
         code: err.code,
         message: err.message,
         ...(err.details ? { details: err.details } : {}),
+        ...(err.meta ? { meta: err.meta } : {}),
       },
     });
   }

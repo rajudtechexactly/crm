@@ -34,6 +34,7 @@ function toDto(row: RowWithIncludes): LeadListItem {
     status: row.status,
     assigneeId: row.assigneeId,
     createdByUserId: row.createdByUserId,
+    convertedContactId: row.convertedContactId,
     notes: row.notes,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
@@ -197,6 +198,84 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
   });
   if (!existing) throw Errors.notFound("Lead not found");
   await prisma().lead.delete({ where: { id: existing.id } });
+}
+
+/**
+ * Convert a lead into a contact in one transaction:
+ *   - load the lead (404 cross-tenant — extension auto-scopes)
+ *   - 409 LEAD_ALREADY_CONVERTED if `convertedContactId` is already set
+ *   - create a Contact carrying name/email/phone/company (skip dedupe — the
+ *     conversion is intentional, even if the email already exists)
+ *   - link `lead.convertedContactId = contact.id` and flip status to QUALIFIED
+ */
+export async function convert(
+  ctx: Ctx,
+  id: string,
+): Promise<{
+  contact: {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    company: string | null;
+  };
+  lead: LeadListItem;
+}> {
+  const existing = await prisma().lead.findFirst({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      phone: true,
+      company: true,
+      convertedContactId: true,
+    },
+  });
+  if (!existing) throw Errors.notFound("Lead not found");
+  if (existing.convertedContactId) {
+    throw new AppError(
+      "LEAD_ALREADY_CONVERTED",
+      409,
+      "This lead has already been converted to a contact",
+      undefined,
+      { contactId: existing.convertedContactId },
+    );
+  }
+
+  const result = await prisma().$transaction(async (tx) => {
+    const contact = await tx.contact.create({
+      data: {
+        name: existing.name,
+        email: existing.email,
+        phone: existing.phone,
+        company: existing.company,
+        leadId: existing.id,
+        createdByUserId: ctx.userId,
+      } as never,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        company: true,
+      },
+    });
+    const lead = await tx.lead.update({
+      where: { id: existing.id },
+      data: {
+        convertedContactId: contact.id,
+        status: "QUALIFIED",
+      },
+      include: LEAD_INCLUDE,
+    });
+    return { contact, lead };
+  });
+
+  return {
+    contact: result.contact,
+    lead: toDto(result.lead),
+  };
 }
 
 export async function assign(

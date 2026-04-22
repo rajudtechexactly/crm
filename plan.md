@@ -26,75 +26,66 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `3.1 + 3.2 + 3.4` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P0 | 13`
-**Title:** Lead Management — CRUD + Search/Filter + Assignment
-**Description:** Full lead lifecycle in one story: create/list/view/update/delete with status (NEW/CONTACTED/QUALIFIED/LOST), text search across name/email/phone, filter by status/assignee/date, assign to teammates, and a "My Leads" view. A usable lead module needs all three together.
+**Jira ID:** `3.3` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P0 | 5`
+**Title:** Contact CRUD (+ lead conversion + duplicate-email soft warning)
+**Description:** Manage contacts (people attached to a company or lead). Optionally linked to a lead via `leadId`. Lead conversion auto-creates a contact and stamps the lead as converted (one-to-one).
 **Acceptance Criteria:**
-- POST `/leads` creates a lead tied to caller's tenant (auto-injected by extension).
-- GET `/leads?page=2&limit=20` returns a paginated response with `meta:{page,limit,total}`.
-- Updating with an invalid `status` returns 400 VALIDATION_ERROR.
-- Search `?q=Rahul` across 1000 leads returns matches in <500ms.
-- `?status=QUALIFIED&assigneeId=X` filters to matches only.
-- OWNER/ADMIN can assign a lead to any tenant member; assignee must belong to the same tenant.
-- MEMBER calling `?mine=true` sees only leads where `assigneeId = self`.
+- Converting a lead via `POST /leads/:id/convert` auto-creates a contact carrying the lead's name/email/phone/company and links them both ways.
+- Editing a contact updates `updated_at` (Prisma `@updatedAt`).
+- Creating a contact whose email already exists in the same tenant returns **409 `DUPLICATE_CONTACT_EMAIL`** with `{ existingContactId, existingName }`; resending with `?force=true` creates anyway.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 2.2+2.3 (tenant ctx + Prisma extension auto-scopes `Lead`), 1.5 (`requireRole`), 1.6 (members exist).
-- **Migrations:** `add_leads` — new `LeadStatus` enum + `leads` table with FKs to `tenants` / `users` (createdBy, assignee), composite index on (`tenant_id`,`status`,`created_at`), btree indexes on `assignee_id` and `LOWER(email)`/`LOWER(name)` for search.
+- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.1+3.2+3.4 (Lead model exists).
+- **Migrations:** `add_contacts` — `Contact` model + nullable `Lead.convertedContactId` (`@unique`) for the 1:1 link back from lead → contact.
 - **Env:** none.
-- **New infra:** `Lead` added to `TENANT_SCOPED_MODELS` · pagination helper `parsePaging(q)` shared in `shared/paging.ts` · `GET /users` (tenant-member list for assignee picker, ADMIN+ for full list, MEMBER sees self only).
-- **FE:** `LeadsListPage` (table + search + filters + paging) · `CreateLeadDialog` · `LeadDrawer` (view/edit) · `StatusPill` + `AssigneePicker` reusable · `Pagination` + `Badge` shared UI components · Leads nav link in topbar.
+- **New infra:** `Contact` added to `TENANT_SCOPED_MODELS` · soft-duplicate guard in service · `convert` action on the leads service that wraps create-contact + lead-update in one tx.
+- **FE:** new `Contacts` route + sidebar nav · list + create dialog + drawer (mirror leads UX) · `DuplicateContactWarningDialog` (used by Create dialog when API returns 409) · "Convert to contact" CTA in `LeadDrawer` (success → toast + navigate to the new contact).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (add `LeadStatus` enum + `Lead` model) · `packages/db/prisma/migrations/<ts>_add_leads/migration.sql` |
-| Shared | `packages/shared-types/src/lead.ts` (export from `index.ts`) — schemas + DTOs + paging |
-| API | `apps/api/src/shared/db.ts` (register `"Lead"`) · `apps/api/src/shared/paging.ts` · `apps/api/src/modules/leads/{schema,service,controller,routes}.ts` · `apps/api/src/modules/users/{controller,routes,service}.ts` (add `list()`) · `apps/api/src/app.ts` (mount `/leads`) |
-| Tests | `apps/api/src/modules/leads/{lead-crud,lead-search-filter,lead-assign,lead-isolation}.test.ts` · `apps/api/src/modules/users/list-members.test.ts` |
-| FE | `apps/web/src/features/leads/{api/{useLeads,useLead,useCreateLead,useUpdateLead,useDeleteLead,useAssignLead}.ts,pages/LeadsListPage.tsx,components/{CreateLeadDialog,LeadDrawer,StatusPill,AssigneePicker,LeadFilters}.tsx,schema.ts}` · `apps/web/src/features/team/api/useMembers.ts` · `apps/web/src/shared/ui/{Badge,Pagination,Textarea}.tsx` · `apps/web/src/app/{router,AppShell}.tsx` |
-| Postman | EPIC 3 folder: Create / List+Filter / Get / Update / Delete / Assign Lead · List Members |
+| DB | `packages/db/prisma/schema.prisma` (add `Contact` + `Lead.convertedContactId`) · `packages/db/prisma/migrations/<ts>_add_contacts/migration.sql` |
+| Shared | `packages/shared-types/src/contact.ts` (export from `index.ts`) — `contactCreateSchema`, `contactUpdateSchema`, `contactListQuerySchema`, `Contact` DTO, `DuplicateContactError` payload |
+| API | `apps/api/src/shared/db.ts` (register `"Contact"`) · `apps/api/src/modules/contacts/{schema,service,controller,routes}.ts` · `apps/api/src/modules/leads/{service,controller,routes}.ts` (add `convert`) · `apps/api/src/app.ts` (mount `/contacts`) |
+| Tests | `apps/api/src/modules/contacts/{contact-crud,contact-duplicate-warning,contact-isolation}.test.ts` · `apps/api/src/modules/leads/lead-convert.test.ts` |
+| FE | `apps/web/src/features/contacts/{api/{useContacts,useContact,useCreateContact,useUpdateContact,useDeleteContact}.ts,pages/ContactsListPage.tsx,components/{CreateContactDialog,ContactDrawer,DuplicateContactWarningDialog}.tsx,schema.ts}` · `apps/web/src/features/leads/{api/useConvertLead.ts,components/LeadDrawer.tsx}` (Convert CTA) · `apps/web/src/app/{router,Sidebar}.tsx` |
+| Postman | EPIC 3 folder: Create / List / Get / Update / Delete Contact · Convert Lead |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Schema + migration**: `enum LeadStatus { NEW CONTACTED QUALIFIED LOST }`. `Lead` fields: `id`, `tenantId`, `name` (1–120), `email?`, `phone?`, `company?` (≤120), `source?` (≤80), `status @default(NEW)`, `assigneeId? → User`, `createdByUserId → User`, `notes?` (≤2000), timestamps. Indexes: `(tenantId,status,createdAt desc)`, `(tenantId,assigneeId)`, `(tenantId,name)`, `(tenantId,email)`. Run `prisma migrate dev --name add_leads`.
-2. **shared-types/lead.ts**: `leadCreateSchema` (name required, email/phone normalized), `leadUpdateSchema` (partial), `leadAssignSchema` (`assigneeId: uuid|null`), `leadListQuerySchema` (`page≥1`, `limit 1–100 default 20`, `q?`, `status?`, `assigneeId?|"unassigned"|"me"`, `mine?`, `sort: createdAt|name|status:asc|desc default createdAt:desc`), `Lead` DTO, `MemberDTO`.
-3. **shared/db.ts**: add `"Lead"` to `TENANT_SCOPED_MODELS`. **shared/paging.ts**: `parsePaging` → `{skip,take}`; `paged(rows,total,query)` → standard envelope with `meta`.
-5. **leads/service.ts**: `create` (auto `tenantId` via extension; stamps `createdByUserId=ctx.userId`; verifies `assigneeId` is in tenant if provided), `list(query,ctx)` (build `where` from q→ILIKE on name/email/phone; status; `mine→assigneeId=ctx.userId`; otherwise filter; uses `findMany`+`count` in `$transaction` for total), `byId`, `update`, `remove`, `assign(id,assigneeId,ctx)`.
-6. **leads/routes.ts**: all `...requireTenant`; CRUD + list any role; `delete` and `/assign` gated by `requireRole('ADMIN')`. Mount at `/leads`.
-7. **users module**: `GET /users` returns `{id,email,role}[]` for the same tenant (ADMIN+ sees all, MEMBER sees only self). Used by AssigneePicker.
-8. **Tests**: lead-crud (create/get/update/delete + 400 VALIDATION_ERROR on bad status) · lead-search-filter (seed 1000 rows in tx, assert `?q=Rahul` <500ms via `expect(elapsed).toBeLessThan(500)` + filter combinations) · lead-assign (ADMIN ok, MEMBER 403, foreign-tenant assignee 422 ASSIGNEE_NOT_IN_TENANT, `mine=true` returns own only) · lead-isolation (tenant A bearer cannot read/update/delete tenant B's lead — 404 each).
+1. **Schema + migration**: `Contact { id, tenantId, name (1–120), email?, phone?, company?, leadId? @relation Lead, createdByUserId, notes? (≤2000), createdAt, updatedAt }`. Add `Lead.convertedContactId String? @unique` + relation. Indexes: `(tenantId,name)`, `(tenantId,email)`, `(tenantId,leadId)`. Run `prisma migrate dev --name add_contacts` against dev DB then `prisma migrate deploy` against `crm_test`.
+2. **shared-types/contact.ts**: `contactCreateSchema` (name required; email/phone/company optional, empty-string clears), `contactUpdateSchema = .partial()`, `contactListQuerySchema` (paging + `q` + `leadId?`), `Contact` DTO, response shape for the duplicate error.
+3. **shared/db.ts**: add `"Contact"` to `TENANT_SCOPED_MODELS`.
+4. **contacts/service.ts**: `create(ctx,input,{force})` — if `email` set and not `force`, look up existing by `(tenantId,email)` via auto-scoped `findFirst`; if found, throw `AppError("DUPLICATE_CONTACT_EMAIL", 409, message, [{ field:"email", message:"…" }])` with `details.existingContactId` and `existingName` smuggled via a typed extra field on `AppError` (extend `AppError` to accept `meta?`). `byId`, `list` (q ILIKE on name/email/phone, optional `leadId`), `update`, `remove`.
+5. **leads/service.ts** add `convert(ctx,leadId)`: in one tx — load lead (404 cross-tenant), 409 if `convertedContactId != null`, create `Contact` from lead fields (skip duplicate check — conversion is intentional), set `lead.convertedContactId = contact.id` + `status = QUALIFIED`. Return `{ contact, lead }`.
+6. **routes**: contacts CRUD under `...requireTenant` (delete `requireRole('ADMIN')`); `POST /leads/:id/convert` under `...requireTenant`. Mount `/contacts` in app.ts.
+7. **Tests**: contact-crud (create/list/get/update/delete + 400 bad payload + `updated_at` advances on edit), contact-duplicate-warning (dup → 409 with meta; `?force=true` → 201), contact-isolation (tenant A → 404 on B's contact), lead-convert (creates contact + flips status + links both ways; second call → 409 `LEAD_ALREADY_CONVERTED`).
 
 **FE:**
-1. **Shared UI**: `Badge` (variant per status color), `Pagination` (page jump + total), `Textarea`. Status palette: NEW=slate, CONTACTED=blue, QUALIFIED=emerald, LOST=rose.
-2. **`useMembers`**: `useQuery(['team','members'])` → `GET /users`.
-3. **Hooks**: `useLeads(query)` (key `['leads','list',query]`), `useLead(id)`, mutations invalidate `['leads','list']`. Optimistic on `useUpdateLead` and `useAssignLead` (low-risk); pessimistic on `useDeleteLead` with typed-confirm dialog.
-4. **`LeadsListPage`**: eyebrow→headline→subhead, top toolbar (search input + status `Select` + assignee `Select` (Anyone/Me/Unassigned/<member>) + "+ New lead"), data-dense table (Name·Email·Status·Assignee·Created), `StatusPill`, avatar chip for assignee, hover-lift rows, server-paginated, skeleton loads, illustrated empty state when zero rows.
-5. **`CreateLeadDialog`**: RHF + zod, leading-icon inputs, sonner success/error, field errors via `setError`. Reset and close on success.
-6. **`LeadDrawer`** (right-side slide-in panel built on existing `Dialog` styling — full-height, max-w-md): tabbed View / Edit. Inline `AssigneePicker` (ADMIN+) and `StatusPill` quick-change. Delete button at bottom (OWNER/ADMIN, typed-confirm).
-7. **Router + AppShell**: `/leads` → `LeadsListPage`; topbar adds "Leads" `NavLink` next to Settings.
+1. **Hooks**: 5 contact mutations + queries mirroring leads. `useConvertLead` calls `POST /leads/:id/convert` and invalidates both `['leads','list']` and `['contacts','list']`.
+2. **`ContactsListPage`**: eyebrow→headline→subhead, search input + "+ New contact", table (Name·Email·Phone·Company·Lead?·Created), hover rows, server-paginated, skeleton + illustrated empty state.
+3. **`CreateContactDialog`**: RHF + zod. On 409 `DUPLICATE_CONTACT_EMAIL`, swap to `<DuplicateContactWarningDialog>` showing the existing contact (View / Cancel / Create anyway → re-submit with `?force=true`).
+4. **`ContactDrawer`**: same shape as `LeadDrawer` — view/edit fields, lead link chip if any, delete with typed-confirm (ADMIN+).
+5. **`LeadDrawer`**: add "Convert to contact" button (disabled if `lead.convertedContactId != null`, shows linked contact instead). On click → mutate, sonner success, navigate to `/contacts?highlight=<newId>`.
+6. **Router + Sidebar**: `/contacts` → `ContactsListPage`; new sidebar nav item under Workspace (icon `Contact2`).
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `lead-crud.test.ts::POST /leads → 201, row has tenantId=A` |
-| 2 | `lead-crud.test.ts::list paginates → page=2,limit=20 returns rows 21–40 with meta.total=100` |
-| 3 | `lead-crud.test.ts::PATCH /leads/:id with status="BOGUS" → 400 VALIDATION_ERROR` |
-| 4 | `lead-search-filter.test.ts::seed 1000 + ?q=Rahul → matches in <500ms (elapsed assert)` |
-| 5 | `lead-search-filter.test.ts::?status=QUALIFIED&assigneeId=X → only matches` |
-| 6 | `lead-assign.test.ts::ADMIN PATCH /leads/:id/assign {assigneeId:M} → 200, row updated; foreign-tenant id → 422 ASSIGNEE_NOT_IN_TENANT; MEMBER → 403` |
-| 7 | `lead-assign.test.ts::MEMBER GET /leads?mine=true → only own assigned leads` |
+| 1 | `lead-convert.test.ts::POST /leads/:id/convert → 200 { contact, lead }; contact.tenantId/name/email match; lead.convertedContactId == contact.id; lead.status == "QUALIFIED"`. |
+| 2 | `contact-crud.test.ts::PATCH /contacts/:id → row.updatedAt > row.createdAt` (capture timestamps before/after; assert delta). |
+| 3 | `contact-duplicate-warning.test.ts::POST /contacts with same email → 409 DUPLICATE_CONTACT_EMAIL with { existingContactId, existingName }; with ?force=true → 201`. |
 
 ## 6. Definition of Done
-**BE:** schema + migration applied · `Lead` registered in `TENANT_SCOPED_MODELS` · 6 lead endpoints + `GET /users` shipped · all new tests + `lead-isolation` (tenant A cannot read B's leads) green · 68+ existing tests still green · ESLint clean.
-**FE:** `LeadsListPage` (search/filter/paging/create) + `LeadDrawer` (view/edit/assign/delete) work end-to-end · status pills + assignee chips · sonner on every action · skeleton loads · empty state · web typecheck clean.
-**Ship:** Postman EPIC 3 folder (7 requests) · API+web typecheck clean · PR linked to Jira `3.1+3.2+3.4`.
+**BE:** schema + migration applied to dev + `crm_test` · `Contact` registered in `TENANT_SCOPED_MODELS` · 5 contact endpoints + `POST /leads/:id/convert` shipped · all new tests + isolation green · 98+ existing tests still green · ESLint clean.
+**FE:** Contacts list/create/edit/delete works · duplicate-warning dialog flows correctly · `LeadDrawer` Convert CTA creates + links + navigates · Contacts nav item · sonner everywhere · web typecheck clean.
+**Ship:** Postman EPIC 3 folder updated (5 contact + 1 convert) · API+web typecheck clean · PR linked to Jira `3.3`.
 
 ## 7. Notes / Decisions
-- **Search via `ILIKE '%q%'`** on name/email/phone — fast enough at <500ms for 1000 rows on btree indexes. `pg_trgm` GIN deferred to perf story.
-- **Per-user data scoping NOT enforced server-side** — MEMBER can list all tenant leads; `?mine=true` is a filter, not a gate. Strict per-user RBAC lands in EPIC 17.
-- **Assignee validation**: service checks `assigneeId` belongs to `ctx.tenantId` — clean 422 `ASSIGNEE_NOT_IN_TENANT` instead of a cross-tenant FK 500.
-- **Pagination meta in `meta`**, not `data` — keeps the envelope clean; FE `Pagination` reads `total` without unwrapping rows.
-- **Hard-delete in P1**; soft-delete waits for the activity-log story.
+- **Duplicate is a 409, not a 200-with-warning** — gives the FE a clear branching point and a clean override (`?force=true`). Server stays the source of truth; FE doesn't have to decide what counts as a duplicate.
+- **`AppError.meta`** — extend `AppError` to carry an opaque `meta?: Record<string, unknown>` for cases like this (existingContactId/existingName). Errs render through the existing global handler unchanged.
+- **Lead → Contact is 1:1** — `Lead.convertedContactId @unique` enforces it at the DB level; the service throws `LEAD_ALREADY_CONVERTED` (409) on the second call rather than silently returning the existing contact.
+- **Contacts NOT auto-deduped on import** — we surface duplicates per-create only. Bulk import (later story) can add a stricter dedupe pass with merge UI.
+- **Conversion does NOT delete the lead** — the lead row stays for pipeline history; FE just badges it as "Converted → <contact name>".

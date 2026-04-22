@@ -40,9 +40,10 @@ model Tenant {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  users   User[]
-  invites Invite[]
-  leads   Lead[]
+  users    User[]
+  invites  Invite[]
+  leads    Lead[]
+  contacts Contact[]
 
   @@map("tenants")
 }
@@ -64,6 +65,7 @@ model User {
   invitesSent         Invite[]                  @relation("invitedBy")
   leadsCreated        Lead[]                    @relation("leadCreatedBy")
   leadsAssigned       Lead[]                    @relation("leadAssignee")
+  contactsCreated     Contact[]                 @relation("contactCreatedBy")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -105,29 +107,55 @@ model Invite {
 }
 
 model Lead {
-  id                String     @id @default(uuid()) @db.Uuid
-  tenantId          String     @map("tenant_id") @db.Uuid
-  name              String
-  email             String?
-  phone             String?
-  company           String?
-  source            String?
-  status            LeadStatus @default(NEW)
-  assigneeId        String?    @map("assignee_id") @db.Uuid
-  createdByUserId   String     @map("created_by_user_id") @db.Uuid
-  notes             String?
-  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                  String     @id @default(uuid()) @db.Uuid
+  tenantId            String     @map("tenant_id") @db.Uuid
+  name                String
+  email               String?
+  phone               String?
+  company             String?
+  source              String?
+  status              LeadStatus @default(NEW)
+  assigneeId          String?    @map("assignee_id") @db.Uuid
+  createdByUserId     String     @map("created_by_user_id") @db.Uuid
+  convertedContactId  String?    @unique @map("converted_contact_id") @db.Uuid
+  notes               String?
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  assignee  User?  @relation("leadAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
-  createdBy User   @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignee          User?    @relation("leadAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdBy         User     @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  convertedContact  Contact? @relation("convertedFromLead", fields: [convertedContactId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@index([tenantId, assigneeId])
   @@index([tenantId, name])
   @@index([tenantId, email])
   @@map("leads")
+}
+
+model Contact {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  name            String
+  email           String?
+  phone           String?
+  company         String?
+  leadId          String?  @map("lead_id") @db.Uuid
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy      User   @relation("contactCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  // Reverse side of `Lead.convertedContact` — unique 1:1 link.
+  convertedLead  Lead?  @relation("convertedFromLead")
+
+  @@index([tenantId, name])
+  @@index([tenantId, email])
+  @@index([tenantId, leadId])
+  @@map("contacts")
 }
 
 /// Transactional outbox for email delivery. Callers write a row inside their
