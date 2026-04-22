@@ -26,10 +26,17 @@ import { createWithOwner, sha256 } from "../tenants/repo.js";
 function toCurrentUser(u: {
   id: string;
   email: string;
+  name: string | null;
   role: string;
   tenantId: string;
 }): CurrentUser {
-  return { id: u.id, email: u.email, role: u.role as Role, tenantId: u.tenantId };
+  return {
+    id: u.id,
+    email: u.email,
+    name: u.name,
+    role: u.role as Role,
+    tenantId: u.tenantId,
+  };
 }
 
 export async function signup(input: SignupInput): Promise<SignupResponse> {
@@ -158,6 +165,7 @@ export async function getInviteInfo(rawToken: string): Promise<InviteInfo> {
   }
   return {
     email: row.email,
+    name: row.name,
     role: row.role as Role,
     tenantName: row.tenant.name,
     invitedBy: row.invitedBy.email,
@@ -199,6 +207,7 @@ export async function acceptInvite(
       data: {
         tenantId: row.tenantId,
         email: row.email,
+        name: row.name,
         passwordHash,
         role: row.role,
         isVerified: true,

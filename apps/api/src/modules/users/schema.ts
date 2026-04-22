@@ -1,1 +1,5 @@
-export { inviteSchema, acceptInviteSchema } from "@crm/shared-types";
+export {
+  inviteSchema,
+  acceptInviteSchema,
+  profileUpdateSchema,
+} from "@crm/shared-types";

@@ -15,6 +15,7 @@ export type CreateWithOwnerInput = {
   orgName: string;
   email: string;
   password: string;
+  name?: string;
 };
 
 export type CreateWithOwnerResult = {
@@ -39,6 +40,7 @@ export async function createWithOwner(
     data: {
       tenantId: tenant.id,
       email: input.email,
+      name: input.name ?? null,
       passwordHash,
       role: Role.OWNER,
       isVerified: false,

@@ -15,6 +15,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   const db = rawPrisma();
   await db.$transaction([
+    db.lead.deleteMany(),
     db.invite.deleteMany(),
     db.passwordResetToken.deleteMany(),
     db.emailVerificationToken.deleteMany(),

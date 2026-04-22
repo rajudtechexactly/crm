@@ -8,6 +8,7 @@ import { authRouter } from "./modules/auth/routes.js";
 import { adminRouter } from "./modules/admin/routes.js";
 import { usersRouter } from "./modules/users/routes.js";
 import { tenantsRouter } from "./modules/tenants/routes.js";
+import { leadsRouter } from "./modules/leads/routes.js";
 
 export function createApp(): Application {
   const app = express();
@@ -31,6 +32,7 @@ export function createApp(): Application {
   app.use("/admin", adminRouter);
   app.use("/users", usersRouter);
   app.use("/tenants", tenantsRouter);
+  app.use("/leads", leadsRouter);
 
   app.use(errorHandler);
   return app;

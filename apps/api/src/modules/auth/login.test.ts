@@ -32,6 +32,7 @@ describe("POST /auth/login", () => {
     expect(res.body.data.user).toEqual({
       id: expect.any(String),
       email: creds.email,
+      name: null,
       role: "OWNER",
       tenantId: expect.any(String),
     });

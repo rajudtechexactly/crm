@@ -8,6 +8,7 @@ import { hasRole } from "../../shared/rbac.js";
 const app = createApp();
 
 const validBody = {
+  name: "Acme Owner",
   email: "owner@example.com",
   password: "Aa1bcdefghij",
   orgName: "Acme Co",

@@ -42,7 +42,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "teammate@example.com", role: "ADMIN" });
+      .send({ name: "Team Mate", email: "teammate@example.com", role: "ADMIN" });
 
     expect(res.status).toBe(201);
     expect(res.body.data.inviteId).toEqual(expect.any(String));
@@ -64,7 +64,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "newbie@example.com", role: "MEMBER" });
+      .send({ name: "Newbie", email: "newbie@example.com", role: "MEMBER" });
     expect(res.status).toBe(201);
   });
 
@@ -73,7 +73,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "newbie@example.com", role: "MEMBER" });
+      .send({ name: "Newbie", email: "newbie@example.com", role: "MEMBER" });
     expect(res.status).toBe(201);
   });
 
@@ -82,7 +82,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "peer@example.com", role: "OWNER" });
+      .send({ name: "Peer", email: "peer@example.com", role: "OWNER" });
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe("CANNOT_INVITE_OWNER");
   });
@@ -92,7 +92,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "any@example.com", role: "MEMBER" });
+      .send({ name: "Any User", email: "any@example.com", role: "MEMBER" });
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe("FORBIDDEN");
   });
@@ -102,7 +102,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: seed.email, role: "ADMIN" });
+      .send({ name: "Owner Dup", email: seed.email, role: "ADMIN" });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("ALREADY_MEMBER");
   });
@@ -110,7 +110,7 @@ describe("POST /users/invite", () => {
   it("401 without a bearer token", async () => {
     const res = await request(app)
       .post("/users/invite")
-      .send({ email: "any@example.com", role: "MEMBER" });
+      .send({ name: "Any User", email: "any@example.com", role: "MEMBER" });
     expect(res.status).toBe(401);
   });
 
@@ -119,7 +119,7 @@ describe("POST /users/invite", () => {
     const res = await request(app)
       .post("/users/invite")
       .set("Authorization", `Bearer ${token}`)
-      .send({ email: "teammate@example.com", role: "SUPER" });
+      .send({ name: "Bad Role", email: "teammate@example.com", role: "SUPER" });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
   });

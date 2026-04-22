@@ -1,6 +1,6 @@
 import axios, { AxiosError, type AxiosResponse } from "axios";
 import { toast } from "sonner";
-import type { ApiResponse } from "@crm/shared-types";
+import type { ApiResponse, ApiSuccess } from "@crm/shared-types";
 import { useAuthStore } from "@/shared/auth/store";
 
 export class ApiClientError extends Error {
@@ -30,7 +30,13 @@ instance.interceptors.request.use((cfg) => {
 function unwrapEnvelope(res: AxiosResponse): AxiosResponse {
   const body = res.data as ApiResponse<unknown>;
   if (body && typeof body === "object" && "success" in body) {
-    if (body.success) return { ...res, data: body.data };
+    if (body.success) {
+      // Preserve `meta` on the AxiosResponse so paginated callers can read it
+      // alongside the unwrapped `data` payload.
+      return { ...res, data: body.data, meta: body.meta } as AxiosResponse & {
+        meta?: ApiSuccess<unknown>["meta"];
+      };
+    }
     throw new ApiClientError(
       body.error.code,
       body.error.message,

@@ -1,7 +1,7 @@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
-import { Mail } from "lucide-react";
+import { Mail, User } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { Dialog } from "@/shared/ui/Dialog";
 import { FieldInput } from "@/shared/ui/FieldInput";
@@ -30,14 +30,14 @@ export function InviteMemberDialog({ open, onOpenChange }: Props) {
     reset,
   } = useForm<InviteInput>({
     resolver: zodResolver(inviteSchema),
-    defaultValues: { email: "", role: "MEMBER" },
+    defaultValues: { name: "", email: "", role: "MEMBER" },
   });
 
   const onSubmit = handleSubmit(async (data) => {
     try {
       await invite.mutateAsync(data);
       toast.success(`Invitation sent to ${data.email}.`);
-      reset({ email: "", role: "MEMBER" });
+      reset({ name: "", email: "", role: "MEMBER" });
       onOpenChange(false);
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -66,13 +66,28 @@ export function InviteMemberDialog({ open, onOpenChange }: Props) {
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) reset({ email: "", role: "MEMBER" });
+        if (!next) reset({ name: "", email: "", role: "MEMBER" });
         onOpenChange(next);
       }}
       title="Invite a teammate"
       description="They'll get an email with a link to set a password and join your workspace."
     >
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
+        <div className="space-y-1.5">
+          <Label htmlFor="invite-name">Their name</Label>
+          <FieldInput
+            id="invite-name"
+            autoComplete="name"
+            placeholder="Priya Sharma"
+            leadingIcon={<User className="h-4 w-4" />}
+            invalid={!!errors.name}
+            {...register("name")}
+          />
+          {errors.name && (
+            <p className="text-xs text-red-600">{errors.name.message}</p>
+          )}
+        </div>
+
         <div className="space-y-1.5">
           <Label htmlFor="invite-email">Work email</Label>
           <FieldInput

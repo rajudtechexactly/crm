@@ -7,7 +7,9 @@
   },
   "variable": [
     { "key": "baseUrl", "value": "http://localhost:4000", "type": "string" },
-    { "key": "verifyToken", "value": "", "type": "string" }
+    { "key": "verifyToken", "value": "", "type": "string" },
+    { "key": "leadId", "value": "", "type": "string" },
+    { "key": "memberId", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -23,7 +25,7 @@
             "url": { "raw": "{{baseUrl}}/auth/signup", "host": ["{{baseUrl}}"], "path": ["auth", "signup"] },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"owner@example.com\",\n  \"password\": \"Aa1bcdefghij\",\n  \"orgName\": \"Acme Co\"\n}"
+              "raw": "{\n  \"name\": \"Raju Debnath\",\n  \"email\": \"owner@example.com\",\n  \"password\": \"Aa1bcdefghij\",\n  \"orgName\": \"Acme Co\"\n}"
             },
             "description": "Creates tenant + OWNER user in one tx, emails a verify link.\n\nAC:\n- 201 on success with { tenantId, userId }\n- 409 EMAIL_IN_USE on duplicate\n- 400 VALIDATION_ERROR on invalid fields"
           },
@@ -95,7 +97,7 @@
             "url": { "raw": "{{baseUrl}}/users/invite", "host": ["{{baseUrl}}"], "path": ["users", "invite"] },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"teammate@example.com\",\n  \"role\": \"MEMBER\"\n}"
+              "raw": "{\n  \"name\": \"Priya Sharma\",\n  \"email\": \"teammate@example.com\",\n  \"role\": \"MEMBER\"\n}"
             },
             "description": "Sends an invite email. Guarded by `requireAuth + requireRole('ADMIN')`. OWNER-only if `role === 'OWNER'`.\n\nAC:\n- 201 { inviteId } on success\n- 403 FORBIDDEN if caller is MEMBER\n- 403 CANNOT_INVITE_OWNER if caller is ADMIN inviting OWNER\n- 409 ALREADY_MEMBER if email already in tenant\n- 400 VALIDATION_ERROR on bad shape"
           },
@@ -146,6 +148,23 @@
               "raw": "{\n  \"token\": \"{{inviteToken}}\",\n  \"password\": \"JoinPass1abcdef\"\n}"
             },
             "description": "Creates a user in the inviting tenant with the invite's role, marks the invite used, revokes siblings, and returns an access token. Auto-saves `{{accessToken}}` via the Tests script.\n\nAC:\n- 200 { accessToken, user } on success (new user in existing tenant, isVerified=true)\n- 410 TOKEN_EXPIRED / TOKEN_ALREADY_USED / TOKEN_INVALID\n- 409 ALREADY_MEMBER if email somehow already exists in tenant\n- 400 VALIDATION_ERROR on weak password"
+          },
+          "response": []
+        },
+        {
+          "name": "Update my profile (set display name)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/users/me", "host": ["{{baseUrl}}"], "path": ["users", "me"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Raju Debnath\"\n}"
+            },
+            "description": "Updates the caller's own display name. Reflected in /auth/me, the dashboard greeting, and the leads assignee picker.\n\nAC:\n- 200 { id, email, name, role }\n- 400 VALIDATION_ERROR if name < 2 or > 80 chars\n- 401 UNAUTHORIZED without bearer"
           },
           "response": []
         },
@@ -266,7 +285,141 @@
         }
       ]
     },
-    { "name": "EPIC 3 — CRM (Leads & Contacts)", "item": [] },
+    {
+      "name": "EPIC 3 — CRM (Leads & Contacts)",
+      "description": "Lead CRUD + search/filter + assignment. Set {{leadId}} from a Create response, {{memberId}} from List Members.",
+      "item": [
+        {
+          "name": "List members (3.x — assignee picker)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/users", "host": ["{{baseUrl}}"], "path": ["users"] },
+            "description": "Lists tenant members. ADMIN+ sees everyone; MEMBER sees only themselves.\n\nAC:\n- 200 [{ id, email, role }]\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "Create lead (3.1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const body = pm.response.json();",
+                  "  if (body && body.success && body.data && body.data.id) {",
+                  "    pm.environment.set('leadId', body.data.id);",
+                  "  }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads", "host": ["{{baseUrl}}"], "path": ["leads"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rahul Kumar\",\n  \"email\": \"rahul@example.com\",\n  \"phone\": \"+91 90000 11111\",\n  \"company\": \"Acme Pvt Ltd\",\n  \"source\": \"Website\",\n  \"status\": \"NEW\",\n  \"notes\": \"Interested in our annual plan.\"\n}"
+            },
+            "description": "Creates a lead under the caller's tenant (auto-injected). Auto-saves the new id to {{leadId}} via Tests.\n\nAC:\n- 201 with lead DTO (assignee/createdBy expanded)\n- 400 VALIDATION_ERROR on missing name / bad status / bad email\n- 422 ASSIGNEE_NOT_IN_TENANT if assigneeId is from another tenant\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "List leads — search + filter + paging (3.2)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/leads?page=1&limit=20&q=&status=&assigneeId=&sort=createdAt&order=desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["leads"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" },
+                { "key": "q", "value": "", "description": "Search across name/email/phone (ILIKE %q%)" },
+                { "key": "status", "value": "", "description": "NEW | CONTACTED | QUALIFIED | LOST" },
+                { "key": "assigneeId", "value": "", "description": "uuid | me | unassigned" },
+                { "key": "mine", "value": "", "description": "true → leads where assigneeId = caller", "disabled": true },
+                { "key": "sort", "value": "createdAt", "description": "createdAt | name | status" },
+                { "key": "order", "value": "desc", "description": "asc | desc" }
+              ]
+            },
+            "description": "Server-paginated list with search/filter. Standard envelope with `meta:{page,limit,total}`.\n\nAC:\n- 200 { data:[...], meta:{ page, limit, total } }\n- 400 VALIDATION_ERROR on bad query (e.g., limit=999)\n- Search across 1000 rows returns in <500ms (perf assertion in tests)\n- ?status=QUALIFIED&assigneeId=X filters to matches"
+          },
+          "response": []
+        },
+        {
+          "name": "Get lead (3.1)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}"] },
+            "description": "Returns one lead. Auto-scoped — a token from another tenant gets 404.\n\nAC:\n- 200 { ..., assignee, createdBy }\n- 404 NOT_FOUND if id doesn't belong to the caller's tenant"
+          },
+          "response": []
+        },
+        {
+          "name": "Update lead (3.1)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"QUALIFIED\",\n  \"notes\": \"Spoke with the team — buying signal.\"\n}"
+            },
+            "description": "Partial update. Empty-string optional fields clear them.\n\nAC:\n- 200 with updated DTO\n- 400 VALIDATION_ERROR on bad status / overlong fields\n- 404 NOT_FOUND if cross-tenant"
+          },
+          "response": []
+        },
+        {
+          "name": "Assign lead (3.4 — ADMIN+)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}/assign", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}", "assign"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"assigneeId\": \"{{memberId}}\"\n}"
+            },
+            "description": "Reassigns a lead. Send `null` to unassign. OWNER/ADMIN only.\n\nAC:\n- 200 with updated DTO + expanded assignee\n- 422 ASSIGNEE_NOT_IN_TENANT if assignee id is from a different tenant\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant lead id"
+          },
+          "response": []
+        },
+        {
+          "name": "Delete lead (3.1 — ADMIN+)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}"] },
+            "description": "Hard-deletes a lead. OWNER/ADMIN only.\n\nAC:\n- 204 No Content\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 4 — Invoice", "item": [] },
     { "name": "EPIC 5 — Admin Panel", "item": [] },
     { "name": "EPIC 6 — System (Validation & Errors)", "item": [] },

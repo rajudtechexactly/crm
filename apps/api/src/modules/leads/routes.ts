@@ -1,0 +1,52 @@
+import { Router } from "express";
+import { validate } from "../../shared/middleware/validate.js";
+import { asyncHandler } from "../../shared/middleware/asyncHandler.js";
+import { requireTenant } from "../../shared/middleware/tenantContext.js";
+import { requireRole } from "../../shared/middleware/requireRole.js";
+import {
+  leadAssignSchema,
+  leadCreateSchema,
+  leadListQuerySchema,
+  leadUpdateSchema,
+} from "./schema.js";
+import * as controller from "./controller.js";
+
+export const leadsRouter = Router();
+
+leadsRouter.get(
+  "/",
+  ...requireTenant,
+  validate(leadListQuerySchema, "query"),
+  asyncHandler(controller.list),
+);
+
+leadsRouter.post(
+  "/",
+  ...requireTenant,
+  validate(leadCreateSchema, "body"),
+  asyncHandler(controller.create),
+);
+
+leadsRouter.get("/:id", ...requireTenant, asyncHandler(controller.getOne));
+
+leadsRouter.patch(
+  "/:id",
+  ...requireTenant,
+  validate(leadUpdateSchema, "body"),
+  asyncHandler(controller.update),
+);
+
+leadsRouter.delete(
+  "/:id",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  asyncHandler(controller.remove),
+);
+
+leadsRouter.patch(
+  "/:id/assign",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  validate(leadAssignSchema, "body"),
+  asyncHandler(controller.assign),
+);

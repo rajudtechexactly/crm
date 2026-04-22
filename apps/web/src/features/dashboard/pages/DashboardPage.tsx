@@ -19,15 +19,20 @@ type QuickAction = {
 };
 
 const quickActions: QuickAction[] = [
-  { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: true },
+  { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: false },
   { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: true },
   { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
-  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true, minRole: "ADMIN" },
+  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: false, minRole: "ADMIN" },
 ];
 
 export function DashboardPage() {
   const user = useAuthStore((s) => s.user);
-  const firstName = user?.email.split("@")[0] ?? "there";
+  // Prefer the display name; fall back to the email's local part so legacy
+  // accounts (created before the name field landed) still get a friendly greeting.
+  const firstName =
+    user?.name?.trim().split(/\s+/)[0] ??
+    user?.email.split("@")[0] ??
+    "there";
   const isAdmin = useRole("ADMIN");
   const [inviteOpen, setInviteOpen] = useState(false);
   const visibleActions = quickActions.filter(

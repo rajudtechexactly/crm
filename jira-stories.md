@@ -107,7 +107,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-## EPIC 3: CRM — Leads & Contacts
+## EPIC 3: CRM — Leads & Contacts (✅ Done!)
 
 ### Story 3.1 + 3.2 + 3.4 — Lead Management: CRUD + Search/Filter + Assignment
 **Description:** Full lead management in one story — create/list/view/update/delete leads with status (`NEW`, `CONTACTED`, `QUALIFIED`, `LOST`), search by name/email/phone, filter by status/owner/date, and assign leads to team members. A usable lead module needs all three capabilities together.
