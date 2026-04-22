@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach } from "vitest";
+import { config } from "../shared/config.js";
 import { closeDb } from "../shared/db.js";
 // Test cleanup is inherently cross-tenant — truncate tables without scoping.
 import { rawPrisma, closeRawDb } from "../shared/db-escape.js";
@@ -7,6 +8,28 @@ import {
   setEmailTransport,
 } from "../shared/email/EmailTransport.js";
 import { processOutboxBatch } from "../shared/email/EmailWorker.js";
+
+// Belt-and-suspenders guard. The harness truncates every business table in
+// beforeEach — if it ever points at the dev/prod database, that's destruction
+// of real data. Refuse to run unless the connected DB name ends in `_test`.
+function assertTestDb(): void {
+  let dbName: string;
+  try {
+    dbName = new URL(config.databaseUrl).pathname.replace(/^\//, "");
+  } catch {
+    throw new Error(
+      `[test setup] Could not parse DATABASE_URL_TEST: ${config.databaseUrl}`,
+    );
+  }
+  if (!dbName.endsWith("_test")) {
+    throw new Error(
+      `[test setup] Refusing to run — database "${dbName}" does not end in "_test".\n` +
+        `Set DATABASE_URL_TEST in .env to a dedicated test database (e.g. postgres://.../crm_test).\n` +
+        `The test harness truncates every business table in beforeEach.`,
+    );
+  }
+}
+assertTestDb();
 
 export let memoryTransport: MemoryEmailTransport;
 
@@ -22,7 +45,6 @@ export async function drainEmailOutbox(): ReturnType<typeof processOutboxBatch> 
 }
 
 beforeAll(async () => {
-  process.env.NODE_ENV = "test";
   memoryTransport = new MemoryEmailTransport();
   setEmailTransport(memoryTransport);
 });

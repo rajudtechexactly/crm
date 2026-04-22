@@ -12,13 +12,23 @@ function req(key: string, fallback?: string): string {
   return v;
 }
 
+const env = process.env.NODE_ENV ?? "development";
+
+// Tests connect to a separate database — never share storage with dev/prod.
+// The harness in src/test/setup.ts truncates every business table in
+// beforeEach, so pointing it at `DATABASE_URL` would wipe live data.
+const databaseUrl =
+  env === "test"
+    ? req("DATABASE_URL_TEST", "postgres://postgres:techexactly@localhost:5432/crm_test")
+    : req("DATABASE_URL", "postgres://crm:crm@localhost:5432/crm");
+
 export const config = {
-  env: process.env.NODE_ENV ?? "development",
+  env,
   apiPort: Number(process.env.API_PORT ?? 4000),
   appUrl: req("APP_URL", "http://localhost:5173"),
   apiUrl: req("API_URL", "http://localhost:4000"),
   corsOrigin: req("CORS_ORIGIN", "http://localhost:5173"),
-  databaseUrl: req("DATABASE_URL", "postgres://crm:crm@localhost:5432/crm"),
+  databaseUrl,
   bcryptRounds: Number(process.env.BCRYPT_ROUNDS ?? 12),
   verifyTokenTtlHours: Number(process.env.VERIFY_TOKEN_TTL_HOURS ?? 24),
   resetTokenTtlHours: Number(process.env.RESET_TOKEN_TTL_HOURS ?? 1),
