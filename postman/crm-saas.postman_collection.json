@@ -196,7 +196,76 @@
         }
       ]
     },
-    { "name": "EPIC 2 — Multi-Tenancy", "item": [] },
+    {
+      "name": "EPIC 2 — Multi-Tenancy",
+      "description": "Tenant context middleware, scoped repository, tenant settings (profile + logo + GSTIN).",
+      "item": [
+        {
+          "name": "Get tenant settings (2.4)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/tenants", "host": ["{{baseUrl}}"], "path": ["tenants"] },
+            "description": "Returns the caller's own tenant settings — { id, name, gstin, address, logoUrl }. Any authed user can read (used by invoice header rendering).\n\nAC:\n- 200 with the tenant DTO\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "Update tenant settings (2.4)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/tenants", "host": ["{{baseUrl}}"], "path": ["tenants"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Acme Pvt Ltd\",\n  \"gstin\": \"27ABCDE1234F1Z5\",\n  \"address\": \"123 MG Road, Pune, MH 411001\"\n}"
+            },
+            "description": "Updates the tenant profile. OWNER-only. GSTIN is uppercased+validated against the official 15-char format; sending an empty string clears it.\n\nAC:\n- 200 { id, name, gstin, address, logoUrl } on success\n- 400 VALIDATION_ERROR on bad GSTIN, missing/short name, address > 500 chars\n- 403 FORBIDDEN for ADMIN / MEMBER\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "Upload tenant logo (2.4)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/tenants/logo", "host": ["{{baseUrl}}"], "path": ["tenants", "logo"] },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "logo",
+                  "type": "file",
+                  "src": [],
+                  "description": "PNG / JPG / WebP image, ≤ 2 MB. Saved to ./uploads/<tenantId>-logo.<ext> and served from /uploads/."
+                }
+              ]
+            },
+            "description": "Uploads or replaces the workspace logo. OWNER-only.\n\nAC:\n- 200 { ..., logoUrl: '/uploads/<tenantId>-logo.<ext>' } on success\n- 422 LOGO_TOO_LARGE if file > 2 MB\n- 422 LOGO_BAD_MIME if not PNG / JPG / WebP\n- 422 LOGO_MISSING if no file attached\n- 403 FORBIDDEN for ADMIN / MEMBER\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "Delete tenant logo (2.4)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/tenants/logo", "host": ["{{baseUrl}}"], "path": ["tenants", "logo"] },
+            "description": "Removes the workspace logo (file unlinked + logoUrl cleared). OWNER-only. Idempotent — safe to call when no logo is set.\n\nAC:\n- 200 { ..., logoUrl: null }\n- 403 FORBIDDEN for ADMIN / MEMBER\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 3 — CRM (Leads & Contacts)", "item": [] },
     { "name": "EPIC 4 — Invoice", "item": [] },
     { "name": "EPIC 5 — Admin Panel", "item": [] },

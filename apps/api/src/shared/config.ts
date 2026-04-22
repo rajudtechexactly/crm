@@ -23,6 +23,8 @@ export const config = {
   verifyTokenTtlHours: Number(process.env.VERIFY_TOKEN_TTL_HOURS ?? 24),
   resetTokenTtlHours: Number(process.env.RESET_TOKEN_TTL_HOURS ?? 1),
   inviteTtlDays: Number(process.env.INVITE_TTL_DAYS ?? 7),
+  uploadsDir: process.env.UPLOADS_DIR ?? "./uploads",
+  uploadsPublicBase: process.env.UPLOADS_PUBLIC_BASE ?? "/uploads",
   jwt: {
     accessSecret: req("JWT_ACCESS_SECRET", "dev-access-secret-change-me"),
     accessTtl: process.env.ACCESS_TTL ?? "7d",

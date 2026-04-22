@@ -1,5 +1,5 @@
-import { Link, Outlet, useNavigate } from "react-router-dom";
-import { LogOut, Sparkles } from "lucide-react";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { LogOut, Settings, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import type { Role } from "@crm/shared-types";
 import { useAuthStore } from "@/shared/auth/store";
@@ -46,6 +46,19 @@ export function AppShell() {
           </Link>
 
           <div className="flex items-center gap-3">
+            <NavLink
+              to="/settings/tenant"
+              className={({ isActive }) =>
+                `inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                  isActive
+                    ? "bg-brand-50 text-brand-700"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`
+              }
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings
+            </NavLink>
             {user && (
               <div className="hidden items-center gap-2 text-xs sm:flex">
                 <div className="text-right">

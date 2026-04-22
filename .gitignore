@@ -51,3 +51,7 @@ Thumbs.db
 .turbo/
 .next/
 .cache/
+
+# User uploads (tenant logos — Story 2.4)
+uploads/
+apps/*/uploads/

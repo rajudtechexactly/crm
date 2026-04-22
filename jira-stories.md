@@ -97,7 +97,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 2.4 — Tenant Settings (Profile, Logo, GSTIN)
+### Story 2.4 — Tenant Settings (Profile, Logo, GSTIN) (✅ Done!)
 **Description:** OWNER edits tenant-level settings (org name, GSTIN, address, logo).
 **Acceptance Criteria:**
 - Given an OWNER, When they update GSTIN, Then format is validated (15 chars, regex).

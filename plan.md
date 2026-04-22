@@ -26,65 +26,59 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `2.2 + 2.3` · **Epic:** Multi-Tenancy · **Priority / Points:** `P0 | 8`
-**Title:** Tenant Context Middleware + Scoped Repository Layer
-**Description:** Express middleware extracts `tenant_id` from JWT and attaches to `req.context`. A `BaseTenantRepo` class auto-injects `WHERE tenant_id = $1` on every query. Together these are the foundation that prevents cross-tenant data leakage.
+**Jira ID:** `2.4` · **Epic:** Multi-Tenancy · **Priority / Points:** `P1 | 3`
+**Title:** Tenant Settings (Profile, Logo, GSTIN)
+**Description:** OWNER edits tenant-level settings (org name, GSTIN, address, logo). Used downstream by Invoice (GSTIN on PDF, logo in header, address as bill-from).
 **Acceptance Criteria:**
-- Given an authenticated request, When middleware runs, Then `req.context.tenantId` is populated.
-- Given a request without a valid token, When middleware runs, Then 401 is returned (except public routes).
-- Given a query in any tenant-scoped repo, When executed, Then `WHERE tenant_id = $1` is appended automatically.
-- Given a developer bypassing the repo, When ESLint runs, Then a custom rule warns on raw `pool.query` of tenant tables.
-- Given two tenants, When tenant A lists leads, Then tenant B's leads are NEVER returned (integration test asserts this).
+- Given an OWNER, When they update GSTIN, Then format is validated (15 chars, official regex).
+- Given a logo upload, When file > 2MB or non-image MIME, Then upload is rejected with a typed error.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 1.2+1.4 done (`requireAuth` already sets `req.context = {userId, tenantId, role}`); 1.6 shipped the first tenant-scoped business table (`invites`).
-- **Migrations:** none — all tenant-scoped tables already carry `tenant_id`.
-- **Env:** none new.
-- **New infra:** AsyncLocalStorage tenant context · `tenantContext` middleware · Prisma `$extends` that auto-injects `tenantId` on every query of scoped models · `BaseTenantRepo` helper class · ESLint rule warning on `$queryRaw`/`$executeRaw` outside an explicit escape-hatch file.
-- **FE:** none — pure BE infra.
+- **Deps:** 1.5 (`requireRole`) · 2.2+2.3 (`requireTenant` composition, ALS context). Tenant table already has `name/gstin/address/logoUrl/suspendedAt` columns.
+- **Migrations:** none.
+- **Env:** `UPLOADS_DIR=./uploads` · `UPLOADS_PUBLIC_BASE=/uploads` (added to `apps/api/src/shared/config.ts` + `.env.example`).
+- **New infra:** `multer` (disk storage, 2MB limit, image-mime allowlist) · `express.static` mount for `/uploads` · multer-error → `AppError` mapper.
+- **FE:** real `TenantSettings` page (replaces current `Placeholder`) with profile form + drag-drop `LogoDropzone` (preview + progress + delete).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
 | DB | none |
-| API | `apps/api/shared/tenantContext.ts` (AsyncLocalStorage) · `shared/middleware/tenantContext.ts` · `shared/db.ts` (extend Prisma client) · `shared/BaseTenantRepo.ts` · `shared/db-escape.ts` (opt-in raw-SQL escape hatch) |
-| Tests | `apps/api/shared/tenant-isolation.test.ts` · existing `invite.test.ts` re-verified end-to-end |
-| Lint | `apps/api/.eslintrc.cjs` (or `eslint.config.js`) · `tools/eslint-rules/no-raw-tenant-query.cjs` (or `no-restricted-syntax`-based guard) |
-| FE | none |
-| Postman | none |
+| API | `apps/api/src/modules/tenants/{service,controller,routes,schema}.ts` · `apps/api/src/shared/upload.ts` · `apps/api/src/shared/config.ts` · `apps/api/src/index.ts` (mount route + static) |
+| Tests | `apps/api/src/modules/tenants/tenant-settings.test.ts` |
+| Shared | `packages/shared-types/src/tenant.ts` (export from `index.ts`) |
+| FE | `apps/web/src/features/settings/{pages/TenantSettings.tsx,api/useTenant.ts,api/useUpdateTenant.ts,api/useUploadLogo.ts,api/useDeleteLogo.ts,components/LogoDropzone.tsx,schema.ts}` · `apps/web/src/app/router.tsx` (wire real page) |
+| Postman | `postman/crm-saas.postman_collection.json` — new EPIC 2 folder: Get Settings · Update Settings · Upload Logo · Delete Logo |
 
 ## 4. Implementation Steps
 **BE:**
-1. `shared/tenantContext.ts`: `AsyncLocalStorage<{tenantId, userId, role}>`. Exports `runInTenantContext(ctx, fn)` and `getTenantContext()` (returns `null` when outside a request).
-2. `shared/middleware/tenantContext.ts`: runs AFTER `requireAuth`; wraps `next()` in `als.run({tenantId, userId, role}, next)`. Export `requireTenant` = `[requireAuth, tenantContext]` composition for routes to reuse.
-3. `shared/db.ts`: declare `TENANT_SCOPED_MODELS = ['invite', /* lead, contact, deal, invoice, … */]`. Apply `$extends({ query: { $allModels: { $allOperations: ({model, operation, args, query}) => … } } })` — if `model ∈ scoped` and context set: inject `args.where = { ...args.where, tenantId }` on reads/updates/deletes/count/aggregate, and `args.data = { ...args.data, tenantId }` on `create`. If context missing and model scoped → throw `AppError('TENANT_CONTEXT_MISSING', 500)`. `User` stays *out* of the list (login needs email-by-tenant-agnostic lookup).
-4. `shared/BaseTenantRepo.ts`: generic helper class extending a Prisma delegate. Future `LeadRepo extends BaseTenantRepo<Prisma.LeadDelegate>`. Ships with `list`, `byId`, `create`, `update`, `remove` helpers that go through the extended client.
-5. Refactor `UsersService.invite` + `AuthService.acceptInvite` / `getInviteInfo` to drop their explicit `tenantId` filters — the extension now handles it. Verify tests still pass.
-6. `shared/db-escape.ts`: exports the **raw** Prisma client (pre-extension) for admin / cross-tenant ops (Story 5.x). Any file importing this must have a `// eslint-disable next-line local/no-raw-tenant-query` comment.
-7. ESLint: `no-restricted-syntax` pattern blocking `MemberExpression[object.name=/^prisma/i][property.name=/^\$(query|execute)Raw/]` anywhere except `shared/db-escape.ts`. Add npm `lint` script.
-8. Integration test `tenant-isolation.test.ts`: seed tenant A + tenant B, each with an `Invite` for same email. From inside `runInTenantContext(A)`, assert `prisma.invite.findMany()` returns only A's row. Repeat for `update`, `delete`, `count`. Also assert that querying without a context throws `TENANT_CONTEXT_MISSING`.
+1. `shared-types/tenant.ts`: `gstinRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/` · `tenantUpdateSchema` (Zod: `name` 3–80 trim · `gstin` optional, empty-string OR regex · `address` optional ≤500) · `TenantSettings` DTO (id, name, gstin, address, logoUrl).
+2. `shared/upload.ts`: multer disk storage → `UPLOADS_DIR`, stable filename `${tenantId}-logo.<ext>`, `limits.fileSize: 2 * 1024 * 1024`, `fileFilter` accepts `image/png|image/jpeg|image/webp`. Export `mapMulterError(err)` → throws `AppError('LOGO_TOO_LARGE', 422)` / `AppError('LOGO_BAD_MIME', 422)`.
+3. `modules/tenants/service.ts`: `getSettings(ctx)` → `rawPrisma().tenant.findUnique({where:{id:ctx.tenantId}})` (Tenant is NOT in `TENANT_SCOPED_MODELS`) · `updateSettings(ctx,input)` → `rawPrisma().tenant.update(...)` · `setLogo(ctx,file)` → write file, update `logoUrl = `${UPLOADS_PUBLIC_BASE}/${filename}`` · `deleteLogo(ctx)` → `unlinkSync` (best-effort) + null `logoUrl`.
+4. `modules/tenants/{controller,routes,schema}.ts`: `GET /` (any authed) · `PATCH /` (OWNER) · `POST /logo` (OWNER, `multer.single('logo')`, wrap to map errors) · `DELETE /logo` (OWNER). All `...requireTenant`.
+5. `apps/api/src/index.ts`: `app.use(config.uploadsPublicBase, express.static(config.uploadsDir))` BEFORE `/api`; `app.use('/api/tenants', tenantsRoutes)`.
 
-**FE:** none — this is pure BE infra, but the `req.context` it produces is what every future tenant-aware feature (leads/contacts/invoices) will consume.
+**FE:**
+1. `features/settings/api/`: `useTenant` (GET, key `['tenant','settings']`) · `useUpdateTenant` (PATCH, optimistic on name/address, pessimistic on gstin) · `useUploadLogo` (FormData POST, axios onUploadProgress) · `useDeleteLogo` (DELETE).
+2. `pages/TenantSettings.tsx`: Card → eyebrow "Workspace" / headline "Tenant Settings" / subhead. Profile form (RHF + zod from shared) with leading-icon inputs; `LogoDropzone` with current preview, drag-drop, progress bar, "Replace" / "Remove" buttons (typed-confirm dialog on remove). Sonner success/error on every action; field errors via `setError`.
+3. `router.tsx`: `/settings/tenant` → real `TenantSettings`.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `requireRole.test.ts` already asserts `req.context.tenantId` flows through; tightened here by `tenant-isolation.test.ts::context is set for authed requests`. |
-| 2 | `requireRole.test.ts::unauthenticated → 401` — still green. |
-| 3 | `tenant-isolation.test.ts::prisma.invite.findMany inside tenant A context returns only A's rows` |
-| 4 | `npm run lint` flags a fixture file containing `prisma.$queryRaw\`SELECT * FROM invites\`` in a non-escape-hatch file. |
-| 5 | `tenant-isolation.test.ts::tenant A API cannot read tenant B's invites end-to-end (bearer A → `/auth/invite-info?token=tokenFromB`)`. |
+| 1 | `tenant-settings.test.ts::PATCH /tenants with malformed GSTIN → 422 VALIDATION_ERROR` and `valid 15-char GSTIN → 200, persisted via rawPrisma fetch`. |
+| 2 | `tenant-settings.test.ts::POST /tenants/logo with 3MB png → 422 LOGO_TOO_LARGE` · `with text/plain → 422 LOGO_BAD_MIME` · `with 100KB png → 200, logoUrl set, file exists on disk`. |
 
 ## 6. Definition of Done
-**BE:** 5/5 AC · `Invite` auto-scoped (explicit `tenantId` filters removed from `UsersService` / `AuthService`) · every existing test still green · cross-tenant integration test passes · ESLint fails on raw `$queryRaw` outside the escape hatch · `TENANT_SCOPED_MODELS` registry exported + documented · `requireTenant` composition available for all future routes.
-**FE:** N/A (infra-only).
-**Ship:** 45+ existing tests still pass · new `tenant-isolation.test.ts` green · `npm run lint` passes on the repo and fails on a dedicated `.eslint-fixture.ts` · PR linked to Jira `2.2+2.3`.
+**BE:** 4 endpoints under `requireTenant` + `requireRole('OWNER')` (write) · GSTIN regex enforced · multer 2MB + image-mime · static serving live · multer→AppError mapping · 4+ new tests green · 52+ existing tests still green · ESLint clean.
+**FE:** `TenantSettings` page replaces placeholder · profile form + dropzone with progress · sonner on every action · web typecheck clean.
+**Ship:** Postman EPIC 2 folder added · API+web typecheck clean · PR linked to Jira `2.4`.
 
 ## 7. Notes / Decisions
-- **AsyncLocalStorage vs. request-passing:** chose ALS so every repo call is automatically scoped without threading `ctx` through every function signature. Drawback: context propagation depends on async chain integrity — avoid raw `EventEmitter` listeners; use `als.run(ctx, fn)` when bridging.
-- **`User` is NOT tenant-scoped** at the extension layer — login must find a user by email cross-tenant. Authenticated routes rely on `req.context.tenantId` from the JWT instead.
-- **Escape hatch:** `shared/db-escape.ts` exposes the raw client for admin/cross-tenant ops (Story 5.x). It's the only file allowed to run raw SQL — enforced by ESLint.
-- **Registry grows with each story:** add the new model's delegate name to `TENANT_SCOPED_MODELS` whenever a `tenant_id` column is added (lead, contact, deal, invoice, payment, activity, audit_log, …).
-- **Custom ESLint rule (future):** today's `no-restricted-syntax` blocks all `$queryRaw`; Story 18's perf work will upgrade to a real AST rule that allows raw SQL only with an explicit `tenantId` parameter.
+- **Local disk for MVP;** S3/GCS deferred to P3+ when notification workers land. `UPLOADS_DIR` is git-ignored; static served by Express directly (good enough for single-container P1).
+- **Tenant stays OUT of `TENANT_SCOPED_MODELS`:** lookup is by primary key already; the route gate (`requireRole('OWNER')` + `ctx.tenantId`) is the authority. Service uses `rawPrisma()` to avoid the extension's PK-vs-tenantId conflict.
+- **Stable filename per tenant** (`${tenantId}-logo.<ext>`) so re-upload overwrites; on mime change, best-effort unlink old extension before writing new.
+- **Multer errors are not `AppError`s** — `mapMulterError` translates them in the route handler so the global error middleware can render the standard envelope.
+- **GSTIN regex** is the official 15-char format (2-digit state + 10-char PAN + 1-digit entity + `Z` + checksum); empty-string accepted so an OWNER can clear it.

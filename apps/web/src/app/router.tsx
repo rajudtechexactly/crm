@@ -6,6 +6,7 @@ import { ForgotPasswordPage } from "@/features/auth/pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/features/auth/pages/ResetPasswordPage";
 import { AcceptInvitePage } from "@/features/auth/pages/AcceptInvitePage";
 import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
+import { TenantSettings } from "@/features/settings/pages/TenantSettings";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 import { RedirectIfAuthed } from "./RedirectIfAuthed";
@@ -82,7 +83,7 @@ export const router = createBrowserRouter([
       { path: "/leads", element: <Placeholder title="Leads (Story 3.1+3.2+3.4)" /> },
       { path: "/contacts", element: <Placeholder title="Contacts (Story 3.3)" /> },
       { path: "/invoices", element: <Placeholder title="Invoices (Story 4.x)" /> },
-      { path: "/settings/tenant", element: <Placeholder title="Tenant settings (Story 2.4)" /> },
+      { path: "/settings/tenant", element: <TenantSettings /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },
