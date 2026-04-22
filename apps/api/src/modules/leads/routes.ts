@@ -11,8 +11,13 @@ import {
 } from "./schema.js";
 import * as controller from "./controller.js";
 import { leadActivitiesRouter } from "./activities/routes.js";
+import { leadImportRouter } from "./import/routes.js";
 
 export const leadsRouter = Router();
+
+// Bulk CSV import lives under /leads/import. Mount BEFORE the `/:id` routes
+// so Express doesn't treat "import" as an :id.
+leadsRouter.use("/import", leadImportRouter);
 
 // Activity timeline lives under the lead — child router with mergeParams.
 leadsRouter.use("/:leadId/activities", leadActivitiesRouter);

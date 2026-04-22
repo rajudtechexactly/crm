@@ -26,63 +26,67 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `3.5` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P1 | 5`
-**Title:** Lead Activity Timeline (notes / calls / meetings, soft-delete with ADMIN visibility)
-**Description:** Log lightweight activities against a lead — notes, calls, meetings — and read them back as a chronological timeline. Deletes are soft so the audit trail survives; only ADMIN+ can see deleted items.
+**Jira ID:** `3.6` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P2 | 5`
+**Title:** CSV Import for Leads (≤ 1000 rows, per-row error report)
+**Description:** Bulk-create leads from a CSV file. Valid rows are inserted under the caller's tenant; invalid rows come back in a per-row error report so the user can fix and re-upload. Hard cap at 1000 rows keeps the import synchronous (fits a single request); larger files belong to a P3 background-worker story.
 **Acceptance Criteria:**
-- Adding an activity (`POST /leads/:id/activities`) makes it appear at the top of `GET /leads/:id/activities` ordered by `occurredAt desc`.
-- Deleting an activity sets `deletedAt`/`deletedByUserId` and hides it from MEMBER lists; ADMIN+ sees it (faded) when listing with `?includeDeleted=true`.
+- A valid CSV uploaded to `POST /leads/import` returns `{ totalRows, inserted, errors[] }`; valid rows land in the DB and the inserted count matches the row count minus errors.
+- A CSV with > 1000 data rows is rejected with **422 `CSV_TOO_MANY_ROWS`** before any insert happens.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.1+3.2+3.4 (Lead exists).
-- **Migrations:** `add_lead_activities` — new `LeadActivityType` enum (`NOTE`, `CALL`, `MEETING`) + `lead_activities` table (`tenant_id`, `lead_id`, `type`, `body`, `occurred_at`, `created_by_user_id`, `deleted_at?`, `deleted_by_user_id?`, timestamps); composite index `(tenant_id, lead_id, occurred_at desc)`.
+- **Deps:** 2.2+2.3 (tenant ctx + extension auto-stamps `tenantId` on `Lead`), 1.5 (RBAC), 3.1+3.2+3.4 (Lead model + assignee semantics), 1.6 (`/users` member directory for assignee resolution).
+- **Migrations:** none — reuses the existing `Lead` schema.
 - **Env:** none.
-- **New infra:** `LeadActivity` added to `TENANT_SCOPED_MODELS` · service helper `requireLeadInTenant(leadId)` reused across endpoints · soft-delete filter applied at service layer (NOT a global Prisma filter — kept explicit so the ADMIN escape hatch stays obvious).
-- **FE:** `ActivityTimeline` block inside `LeadDrawer` (above the Save section): activity composer (type select + body textarea + datetime), reverse-chronological list, type icons + author avatar chip, "Show deleted" toggle visible only to ADMIN+, inline delete on each entry (soft-confirm).
+- **New infra:** `csv-parse` package · `csvUpload` multer instance (memoryStorage, 1 MB cap, MIME allowlist) · per-row validator that pipes through `leadCreateSchema` and resolves `assignee_email` against a one-shot `tenant members` map.
+- **FE:** "Import CSV" button on `LeadsListPage` toolbar · `ImportLeadsDialog` with drag-drop file zone, sample-CSV link, post-upload result panel (counts + per-row error table + Download errors as CSV).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (add `LeadActivityType` + `LeadActivity`) · `packages/db/prisma/migrations/<ts>_add_lead_activities/migration.sql` |
-| Shared | `packages/shared-types/src/leadActivity.ts` (export from `index.ts`) — schemas + DTOs |
-| API | `apps/api/src/shared/db.ts` (register `"LeadActivity"`) · `apps/api/src/modules/leads/activities/{schema,service,controller,routes}.ts` · `apps/api/src/modules/leads/routes.ts` (mount `/:id/activities`) |
-| Tests | `apps/api/src/modules/leads/activities/{activity-crud,activity-soft-delete,activity-isolation}.test.ts` |
-| FE | `apps/web/src/features/leads/api/{useLeadActivities,useCreateLeadActivity,useDeleteLeadActivity}.ts` · `apps/web/src/features/leads/components/{ActivityTimeline,ActivityComposer,ActivityItem}.tsx` · `apps/web/src/features/leads/components/LeadDrawer.tsx` (mount timeline) |
-| Postman | EPIC 3 folder: List / Create / Delete activity (3 requests, nested under `{{leadId}}`) |
+| DB | none |
+| Shared | `packages/shared-types/src/leadImport.ts` (export from `index.ts`) — `LeadImportRowError`, `LeadImportResult`, `LEAD_CSV_HEADERS`, `LEAD_CSV_REQUIRED` |
+| API | `apps/api/src/shared/upload.ts` (add `csvUpload` + `MAX_CSV_BYTES`, `MAX_CSV_ROWS`) · `apps/api/src/modules/leads/import/{service,controller,routes}.ts` · `apps/api/src/modules/leads/routes.ts` (mount `/import`) · `apps/api/package.json` (+ `csv-parse`) |
+| Tests | `apps/api/src/modules/leads/import/lead-import.test.ts` |
+| FE | `apps/web/src/features/leads/api/useImportLeads.ts` · `apps/web/src/features/leads/components/ImportLeadsDialog.tsx` · `apps/web/src/features/leads/pages/LeadsListPage.tsx` (toolbar Import button) |
+| Postman | EPIC 3 folder: Import leads (CSV) |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Schema + migration**: enum `LeadActivityType { NOTE CALL MEETING }`. `LeadActivity` fields `id`, `tenantId @db.Uuid`, `leadId @db.Uuid`, `type`, `body String` (≤4000), `occurredAt @default(now())`, `createdByUserId`, `deletedAt?`, `deletedByUserId?`, timestamps. Index `(tenantId, leadId, occurredAt(sort: Desc))`. Hand-write SQL into `migrations/<ts>_add_lead_activities/migration.sql`; `prisma migrate deploy` against dev + `crm_test`.
-2. **shared-types/leadActivity.ts**: `LEAD_ACTIVITY_TYPES`, `leadActivityCreateSchema` (`type` enum, `body` 1–4000, `occurredAt` optional ISO date), `leadActivityListQuerySchema` (`includeDeleted?: bool` default false, paging optional), `LeadActivity` DTO with `deletedAt`, `deletedByUserId`, expanded `createdBy:{id,email,name}`, `deletedBy?`.
-3. **shared/db.ts**: add `"LeadActivity"` to `TENANT_SCOPED_MODELS`.
-4. **leads/activities/service.ts**: `create(ctx, leadId, input)` — verify lead exists in tenant via auto-scoped `findFirst` (404 cross-tenant), then create activity (extension auto-stamps `tenantId`). `list(ctx, leadId, query)` — verify lead, build where: `{ leadId, ...(query.includeDeleted && hasRole(ctx.role, "ADMIN") ? {} : { deletedAt: null }) }`, order `occurredAt desc`. `softDelete(ctx, leadId, activityId)` — verify exists, **enforce: caller is the author OR `hasRole(ctx.role, "ADMIN")`** (else 403 `CANNOT_DELETE_OTHERS_ACTIVITY`); update `deletedAt = now()`, `deletedByUserId = ctx.userId`. No hard-delete endpoint.
-5. **leads/activities/routes.ts**: child router mounted at `/leads/:leadId/activities` — `GET /` (any authed), `POST /` (any authed), `DELETE /:activityId` (any authed; service enforces author-or-ADMIN). Use `mergeParams: true` so `req.params.leadId` flows in.
-6. **leads/routes.ts**: `leadsRouter.use("/:leadId/activities", activitiesRouter)`.
-7. **Tests**: activity-crud (create + list ordered by `occurredAt desc` + `created_by` expanded), activity-soft-delete (MEMBER deletes own → 200 + row hidden from later list; MEMBER tries to delete another's → 403; ADMIN deletes anyone's → 200; ADMIN `?includeDeleted=true` → faded rows returned with `deletedAt` populated), activity-isolation (tenant A → 404 on B's lead activity endpoints).
+1. **Install** `csv-parse` (sync API: `parse(buf, { columns: true, skip_empty_lines: true, trim: true })`).
+2. **shared-types/leadImport.ts**: `LEAD_CSV_HEADERS = ['name','email','phone','company','source','status','assignee_email','notes']` (only `name` required; rest optional). DTOs: `LeadImportRowError = { row: number; field?: string; message: string }`; `LeadImportResult = { totalRows: number; inserted: number; errors: LeadImportRowError[] }`.
+3. **shared/upload.ts**: export `csvUpload = multer({ storage: memoryStorage(), limits: { fileSize: 1 * 1024 * 1024, files: 1 }, fileFilter: allow `text/csv | text/plain | application/vnd.ms-excel` })`. Reuse `mapMulterError` so `LIMIT_FILE_SIZE` → 422 `CSV_TOO_LARGE`, bad mime → 422 `CSV_BAD_MIME`.
+4. **leads/import/service.ts**: `importCsv(ctx, buffer)` —
+   a. `parse(buffer, { columns: true, skip_empty_lines: true, trim: true })` → records[].
+   b. If `records.length > 1000`: throw `AppError('CSV_TOO_MANY_ROWS', 422, 'CSV exceeds 1000-row limit', undefined, { rowCount, max: 1000 })`.
+   c. One-shot member lookup: `prisma.user.findMany({ where: { tenantId: ctx.tenantId }, select: { id, email } })` → `byEmail: Map<string,string>`.
+   d. Per row (1-indexed for human reporting): trim, lowercase email/assignee_email; validate `name` required; coerce/validate `status` against `LEAD_STATUSES`; if `assignee_email` set, resolve via map (fail row with `ASSIGNEE_NOT_IN_TENANT` if missing); collect into `validRows[]` or `errors[]`.
+   e. `prisma.lead.createMany({ data: validRows.map(r => ({...r, createdByUserId: ctx.userId})) })` (extension auto-stamps `tenantId`). Cast `data` to `never` for the same reason as other create paths.
+   f. Return `{ totalRows: records.length, inserted: validRows.length, errors }`.
+5. **leads/import/controller.ts**: `csvUpload.single('file')` wrapper that maps multer errors then calls service.
+6. **leads/import/routes.ts**: `POST /` under `...requireTenant` (any authed user can import — no RBAC gate; matches "create lead" permission). `leadsRouter.use("/import", importRouter)` in leads/routes.ts.
+7. **Tests** (`lead-import.test.ts`): valid 5-row CSV → 200 `{ totalRows: 5, inserted: 5, errors: [] }`, rows in DB with caller's tenant; mixed CSV (some bad emails / bad status / missing names) → valid rows inserted + corresponding row indices in `errors`; CSV w/ 1001 data rows → 422 `CSV_TOO_MANY_ROWS`; 1.5 MB file → 422 `CSV_TOO_LARGE`; `text/plain` non-csv → 422 `CSV_BAD_MIME`; `assignee_email` belonging to tenant → assigneeId set; `assignee_email` from another tenant → row error `ASSIGNEE_NOT_IN_TENANT`; cross-tenant isolation (caller A's import never lands in tenant B).
 
 **FE:**
-1. **Hooks**: `useLeadActivities(leadId, includeDeleted)` keyed `['leads','detail',leadId,'activities',{includeDeleted}]`; `useCreateLeadActivity` (optimistic prepend); `useDeleteLeadActivity` (pessimistic; invalidates the activities list).
-2. **`ActivityComposer`**: small RHF + zod form pinned to the top — `Select` (Note/Call/Meeting), `Textarea` (4-line), datetime input defaulting to "now", "Add" button. sonner success/error.
-3. **`ActivityItem`**: row with type icon (`StickyNote`/`Phone`/`CalendarCheck2`), author chip + "added X ago" relative timestamp, body in slate-700, inline delete button (visible if author OR ADMIN+). Deleted rows render with reduced opacity + "Deleted by X · <relative>" footer.
-4. **`ActivityTimeline`**: composer + reverse-chronological list + skeleton + empty state ("No activity yet — log a note above.") + ADMIN-only "Show deleted" `Checkbox` that toggles `includeDeleted`.
-5. **`LeadDrawer`**: mount `<ActivityTimeline leadId={data.id} />` between the assignee/convert block and the form so it's the first thing users see when opening a lead.
+1. **`useImportLeads`**: mutation that POSTs `FormData` (`file`) with `Content-Type: multipart/form-data`; on success invalidates `['leads','list']`.
+2. **`ImportLeadsDialog`**: drag-drop file zone (mirrors `LogoDropzone` pattern). Shows selected filename + size. Pre-upload guard rejects > 1 MB or non-`.csv`. "Sample CSV" link triggers a download of an inlined header + 2 example rows. After upload: summary card (`✓ <inserted> inserted · <errors.length> errors`), error table (Row · Field · Message) with `Download errors as CSV` button (re-emits the failing rows + the API messages so the user can fix in Excel and re-import). Sonner success/error.
+3. **`LeadsListPage`**: add `<Button variant="outline">` next to "+ New lead" labelled "Import CSV" (icon `Upload`). Opens `ImportLeadsDialog`.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `activity-crud.test.ts::POST then GET /leads/:id/activities → returned[0].id matches the new id; multiple inserts come back ordered by occurredAt desc`. |
-| 2 | `activity-soft-delete.test.ts::DELETE → row.deletedAt set; default GET hides it; ADMIN GET ?includeDeleted=true returns it with deletedAt + deletedByUserId; MEMBER GET ?includeDeleted=true ignores the flag and still hides`. |
+| 1 | `lead-import.test.ts::valid CSV → 200 { inserted == valid rows }; mixed CSV → only valid rows persist + errors[] lists row #s/messages`. |
+| 2 | `lead-import.test.ts::CSV with 1001 rows → 422 CSV_TOO_MANY_ROWS; tenant.lead.count() unchanged after the failed call`. |
 
 ## 6. Definition of Done
-**BE:** schema + migration applied (dev + `crm_test`) · `LeadActivity` registered in `TENANT_SCOPED_MODELS` · 3 endpoints under `/leads/:leadId/activities` shipped · author-or-ADMIN delete guard · all new tests + isolation green · 113+ existing tests still green · ESLint clean.
-**FE:** Timeline mounted in `LeadDrawer` · composer adds notes optimistically · ADMIN "Show deleted" toggles correctly · sonner on every action · web typecheck clean.
-**Ship:** Postman EPIC 3 folder updated (List / Create / Delete activity) · API+web typecheck clean · PR linked to Jira `3.5`.
+**BE:** `POST /leads/import` shipped under `requireTenant` · per-row validation incl. assignee resolution · 1000-row + 1 MB caps + image-mime guard · all new tests + isolation green · 125+ existing tests still green · ESLint clean.
+**FE:** Import button on Leads page · drag-drop dialog · sample-CSV download · post-upload summary + error table + download-errors-as-CSV · sonner on every action · web typecheck clean.
+**Ship:** Postman EPIC 3 folder gains Import leads (multipart) · API+web typecheck clean · PR linked to Jira `3.6`.
 
 ## 7. Notes / Decisions
-- **Soft delete is service-layer, not a global Prisma filter** — keeping it explicit at the call site means the ADMIN escape hatch (`?includeDeleted=true`) can't be forgotten and reviewers can see exactly when soft-deleted rows are read.
-- **Author-or-ADMIN delete** — MEMBER can correct their own typos but can't rewrite a teammate's history. Audit trail integrity matters more than convenience.
-- **`occurredAt` is the timeline sort key**, not `createdAt` — lets the user backdate a call they forgot to log without polluting "newest first" order.
-- **No hard-delete endpoint** for now — purge will land in a later admin/retention story with explicit OWNER confirmation.
-- **Activities NOT exposed on `Contact`** in this story — contact timelines reuse the same model in a future story; for now the lead is the single home so we don't bake in the wrong shape.
+- **Single-step import, not dry-run** — story scope is "insert + report". A `?dryRun=true` preview lands in a follow-up "Import preview" story so we don't over-build.
+- **No dedupe** — duplicate emails within the CSV or against existing leads still insert. Dedupe (and merge UX) is a separate concern; the duplicate-warning pattern from Story 3.3 (Contacts) is the obvious reuse target.
+- **Hard cap 1000 rows + 1 MB** — keeps the import synchronous and protects the request path. Background-worker imports for higher caps land in P3 alongside RabbitMQ.
+- **`assignee_email` resolution per row** — silent fallback to "unassigned" would mask data-entry mistakes. Better to surface a row error with `ASSIGNEE_NOT_IN_TENANT` so the user can fix it before re-import.
+- **Header-driven, order-agnostic** — column lookup is by header name, not position. Extra columns are ignored. Required: `name`. All other columns optional.

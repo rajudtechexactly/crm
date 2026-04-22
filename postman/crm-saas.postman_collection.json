@@ -606,6 +606,29 @@
           "response": []
         },
         {
+          "name": "Import leads (3.6 — CSV)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/leads/import", "host": ["{{baseUrl}}"], "path": ["leads", "import"] },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "CSV with header row. Required column: name. Optional: email, phone, company, source, status, assignee_email, notes. Max 1000 rows · 1 MB."
+                }
+              ]
+            },
+            "description": "Bulk-import leads from CSV. Valid rows are inserted under the caller's tenant; invalid rows are reported per-row.\n\nAC:\n- 200 { totalRows, inserted, errors:[{ row, field?, message }] }\n- 422 CSV_TOO_MANY_ROWS if > 1000 data rows (no inserts happen)\n- 422 CSV_TOO_LARGE if file > 1 MB\n- 422 CSV_BAD_MIME for non-csv uploads\n- 422 CSV_MISSING when no file attached\n- 422 CSV_PARSE_FAILED on malformed CSV"
+          },
+          "response": []
+        },
+        {
           "name": "Soft-delete activity (3.5)",
           "request": {
             "method": "DELETE",

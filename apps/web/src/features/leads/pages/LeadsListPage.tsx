@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
-import { Inbox, Plus } from "lucide-react";
+import { Inbox, Plus, Upload } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
 import { Pagination } from "@/shared/ui/Pagination";
 import { LeadFilters } from "../components/LeadFilters";
 import { CreateLeadDialog } from "../components/CreateLeadDialog";
+import { ImportLeadsDialog } from "../components/ImportLeadsDialog";
 import { LeadDrawer } from "../components/LeadDrawer";
 import { StatusPill } from "../components/StatusPill";
 import { AssigneeChip } from "../components/AssigneeChip";
@@ -30,6 +31,7 @@ export function LeadsListPage() {
   const [status, setStatus] = useState<LeadStatus | "">("");
   const [assignee, setAssignee] = useState<string | "" | "me" | "unassigned">("");
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [openLeadId, setOpenLeadId] = useState<string | null>(null);
 
   const query: LeadsQuery = useMemo(
@@ -64,10 +66,16 @@ export function LeadsListPage() {
             Capture, qualify, and route prospects across your team.
           </p>
         </div>
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus className="mr-1.5 h-4 w-4" />
-          New lead
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => setImportOpen(true)}>
+            <Upload className="mr-1.5 h-4 w-4" />
+            Import CSV
+          </Button>
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus className="mr-1.5 h-4 w-4" />
+            New lead
+          </Button>
+        </div>
       </div>
 
       <Card className="p-3">
@@ -182,6 +190,7 @@ export function LeadsListPage() {
       </Card>
 
       <CreateLeadDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <ImportLeadsDialog open={importOpen} onOpenChange={setImportOpen} />
       <LeadDrawer
         leadId={openLeadId}
         onClose={() => setOpenLeadId(null)}
