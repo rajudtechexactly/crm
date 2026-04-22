@@ -5,7 +5,7 @@ import { createApp } from "../../app.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { createWithOwner } from "../tenants/repo.js";
 import { signAccess } from "../../shared/jwt.js";
-import { memoryEmail } from "../../test/setup.js";
+import { drainEmailOutbox, memoryTransport } from "../../test/setup.js";
 import type { Role } from "@crm/shared-types";
 
 const app = createApp();
@@ -54,9 +54,10 @@ describe("POST /users/invite", () => {
     expect(invites[0]!.email).toBe("teammate@example.com");
     expect(invites[0]!.usedAt).toBeNull();
 
-    expect(memoryEmail.sent).toHaveLength(1);
-    expect(memoryEmail.sent[0]!.template).toBe("invite");
-    expect(memoryEmail.sent[0]!.to).toBe("teammate@example.com");
+    await drainEmailOutbox();
+    expect(memoryTransport.sent).toHaveLength(1);
+    expect(memoryTransport.sent[0]!.template).toBe("invite");
+    expect(memoryTransport.sent[0]!.to).toBe("teammate@example.com");
   });
 
   it("OWNER can invite MEMBER", async () => {

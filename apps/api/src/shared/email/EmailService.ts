@@ -1,73 +1,55 @@
-import nodemailer, { type Transporter } from "nodemailer";
-import { config, isTest } from "../config.js";
-import { logger } from "../logger.js";
-import { templates, type TemplateName, type TemplatePayload } from "./templates.js";
+import type { TemplateName, TemplatePayload } from "./templates.js";
+import { rawPrisma } from "../db-escape.js";
+
+/**
+ * Loose Prisma-client shape that the outbox writer needs. The extended client,
+ * the raw client, and an interactive `tx` client all expose `emailOutbox.create`
+ * with the same surface — using `any` here lets callers pass whichever they
+ * already have without TS gymnastics across the extension boundary.
+ */
+type AnyClient = { emailOutbox: { create: (args: unknown) => Promise<unknown> } };
+
+type EnqueueOpts = {
+  /**
+   * Prisma client or active transaction the outbox row should be written
+   * through. Pass the caller's `tx` to keep the email enqueue inside the same
+   * unit of work as the business write — that's the whole point of the
+   * transactional outbox: row appears iff the business state commits.
+   *
+   * Omit to fall back to `rawPrisma()` (use only for fire-and-forget paths
+   * with no surrounding transaction).
+   */
+  client?: AnyClient;
+  /** Optional override for retry budget. Defaults to 5. */
+  maxAttempts?: number;
+};
 
 export interface EmailService {
-  send<T extends TemplateName>(
+  enqueue<T extends TemplateName>(
     template: T,
     to: string,
     payload: TemplatePayload<T>,
-  ): Promise<void>;
+    opts?: EnqueueOpts,
+  ): Promise<{ id: string }>;
 }
 
-class NodemailerEmailService implements EmailService {
-  private transporter: Transporter;
-
-  constructor() {
-    this.transporter = nodemailer.createTransport({
-      host: config.smtp.host,
-      port: config.smtp.port,
-      auth:
-        config.smtp.user && config.smtp.pass
-          ? { user: config.smtp.user, pass: config.smtp.pass }
-          : undefined,
-    });
-  }
-
-  async send<T extends TemplateName>(
+class OutboxEmailService implements EmailService {
+  async enqueue<T extends TemplateName>(
     template: T,
     to: string,
     payload: TemplatePayload<T>,
-  ): Promise<void> {
-    const rendered = templates[template](payload as never);
-    await this.transporter.sendMail({
-      from: config.smtp.from,
-      to,
-      subject: rendered.subject,
-      html: rendered.html,
-      text: rendered.text,
-    });
-    logger.info({ template, to }, "email sent");
-  }
-}
-
-class ConsoleEmailService implements EmailService {
-  async send<T extends TemplateName>(
-    template: T,
-    to: string,
-    payload: TemplatePayload<T>,
-  ): Promise<void> {
-    const rendered = templates[template](payload as never);
-    logger.info(
-      { template, to, subject: rendered.subject, payload },
-      "[DEV EMAIL] skipping SMTP — SMTP creds not set",
-    );
-    logger.info({ text: rendered.text }, "[DEV EMAIL] body");
-  }
-}
-
-export class MemoryEmailService implements EmailService {
-  public readonly sent: Array<{ template: string; to: string; payload: unknown }> = [];
-  public shouldFail = false;
-
-  async send<T extends TemplateName>(
-    template: T,
-    to: string,
-    payload: TemplatePayload<T>,
-  ): Promise<void> {
-    if (this.shouldFail) throw new Error("email-send-failed");
-    this.sent.push({ template, to, payload });
+    opts: EnqueueOpts = {},
+  ): Promise<{ id: string }> {
+    const client = opts.client ?? (rawPrisma() as unknown as AnyClient);
+    const row = (await client.emailOutbox.create({
+      data: {
+        template,
+        toAddress: to,
+        payload: payload as unknown as Record<string, unknown>,
+        maxAttempts: opts.maxAttempts ?? 5,
+      },
+    })) as { id: string };
+    return { id: row.id };
   }
 }
 
@@ -75,13 +57,7 @@ let _instance: EmailService | null = null;
 
 export function emailService(): EmailService {
   if (_instance) return _instance;
-  if (isTest) {
-    _instance = new MemoryEmailService();
-  } else if (!config.smtp.user || !config.smtp.pass) {
-    _instance = new ConsoleEmailService();
-  } else {
-    _instance = new NodemailerEmailService();
-  }
+  _instance = new OutboxEmailService();
   return _instance;
 }
 

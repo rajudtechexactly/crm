@@ -24,6 +24,12 @@ enum LeadStatus {
   LOST
 }
 
+enum EmailOutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 model Tenant {
   id          String    @id @default(uuid()) @db.Uuid
   name        String
@@ -122,6 +128,30 @@ model Lead {
   @@index([tenantId, name])
   @@index([tenantId, email])
   @@map("leads")
+}
+
+/// Transactional outbox for email delivery. Callers write a row inside their
+/// own transaction; a worker (apps/api/src/shared/email/EmailWorker.ts) polls
+/// PENDING rows on a fixed cadence and calls the configured EmailTransport.
+/// Decouples the request path from SMTP latency/availability and makes
+/// delivery durable across crashes. In P3 the worker becomes a RabbitMQ
+/// consumer and this table becomes the bridge / dead-letter store.
+model EmailOutbox {
+  id            String            @id @default(uuid()) @db.Uuid
+  template      String
+  toAddress     String            @map("to_address")
+  payload       Json
+  status        EmailOutboxStatus @default(PENDING)
+  attempts      Int               @default(0)
+  maxAttempts   Int               @default(5) @map("max_attempts")
+  lastError     String?           @map("last_error")
+  nextAttemptAt DateTime          @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  sentAt        DateTime?         @map("sent_at") @db.Timestamptz(6)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@map("email_outbox")
 }
 
 model PasswordResetToken {

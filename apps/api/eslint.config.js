@@ -50,4 +50,13 @@ export default [
       "no-restricted-syntax": "off",
     },
   },
+  {
+    // EmailWorker uses `FOR UPDATE SKIP LOCKED` to safely claim outbox rows
+    // when multiple workers run; that needs raw SQL Prisma can't express.
+    // Operates on a non-tenant-scoped table, so no cross-tenant risk.
+    files: ["src/shared/email/EmailWorker.ts"],
+    rules: {
+      "no-restricted-syntax": "off",
+    },
+  },
 ];

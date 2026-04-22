@@ -47,17 +47,20 @@ export async function signup(input: SignupInput): Promise<SignupResponse> {
     throw Errors.conflict("EMAIL_IN_USE", "An account with this email already exists");
   }
 
-  const { tenantId, userId, rawToken } = await db.$transaction(async (tx) => {
+  const { tenantId, userId } = await db.$transaction(async (tx) => {
     const created = await createWithOwner(tx, input);
     const verifyUrl = `${config.appUrl}/verify-email?token=${created.rawToken}`;
-    await emailService().send("verify-email", input.email, {
-      orgName: input.orgName,
-      verifyUrl,
-    });
+    // Enqueue inside the same tx — outbox row appears iff the tenant + user
+    // commit. Worker delivers it asynchronously.
+    await emailService().enqueue(
+      "verify-email",
+      input.email,
+      { orgName: input.orgName, verifyUrl },
+      { client: tx as never },
+    );
     return created;
   });
 
-  void rawToken;
   return { tenantId, userId };
 }
 
@@ -97,19 +100,23 @@ export async function requestPasswordReset(input: ForgotPasswordInput): Promise<
   const expiresAt = new Date(
     Date.now() + config.resetTokenTtlHours * 60 * 60 * 1000,
   );
-
-  await db.passwordResetToken.create({
-    data: {
-      userId: user.id,
-      tokenHash: sha256(rawToken),
-      expiresAt,
-    },
-  });
-
   const resetUrl = `${config.appUrl}/reset-password?token=${rawToken}`;
-  await emailService().send("reset-password", input.email, {
-    resetUrl,
-    ttlHours: config.resetTokenTtlHours,
+
+  // Token + outbox row in one tx — both land or neither does.
+  await db.$transaction(async (tx) => {
+    await tx.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: sha256(rawToken),
+        expiresAt,
+      },
+    });
+    await emailService().enqueue(
+      "reset-password",
+      input.email,
+      { resetUrl, ttlHours: config.resetTokenTtlHours },
+      { client: tx as never },
+    );
   });
 }
 

@@ -55,27 +55,35 @@ export async function invite(ctx: Ctx, input: InviteInput): Promise<{ inviteId: 
   const tokenHash = sha256(rawToken);
   const expiresAt = inviteExpiresAt();
 
-  // `tenantId` is auto-injected by the Prisma extension from the ALS context
-  // (set by the tenantContext middleware). Cast to `never` bypasses Prisma's
-  // strict input-type requirement for `tenantId`.
-  const row = await db.invite.create({
-    data: {
-      email: input.email,
-      name: input.name,
-      role: input.role,
-      tokenHash,
-      invitedByUserId: ctx.userId,
-      expiresAt,
-    } as never,
-  });
-
   const acceptUrl = `${config.appUrl}/accept-invite?token=${rawToken}`;
-  await emailService().send("invite", input.email, {
-    tenantName: tenant.name,
-    invitedBy: inviter.email,
-    role: input.role,
-    acceptUrl,
-    ttlDays: config.inviteTtlDays,
+
+  // Invite row + outbox enqueue in one tx — neither happens partially.
+  // `tenantId` is auto-injected on the invite row by the Prisma extension
+  // (which the tx client also runs through).
+  const row = await db.$transaction(async (tx) => {
+    const invite = await tx.invite.create({
+      data: {
+        email: input.email,
+        name: input.name,
+        role: input.role,
+        tokenHash,
+        invitedByUserId: ctx.userId,
+        expiresAt,
+      } as never,
+    });
+    await emailService().enqueue(
+      "invite",
+      input.email,
+      {
+        tenantName: tenant.name,
+        invitedBy: inviter.email,
+        role: input.role,
+        acceptUrl,
+        ttlDays: config.inviteTtlDays,
+      },
+      { client: tx as never },
+    );
+    return invite;
   });
 
   return { inviteId: row.id };
