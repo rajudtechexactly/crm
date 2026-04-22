@@ -30,6 +30,12 @@ enum EmailOutboxStatus {
   FAILED
 }
 
+enum LeadActivityType {
+  NOTE
+  CALL
+  MEETING
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -43,10 +49,11 @@ model Tenant {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  users    User[]
-  invites  Invite[]
-  leads    Lead[]
-  contacts Contact[]
+  users          User[]
+  invites        Invite[]
+  leads          Lead[]
+  contacts       Contact[]
+  leadActivities LeadActivity[]
 
   @@map("tenants")
 }
@@ -62,13 +69,15 @@ model User {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant              Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  verificationTokens  EmailVerificationToken[]
-  passwordResetTokens PasswordResetToken[]
-  invitesSent         Invite[]                  @relation("invitedBy")
-  leadsCreated        Lead[]                    @relation("leadCreatedBy")
-  leadsAssigned       Lead[]                    @relation("leadAssignee")
-  contactsCreated     Contact[]                 @relation("contactCreatedBy")
+  tenant                Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  verificationTokens    EmailVerificationToken[]
+  passwordResetTokens   PasswordResetToken[]
+  invitesSent           Invite[]                  @relation("invitedBy")
+  leadsCreated          Lead[]                    @relation("leadCreatedBy")
+  leadsAssigned         Lead[]                    @relation("leadAssignee")
+  contactsCreated       Contact[]                 @relation("contactCreatedBy")
+  activitiesCreated     LeadActivity[]            @relation("activityCreatedBy")
+  activitiesDeleted     LeadActivity[]            @relation("activityDeletedBy")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -129,6 +138,7 @@ model Lead {
   assignee          User?    @relation("leadAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   createdBy         User     @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   convertedContact  Contact? @relation("convertedFromLead", fields: [convertedContactId], references: [id], onDelete: SetNull)
+  activities        LeadActivity[]
 
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@index([tenantId, assigneeId])
@@ -183,6 +193,30 @@ model EmailOutbox {
 
   @@index([status, nextAttemptAt])
   @@map("email_outbox")
+}
+
+model LeadActivity {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  leadId             String           @map("lead_id") @db.Uuid
+  type               LeadActivityType
+  body               String
+  occurredAt         DateTime         @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  createdByUserId    String           @map("created_by_user_id") @db.Uuid
+  /// Soft-delete marker. Hidden from non-ADMIN list responses; ADMIN+ can opt
+  /// in via `?includeDeleted=true`. There is no hard-delete endpoint.
+  deletedAt          DateTime?        @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId    String?          @map("deleted_by_user_id") @db.Uuid
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead      Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  createdBy User   @relation("activityCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy User?  @relation("activityDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, leadId, occurredAt(sort: Desc)])
+  @@map("lead_activities")
 }
 
 model PasswordResetToken {

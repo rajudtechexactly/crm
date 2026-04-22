@@ -10,8 +10,12 @@ import {
   leadUpdateSchema,
 } from "./schema.js";
 import * as controller from "./controller.js";
+import { leadActivitiesRouter } from "./activities/routes.js";
 
 export const leadsRouter = Router();
+
+// Activity timeline lives under the lead — child router with mergeParams.
+leadsRouter.use("/:leadId/activities", leadActivitiesRouter);
 
 leadsRouter.get(
   "/",

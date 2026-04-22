@@ -135,7 +135,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.5 — Lead Activity Timeline
+### Story 3.5 — Lead Activity Timeline (✅ Done!)
 **Description:** Log notes/activities (calls, meetings, notes) on a lead.
 **Acceptance Criteria:**
 - Given a lead, When user adds a note, Then it appears chronologically in the timeline.

@@ -26,66 +26,63 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `3.3` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P0 | 5`
-**Title:** Contact CRUD (+ lead conversion + duplicate-email soft warning)
-**Description:** Manage contacts (people attached to a company or lead). Optionally linked to a lead via `leadId`. Lead conversion auto-creates a contact and stamps the lead as converted (one-to-one).
+**Jira ID:** `3.5` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P1 | 5`
+**Title:** Lead Activity Timeline (notes / calls / meetings, soft-delete with ADMIN visibility)
+**Description:** Log lightweight activities against a lead — notes, calls, meetings — and read them back as a chronological timeline. Deletes are soft so the audit trail survives; only ADMIN+ can see deleted items.
 **Acceptance Criteria:**
-- Converting a lead via `POST /leads/:id/convert` auto-creates a contact carrying the lead's name/email/phone/company and links them both ways.
-- Editing a contact updates `updated_at` (Prisma `@updatedAt`).
-- Creating a contact whose email already exists in the same tenant returns **409 `DUPLICATE_CONTACT_EMAIL`** with `{ existingContactId, existingName }`; resending with `?force=true` creates anyway.
+- Adding an activity (`POST /leads/:id/activities`) makes it appear at the top of `GET /leads/:id/activities` ordered by `occurredAt desc`.
+- Deleting an activity sets `deletedAt`/`deletedByUserId` and hides it from MEMBER lists; ADMIN+ sees it (faded) when listing with `?includeDeleted=true`.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.1+3.2+3.4 (Lead model exists).
-- **Migrations:** `add_contacts` — `Contact` model + nullable `Lead.convertedContactId` (`@unique`) for the 1:1 link back from lead → contact.
+- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.1+3.2+3.4 (Lead exists).
+- **Migrations:** `add_lead_activities` — new `LeadActivityType` enum (`NOTE`, `CALL`, `MEETING`) + `lead_activities` table (`tenant_id`, `lead_id`, `type`, `body`, `occurred_at`, `created_by_user_id`, `deleted_at?`, `deleted_by_user_id?`, timestamps); composite index `(tenant_id, lead_id, occurred_at desc)`.
 - **Env:** none.
-- **New infra:** `Contact` added to `TENANT_SCOPED_MODELS` · soft-duplicate guard in service · `convert` action on the leads service that wraps create-contact + lead-update in one tx.
-- **FE:** new `Contacts` route + sidebar nav · list + create dialog + drawer (mirror leads UX) · `DuplicateContactWarningDialog` (used by Create dialog when API returns 409) · "Convert to contact" CTA in `LeadDrawer` (success → toast + navigate to the new contact).
+- **New infra:** `LeadActivity` added to `TENANT_SCOPED_MODELS` · service helper `requireLeadInTenant(leadId)` reused across endpoints · soft-delete filter applied at service layer (NOT a global Prisma filter — kept explicit so the ADMIN escape hatch stays obvious).
+- **FE:** `ActivityTimeline` block inside `LeadDrawer` (above the Save section): activity composer (type select + body textarea + datetime), reverse-chronological list, type icons + author avatar chip, "Show deleted" toggle visible only to ADMIN+, inline delete on each entry (soft-confirm).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (add `Contact` + `Lead.convertedContactId`) · `packages/db/prisma/migrations/<ts>_add_contacts/migration.sql` |
-| Shared | `packages/shared-types/src/contact.ts` (export from `index.ts`) — `contactCreateSchema`, `contactUpdateSchema`, `contactListQuerySchema`, `Contact` DTO, `DuplicateContactError` payload |
-| API | `apps/api/src/shared/db.ts` (register `"Contact"`) · `apps/api/src/modules/contacts/{schema,service,controller,routes}.ts` · `apps/api/src/modules/leads/{service,controller,routes}.ts` (add `convert`) · `apps/api/src/app.ts` (mount `/contacts`) |
-| Tests | `apps/api/src/modules/contacts/{contact-crud,contact-duplicate-warning,contact-isolation}.test.ts` · `apps/api/src/modules/leads/lead-convert.test.ts` |
-| FE | `apps/web/src/features/contacts/{api/{useContacts,useContact,useCreateContact,useUpdateContact,useDeleteContact}.ts,pages/ContactsListPage.tsx,components/{CreateContactDialog,ContactDrawer,DuplicateContactWarningDialog}.tsx,schema.ts}` · `apps/web/src/features/leads/{api/useConvertLead.ts,components/LeadDrawer.tsx}` (Convert CTA) · `apps/web/src/app/{router,Sidebar}.tsx` |
-| Postman | EPIC 3 folder: Create / List / Get / Update / Delete Contact · Convert Lead |
+| DB | `packages/db/prisma/schema.prisma` (add `LeadActivityType` + `LeadActivity`) · `packages/db/prisma/migrations/<ts>_add_lead_activities/migration.sql` |
+| Shared | `packages/shared-types/src/leadActivity.ts` (export from `index.ts`) — schemas + DTOs |
+| API | `apps/api/src/shared/db.ts` (register `"LeadActivity"`) · `apps/api/src/modules/leads/activities/{schema,service,controller,routes}.ts` · `apps/api/src/modules/leads/routes.ts` (mount `/:id/activities`) |
+| Tests | `apps/api/src/modules/leads/activities/{activity-crud,activity-soft-delete,activity-isolation}.test.ts` |
+| FE | `apps/web/src/features/leads/api/{useLeadActivities,useCreateLeadActivity,useDeleteLeadActivity}.ts` · `apps/web/src/features/leads/components/{ActivityTimeline,ActivityComposer,ActivityItem}.tsx` · `apps/web/src/features/leads/components/LeadDrawer.tsx` (mount timeline) |
+| Postman | EPIC 3 folder: List / Create / Delete activity (3 requests, nested under `{{leadId}}`) |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Schema + migration**: `Contact { id, tenantId, name (1–120), email?, phone?, company?, leadId? @relation Lead, createdByUserId, notes? (≤2000), createdAt, updatedAt }`. Add `Lead.convertedContactId String? @unique` + relation. Indexes: `(tenantId,name)`, `(tenantId,email)`, `(tenantId,leadId)`. Run `prisma migrate dev --name add_contacts` against dev DB then `prisma migrate deploy` against `crm_test`.
-2. **shared-types/contact.ts**: `contactCreateSchema` (name required; email/phone/company optional, empty-string clears), `contactUpdateSchema = .partial()`, `contactListQuerySchema` (paging + `q` + `leadId?`), `Contact` DTO, response shape for the duplicate error.
-3. **shared/db.ts**: add `"Contact"` to `TENANT_SCOPED_MODELS`.
-4. **contacts/service.ts**: `create(ctx,input,{force})` — if `email` set and not `force`, look up existing by `(tenantId,email)` via auto-scoped `findFirst`; if found, throw `AppError("DUPLICATE_CONTACT_EMAIL", 409, message, [{ field:"email", message:"…" }])` with `details.existingContactId` and `existingName` smuggled via a typed extra field on `AppError` (extend `AppError` to accept `meta?`). `byId`, `list` (q ILIKE on name/email/phone, optional `leadId`), `update`, `remove`.
-5. **leads/service.ts** add `convert(ctx,leadId)`: in one tx — load lead (404 cross-tenant), 409 if `convertedContactId != null`, create `Contact` from lead fields (skip duplicate check — conversion is intentional), set `lead.convertedContactId = contact.id` + `status = QUALIFIED`. Return `{ contact, lead }`.
-6. **routes**: contacts CRUD under `...requireTenant` (delete `requireRole('ADMIN')`); `POST /leads/:id/convert` under `...requireTenant`. Mount `/contacts` in app.ts.
-7. **Tests**: contact-crud (create/list/get/update/delete + 400 bad payload + `updated_at` advances on edit), contact-duplicate-warning (dup → 409 with meta; `?force=true` → 201), contact-isolation (tenant A → 404 on B's contact), lead-convert (creates contact + flips status + links both ways; second call → 409 `LEAD_ALREADY_CONVERTED`).
+1. **Schema + migration**: enum `LeadActivityType { NOTE CALL MEETING }`. `LeadActivity` fields `id`, `tenantId @db.Uuid`, `leadId @db.Uuid`, `type`, `body String` (≤4000), `occurredAt @default(now())`, `createdByUserId`, `deletedAt?`, `deletedByUserId?`, timestamps. Index `(tenantId, leadId, occurredAt(sort: Desc))`. Hand-write SQL into `migrations/<ts>_add_lead_activities/migration.sql`; `prisma migrate deploy` against dev + `crm_test`.
+2. **shared-types/leadActivity.ts**: `LEAD_ACTIVITY_TYPES`, `leadActivityCreateSchema` (`type` enum, `body` 1–4000, `occurredAt` optional ISO date), `leadActivityListQuerySchema` (`includeDeleted?: bool` default false, paging optional), `LeadActivity` DTO with `deletedAt`, `deletedByUserId`, expanded `createdBy:{id,email,name}`, `deletedBy?`.
+3. **shared/db.ts**: add `"LeadActivity"` to `TENANT_SCOPED_MODELS`.
+4. **leads/activities/service.ts**: `create(ctx, leadId, input)` — verify lead exists in tenant via auto-scoped `findFirst` (404 cross-tenant), then create activity (extension auto-stamps `tenantId`). `list(ctx, leadId, query)` — verify lead, build where: `{ leadId, ...(query.includeDeleted && hasRole(ctx.role, "ADMIN") ? {} : { deletedAt: null }) }`, order `occurredAt desc`. `softDelete(ctx, leadId, activityId)` — verify exists, **enforce: caller is the author OR `hasRole(ctx.role, "ADMIN")`** (else 403 `CANNOT_DELETE_OTHERS_ACTIVITY`); update `deletedAt = now()`, `deletedByUserId = ctx.userId`. No hard-delete endpoint.
+5. **leads/activities/routes.ts**: child router mounted at `/leads/:leadId/activities` — `GET /` (any authed), `POST /` (any authed), `DELETE /:activityId` (any authed; service enforces author-or-ADMIN). Use `mergeParams: true` so `req.params.leadId` flows in.
+6. **leads/routes.ts**: `leadsRouter.use("/:leadId/activities", activitiesRouter)`.
+7. **Tests**: activity-crud (create + list ordered by `occurredAt desc` + `created_by` expanded), activity-soft-delete (MEMBER deletes own → 200 + row hidden from later list; MEMBER tries to delete another's → 403; ADMIN deletes anyone's → 200; ADMIN `?includeDeleted=true` → faded rows returned with `deletedAt` populated), activity-isolation (tenant A → 404 on B's lead activity endpoints).
 
 **FE:**
-1. **Hooks**: 5 contact mutations + queries mirroring leads. `useConvertLead` calls `POST /leads/:id/convert` and invalidates both `['leads','list']` and `['contacts','list']`.
-2. **`ContactsListPage`**: eyebrow→headline→subhead, search input + "+ New contact", table (Name·Email·Phone·Company·Lead?·Created), hover rows, server-paginated, skeleton + illustrated empty state.
-3. **`CreateContactDialog`**: RHF + zod. On 409 `DUPLICATE_CONTACT_EMAIL`, swap to `<DuplicateContactWarningDialog>` showing the existing contact (View / Cancel / Create anyway → re-submit with `?force=true`).
-4. **`ContactDrawer`**: same shape as `LeadDrawer` — view/edit fields, lead link chip if any, delete with typed-confirm (ADMIN+).
-5. **`LeadDrawer`**: add "Convert to contact" button (disabled if `lead.convertedContactId != null`, shows linked contact instead). On click → mutate, sonner success, navigate to `/contacts?highlight=<newId>`.
-6. **Router + Sidebar**: `/contacts` → `ContactsListPage`; new sidebar nav item under Workspace (icon `Contact2`).
+1. **Hooks**: `useLeadActivities(leadId, includeDeleted)` keyed `['leads','detail',leadId,'activities',{includeDeleted}]`; `useCreateLeadActivity` (optimistic prepend); `useDeleteLeadActivity` (pessimistic; invalidates the activities list).
+2. **`ActivityComposer`**: small RHF + zod form pinned to the top — `Select` (Note/Call/Meeting), `Textarea` (4-line), datetime input defaulting to "now", "Add" button. sonner success/error.
+3. **`ActivityItem`**: row with type icon (`StickyNote`/`Phone`/`CalendarCheck2`), author chip + "added X ago" relative timestamp, body in slate-700, inline delete button (visible if author OR ADMIN+). Deleted rows render with reduced opacity + "Deleted by X · <relative>" footer.
+4. **`ActivityTimeline`**: composer + reverse-chronological list + skeleton + empty state ("No activity yet — log a note above.") + ADMIN-only "Show deleted" `Checkbox` that toggles `includeDeleted`.
+5. **`LeadDrawer`**: mount `<ActivityTimeline leadId={data.id} />` between the assignee/convert block and the form so it's the first thing users see when opening a lead.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `lead-convert.test.ts::POST /leads/:id/convert → 200 { contact, lead }; contact.tenantId/name/email match; lead.convertedContactId == contact.id; lead.status == "QUALIFIED"`. |
-| 2 | `contact-crud.test.ts::PATCH /contacts/:id → row.updatedAt > row.createdAt` (capture timestamps before/after; assert delta). |
-| 3 | `contact-duplicate-warning.test.ts::POST /contacts with same email → 409 DUPLICATE_CONTACT_EMAIL with { existingContactId, existingName }; with ?force=true → 201`. |
+| 1 | `activity-crud.test.ts::POST then GET /leads/:id/activities → returned[0].id matches the new id; multiple inserts come back ordered by occurredAt desc`. |
+| 2 | `activity-soft-delete.test.ts::DELETE → row.deletedAt set; default GET hides it; ADMIN GET ?includeDeleted=true returns it with deletedAt + deletedByUserId; MEMBER GET ?includeDeleted=true ignores the flag and still hides`. |
 
 ## 6. Definition of Done
-**BE:** schema + migration applied to dev + `crm_test` · `Contact` registered in `TENANT_SCOPED_MODELS` · 5 contact endpoints + `POST /leads/:id/convert` shipped · all new tests + isolation green · 98+ existing tests still green · ESLint clean.
-**FE:** Contacts list/create/edit/delete works · duplicate-warning dialog flows correctly · `LeadDrawer` Convert CTA creates + links + navigates · Contacts nav item · sonner everywhere · web typecheck clean.
-**Ship:** Postman EPIC 3 folder updated (5 contact + 1 convert) · API+web typecheck clean · PR linked to Jira `3.3`.
+**BE:** schema + migration applied (dev + `crm_test`) · `LeadActivity` registered in `TENANT_SCOPED_MODELS` · 3 endpoints under `/leads/:leadId/activities` shipped · author-or-ADMIN delete guard · all new tests + isolation green · 113+ existing tests still green · ESLint clean.
+**FE:** Timeline mounted in `LeadDrawer` · composer adds notes optimistically · ADMIN "Show deleted" toggles correctly · sonner on every action · web typecheck clean.
+**Ship:** Postman EPIC 3 folder updated (List / Create / Delete activity) · API+web typecheck clean · PR linked to Jira `3.5`.
 
 ## 7. Notes / Decisions
-- **Duplicate is a 409, not a 200-with-warning** — gives the FE a clear branching point and a clean override (`?force=true`). Server stays the source of truth; FE doesn't have to decide what counts as a duplicate.
-- **`AppError.meta`** — extend `AppError` to carry an opaque `meta?: Record<string, unknown>` for cases like this (existingContactId/existingName). Errs render through the existing global handler unchanged.
-- **Lead → Contact is 1:1** — `Lead.convertedContactId @unique` enforces it at the DB level; the service throws `LEAD_ALREADY_CONVERTED` (409) on the second call rather than silently returning the existing contact.
-- **Contacts NOT auto-deduped on import** — we surface duplicates per-create only. Bulk import (later story) can add a stricter dedupe pass with merge UI.
-- **Conversion does NOT delete the lead** — the lead row stays for pipeline history; FE just badges it as "Converted → <contact name>".
+- **Soft delete is service-layer, not a global Prisma filter** — keeping it explicit at the call site means the ADMIN escape hatch (`?includeDeleted=true`) can't be forgotten and reviewers can see exactly when soft-deleted rows are read.
+- **Author-or-ADMIN delete** — MEMBER can correct their own typos but can't rewrite a teammate's history. Audit trail integrity matters more than convenience.
+- **`occurredAt` is the timeline sort key**, not `createdAt` — lets the user backdate a call they forgot to log without polluting "newest first" order.
+- **No hard-delete endpoint** for now — purge will land in a later admin/retention story with explicit OWNER confirmation.
+- **Activities NOT exposed on `Contact`** in this story — contact timelines reuse the same model in a future story; for now the lead is the single home so we don't bake in the wrong shape.

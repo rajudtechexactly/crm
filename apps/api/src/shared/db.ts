@@ -20,6 +20,7 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Invite",
   "Lead",
   "Contact",
+  "LeadActivity",
 ]);
 
 const WHERE_OPS = new Set([

@@ -28,6 +28,7 @@ import { useUpdateLead } from "../api/useUpdateLead";
 import { useDeleteLead } from "../api/useDeleteLead";
 import { useAssignLead } from "../api/useAssignLead";
 import { useConvertLead } from "../api/useConvertLead";
+import { ActivityTimeline } from "./ActivityTimeline";
 import { AssigneePicker } from "./AssigneePicker";
 import { StatusPill } from "./StatusPill";
 
@@ -191,7 +192,12 @@ export function LeadDrawer({ leadId, onClose }: Props) {
               <div className="h-8 animate-pulse rounded bg-slate-100" />
             </div>
           ) : (
-            <form onSubmit={onSubmit} className="space-y-5 p-5" noValidate>
+            <div className="space-y-5 p-5">
+              {/* Pre-form blocks. These can NOT live inside the lead's <form>
+                  below — ActivityTimeline renders its own composer <form>, and
+                  HTML doesn't allow nested forms (the inner one is silently
+                  unwrapped, and clicking its submit ends up submitting the
+                  outer form via GET → page reload). */}
               {canAssign && (
                 <div className="space-y-1.5">
                   <Label htmlFor="d-assignee">Assignee</Label>
@@ -234,6 +240,9 @@ export function LeadDrawer({ leadId, onClose }: Props) {
                 </Button>
               )}
 
+              <ActivityTimeline leadId={data.id} />
+
+            <form onSubmit={onSubmit} className="space-y-5" noValidate>
               <div className="space-y-1.5">
                 <Label htmlFor="d-name">Name</Label>
                 <FieldInput
@@ -344,6 +353,7 @@ export function LeadDrawer({ leadId, onClose }: Props) {
                 </div>
               )}
             </form>
+            </div>
           )}
         </div>
       </aside>
