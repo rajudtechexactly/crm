@@ -145,7 +145,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.6 — CSV Import for Leads
+### Story 3.6 — CSV Import for Leads (✅ Done!)
 **Description:** Bulk import leads from CSV (max 1000 rows).
 **Acceptance Criteria:**
 - Given a valid CSV, When uploaded, Then rows are inserted; invalid rows are reported.
@@ -157,7 +157,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 4: Invoice (Basic)
 
-### Story 4.1 + 4.3 — Invoice CRUD with Tenant-Scoped Numbering
+### Story 4.1 + 4.3 — Invoice CRUD with Tenant-Scoped Numbering (✅ Done!)
 **Description:** Create/list/view/edit/delete invoices with line items, taxes, totals. Each invoice gets a sequential, tenant-scoped number `INV-YYYY-NNNN` generated atomically (DB sequence per tenant) so no duplicates can occur even under concurrent requests.
 **Acceptance Criteria:**
 - Given an invoice with 3 line items, When created, Then subtotal/tax/total are server-calculated and the invoice number is assigned.

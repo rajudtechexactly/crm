@@ -9,6 +9,8 @@ import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
 import { TenantSettings } from "@/features/settings/pages/TenantSettings";
 import { LeadsListPage } from "@/features/leads/pages/LeadsListPage";
 import { ContactsListPage } from "@/features/contacts/pages/ContactsListPage";
+import { InvoicesListPage } from "@/features/invoices/pages/InvoicesListPage";
+import { InvoiceFormPage } from "@/features/invoices/pages/InvoiceFormPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 import { RedirectIfAuthed } from "./RedirectIfAuthed";
@@ -84,7 +86,9 @@ export const router = createBrowserRouter([
       { path: "/", element: <DashboardPage /> },
       { path: "/leads", element: <LeadsListPage /> },
       { path: "/contacts", element: <ContactsListPage /> },
-      { path: "/invoices", element: <Placeholder title="Invoices (Story 4.x)" /> },
+      { path: "/invoices", element: <InvoicesListPage /> },
+      { path: "/invoices/new", element: <InvoiceFormPage /> },
+      { path: "/invoices/:id", element: <InvoiceFormPage /> },
       { path: "/settings/tenant", element: <TenantSettings /> },
     ],
   },

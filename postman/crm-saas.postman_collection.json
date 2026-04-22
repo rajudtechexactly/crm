@@ -11,7 +11,8 @@
     { "key": "leadId", "value": "", "type": "string" },
     { "key": "memberId", "value": "", "type": "string" },
     { "key": "contactId", "value": "", "type": "string" },
-    { "key": "activityId", "value": "", "type": "string" }
+    { "key": "activityId", "value": "", "type": "string" },
+    { "key": "invoiceId", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -646,7 +647,111 @@
         }
       ]
     },
-    { "name": "EPIC 4 — Invoice", "item": [] },
+    {
+      "name": "EPIC 4 — Invoice",
+      "description": "Invoice CRUD with tenant-scoped INV-YYYY-NNNN numbering. All money in BigInt cents/paise. SENT-edit logs an audit row.",
+      "item": [
+        {
+          "name": "Create invoice (4.1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const body = pm.response.json();",
+                  "  if (body && body.success && body.data && body.data.id) {",
+                  "    pm.environment.set('invoiceId', body.data.id);",
+                  "  }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices", "host": ["{{baseUrl}}"], "path": ["invoices"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customerSnapshot\": {\n    \"name\": \"Acme Pvt Ltd\",\n    \"email\": \"billing@acme.example\",\n    \"address\": \"123 MG Road, Pune, MH 411001\",\n    \"gstin\": \"27ABCDE1234F1Z5\"\n  },\n  \"issueDate\": \"2026-04-22\",\n  \"dueDate\": \"2026-05-22\",\n  \"currency\": \"INR\",\n  \"notes\": \"Payment within 30 days.\",\n  \"lines\": [\n    { \"description\": \"Annual subscription\", \"quantity\": \"1\", \"unitPriceCents\": 5000000, \"taxRatePercent\": 18 },\n    { \"description\": \"Onboarding (10 hrs)\", \"quantity\": \"10\", \"unitPriceCents\": 200000, \"taxRatePercent\": 18 }\n  ]\n}"
+            },
+            "description": "Creates a DRAFT invoice. Server computes subtotal/tax/total from the line rates (FE-supplied totals are ignored) and atomically assigns INV-YYYY-NNNN. Auto-saves the new id to {{invoiceId}}.\n\nAC:\n- 201 with full DTO incl. number, numberSeq, totals, lines[]\n- 400 VALIDATION_ERROR on empty lines / negative price / bad date\n- 401 UNAUTHORIZED without bearer"
+          },
+          "response": []
+        },
+        {
+          "name": "List invoices — paged + filter (4.1)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/invoices?page=1&limit=20&sort=issueDate&order=desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["invoices"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" },
+                { "key": "q", "value": "", "description": "Search by number (ILIKE %q%)", "disabled": true },
+                { "key": "status", "value": "", "description": "DRAFT | SENT | PAID | VOID | OVERDUE", "disabled": true },
+                { "key": "contactId", "value": "", "description": "Filter to invoices billed to a specific contact", "disabled": true },
+                { "key": "sort", "value": "issueDate", "description": "issueDate | number | totalCents" },
+                { "key": "order", "value": "desc" }
+              ]
+            },
+            "description": "Server-paginated. Standard envelope with `meta:{page,limit,total}`."
+          },
+          "response": []
+        },
+        {
+          "name": "Get invoice (4.1)",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}"] },
+            "description": "Returns the full invoice DTO with `lines[]` and `createdBy`. Auto-scoped — cross-tenant id → 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Update invoice (4.1 + 4.3 — SENT triggers audit)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"Customer requested 5% discount.\",\n  \"lines\": [\n    { \"description\": \"Annual subscription\", \"quantity\": \"1\", \"unitPriceCents\": 4750000, \"taxRatePercent\": 18 },\n    { \"description\": \"Onboarding (10 hrs)\", \"quantity\": \"10\", \"unitPriceCents\": 200000, \"taxRatePercent\": 18 }\n  ]\n}"
+            },
+            "description": "Partial update. `lines` (when provided) is full-replace. **Number is never recomputed.** If status === SENT, an `invoice_audit_log` row is written with action `EDITED_AFTER_SENT`, the actor user id, and a coarse diff.\n\nAC:\n- 200 with the updated DTO\n- 400 VALIDATION_ERROR on bad payload\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        },
+        {
+          "name": "Delete invoice (4.1 — DRAFT only, ADMIN+)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}"] },
+            "description": "Hard-deletes a DRAFT invoice. Sent invoices return 409 INVOICE_NOT_DRAFT (void flow lands later).\n\nAC:\n- 204 No Content\n- 409 INVOICE_NOT_DRAFT for SENT / PAID / VOID / OVERDUE\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 5 — Admin Panel", "item": [] },
     { "name": "EPIC 6 — System (Validation & Errors)", "item": [] },
     { "name": "EPIC 7 — CRM (Deals)", "item": [] },

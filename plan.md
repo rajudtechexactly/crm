@@ -26,67 +26,71 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `3.6` · **Epic:** CRM — Leads & Contacts · **Priority / Points:** `P2 | 5`
-**Title:** CSV Import for Leads (≤ 1000 rows, per-row error report)
-**Description:** Bulk-create leads from a CSV file. Valid rows are inserted under the caller's tenant; invalid rows come back in a per-row error report so the user can fix and re-upload. Hard cap at 1000 rows keeps the import synchronous (fits a single request); larger files belong to a P3 background-worker story.
+**Jira ID:** `4.1 + 4.3` · **Epic:** Invoice (Basic) · **Priority / Points:** `P0 | 13`
+**Title:** Invoice CRUD + tenant-scoped sequential numbering (`INV-YYYY-NNNN`)
+**Description:** Full invoice CRUD with line items, server-computed totals (subtotal / tax / total), and an atomic per-tenant-per-year sequence so concurrent requests can never collide. Editing a `SENT` invoice is allowed but recorded in an audit log (money moves require an evidence trail).
 **Acceptance Criteria:**
-- A valid CSV uploaded to `POST /leads/import` returns `{ totalRows, inserted, errors[] }`; valid rows land in the DB and the inserted count matches the row count minus errors.
-- A CSV with > 1000 data rows is rejected with **422 `CSV_TOO_MANY_ROWS`** before any insert happens.
+- POST `/invoices` with 3 line items returns subtotal/tax/total computed from the line rates (FE input is ignored for totals) and a freshly assigned `number`.
+- Tenant A's first three invoices in 2026 are `INV-2026-0001 / -0002 / -0003`; tenant B starts at `-0001` independently.
+- 25 concurrent `POST /invoices` against the same tenant produce 25 distinct sequential numbers (no duplicates).
+- Editing a `DRAFT` invoice persists changes and **never** rotates the number.
+- Editing a `SENT` invoice succeeds and writes a row to `invoice_audit_log` with action `EDITED_AFTER_SENT`, the actor, and a diff summary.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 2.2+2.3 (tenant ctx + extension auto-stamps `tenantId` on `Lead`), 1.5 (RBAC), 3.1+3.2+3.4 (Lead model + assignee semantics), 1.6 (`/users` member directory for assignee resolution).
-- **Migrations:** none — reuses the existing `Lead` schema.
+- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.3 (Contact — invoice billed to a contact).
+- **Migrations:** `add_invoices` — `InvoiceStatus` enum (`DRAFT/SENT/PAID/VOID/OVERDUE`), `invoices`, `invoice_line_items`, `invoice_counters` (composite PK `(tenant_id, year)`), `invoice_audit_log`. All money columns are `BIGINT` cents (no float drift).
 - **Env:** none.
-- **New infra:** `csv-parse` package · `csvUpload` multer instance (memoryStorage, 1 MB cap, MIME allowlist) · per-row validator that pipes through `leadCreateSchema` and resolves `assignee_email` against a one-shot `tenant members` map.
-- **FE:** "Import CSV" button on `LeadsListPage` toolbar · `ImportLeadsDialog` with drag-drop file zone, sample-CSV link, post-upload result panel (counts + per-row error table + Download errors as CSV).
+- **New infra:** `Invoice`, `InvoiceLineItem`, `InvoiceAuditLog` added to `TENANT_SCOPED_MODELS` (`InvoiceCounter` stays OFF — counter writes use raw SQL via `rawPrisma()`, intentional cross-row UPSERT) · `invoices/numbering.ts` helper using a single atomic `INSERT … ON CONFLICT DO UPDATE … RETURNING` to bump the per-tenant counter · totals calculator (cents-only; no `Number` math on currencies).
+- **FE:** new `/invoices` route + sidebar nav · `InvoicesListPage` (paged table) · `InvoiceFormPage` for create + edit (line-item grid with add/remove, live FE preview of totals — server stays authoritative) · `EditSentInvoiceWarningDialog` (typed-confirm before saving edits to a `SENT` invoice).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | none |
-| Shared | `packages/shared-types/src/leadImport.ts` (export from `index.ts`) — `LeadImportRowError`, `LeadImportResult`, `LEAD_CSV_HEADERS`, `LEAD_CSV_REQUIRED` |
-| API | `apps/api/src/shared/upload.ts` (add `csvUpload` + `MAX_CSV_BYTES`, `MAX_CSV_ROWS`) · `apps/api/src/modules/leads/import/{service,controller,routes}.ts` · `apps/api/src/modules/leads/routes.ts` (mount `/import`) · `apps/api/package.json` (+ `csv-parse`) |
-| Tests | `apps/api/src/modules/leads/import/lead-import.test.ts` |
-| FE | `apps/web/src/features/leads/api/useImportLeads.ts` · `apps/web/src/features/leads/components/ImportLeadsDialog.tsx` · `apps/web/src/features/leads/pages/LeadsListPage.tsx` (toolbar Import button) |
-| Postman | EPIC 3 folder: Import leads (CSV) |
+| DB | `packages/db/prisma/schema.prisma` (+ 4 models, 1 enum) · `packages/db/prisma/migrations/<ts>_add_invoices/migration.sql` (hand-written, applied to dev + `crm_test`) |
+| Shared | `packages/shared-types/src/invoice.ts` (export from `index.ts`) — `INVOICE_STATUSES`, `invoiceCreateSchema`, `invoiceUpdateSchema`, `invoiceListQuerySchema`, `Invoice` DTO with `lines[]` + `customerSnapshot` |
+| API | `apps/api/src/shared/db.ts` (register the 3 scoped models) · `apps/api/src/modules/invoices/{schema,service,controller,routes,numbering,totals}.ts` · `apps/api/src/app.ts` (mount `/invoices`) · `apps/api/eslint.config.js` (exempt `numbering.ts` from raw-SQL rule) |
+| Tests | `apps/api/src/modules/invoices/{invoice-crud,invoice-numbering,invoice-edit-sent-audit,invoice-isolation}.test.ts` |
+| FE | `apps/web/src/features/invoices/{api/{useInvoices,useInvoice,useCreateInvoice,useUpdateInvoice,useDeleteInvoice}.ts,pages/{InvoicesListPage,InvoiceFormPage}.tsx,components/{LineItemsEditor,InvoiceStatusPill,EditSentInvoiceWarningDialog}.tsx,schema.ts,utils/totals.ts}` · `apps/web/src/app/{router,Sidebar}.tsx` |
+| Postman | EPIC 4 folder: Create / List / Get / Update / Delete invoice |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Install** `csv-parse` (sync API: `parse(buf, { columns: true, skip_empty_lines: true, trim: true })`).
-2. **shared-types/leadImport.ts**: `LEAD_CSV_HEADERS = ['name','email','phone','company','source','status','assignee_email','notes']` (only `name` required; rest optional). DTOs: `LeadImportRowError = { row: number; field?: string; message: string }`; `LeadImportResult = { totalRows: number; inserted: number; errors: LeadImportRowError[] }`.
-3. **shared/upload.ts**: export `csvUpload = multer({ storage: memoryStorage(), limits: { fileSize: 1 * 1024 * 1024, files: 1 }, fileFilter: allow `text/csv | text/plain | application/vnd.ms-excel` })`. Reuse `mapMulterError` so `LIMIT_FILE_SIZE` → 422 `CSV_TOO_LARGE`, bad mime → 422 `CSV_BAD_MIME`.
-4. **leads/import/service.ts**: `importCsv(ctx, buffer)` —
-   a. `parse(buffer, { columns: true, skip_empty_lines: true, trim: true })` → records[].
-   b. If `records.length > 1000`: throw `AppError('CSV_TOO_MANY_ROWS', 422, 'CSV exceeds 1000-row limit', undefined, { rowCount, max: 1000 })`.
-   c. One-shot member lookup: `prisma.user.findMany({ where: { tenantId: ctx.tenantId }, select: { id, email } })` → `byEmail: Map<string,string>`.
-   d. Per row (1-indexed for human reporting): trim, lowercase email/assignee_email; validate `name` required; coerce/validate `status` against `LEAD_STATUSES`; if `assignee_email` set, resolve via map (fail row with `ASSIGNEE_NOT_IN_TENANT` if missing); collect into `validRows[]` or `errors[]`.
-   e. `prisma.lead.createMany({ data: validRows.map(r => ({...r, createdByUserId: ctx.userId})) })` (extension auto-stamps `tenantId`). Cast `data` to `never` for the same reason as other create paths.
-   f. Return `{ totalRows: records.length, inserted: validRows.length, errors }`.
-5. **leads/import/controller.ts**: `csvUpload.single('file')` wrapper that maps multer errors then calls service.
-6. **leads/import/routes.ts**: `POST /` under `...requireTenant` (any authed user can import — no RBAC gate; matches "create lead" permission). `leadsRouter.use("/import", importRouter)` in leads/routes.ts.
-7. **Tests** (`lead-import.test.ts`): valid 5-row CSV → 200 `{ totalRows: 5, inserted: 5, errors: [] }`, rows in DB with caller's tenant; mixed CSV (some bad emails / bad status / missing names) → valid rows inserted + corresponding row indices in `errors`; CSV w/ 1001 data rows → 422 `CSV_TOO_MANY_ROWS`; 1.5 MB file → 422 `CSV_TOO_LARGE`; `text/plain` non-csv → 422 `CSV_BAD_MIME`; `assignee_email` belonging to tenant → assigneeId set; `assignee_email` from another tenant → row error `ASSIGNEE_NOT_IN_TENANT`; cross-tenant isolation (caller A's import never lands in tenant B).
+1. **Schema + migration** (4 models, 1 enum). `Invoice { id, tenantId, number, numberSeq, year, status @default(DRAFT), contactId?, customerSnapshot Json, issueDate, dueDate?, currency @default("INR"), notes?, subtotalCents BigInt, taxCents BigInt, totalCents BigInt, createdByUserId, sentAt?, ts }`. `InvoiceLineItem { id, tenantId, invoiceId, position, description, quantity Decimal(12,3), unitPriceCents BigInt, taxRatePercent Decimal(5,2), lineSubtotalCents, lineTaxCents, lineTotalCents }`. `InvoiceCounter { tenantId, year, lastSeq, @@id([tenantId,year]) }`. `InvoiceAuditLog { id, tenantId, invoiceId, action, actorUserId, diff Json, createdAt }`. Indexes: `(tenantId, status, issueDate desc)`, `(tenantId, contactId)`, `@@unique([tenantId, number])`. Hand-write SQL into `migrations/<ts>_add_invoices/migration.sql`; apply via `prisma migrate deploy` to dev + `crm_test`.
+2. **shared-types/invoice.ts**: `INVOICE_STATUSES` const · `invoiceLineSchema` (description 1–500, quantity > 0, unitPriceCents int ≥ 0, taxRatePercent 0–100) · `invoiceCreateSchema` (`contactId? uuid`, `customerSnapshot { name, email?, address?, gstin? }` from contact at create time, `issueDate`, `dueDate?`, `currency` default `INR`, `notes?`, `lines: [≥1, ≤200]`) · `invoiceUpdateSchema = .partial()` (full-replace lines if provided) · `invoiceListQuerySchema` (paging + `status` + `contactId` + `q` on number) · `Invoice` DTO including `lines[]`, computed totals, `createdBy {id,email,name}`.
+3. **shared/db.ts**: add `"Invoice"`, `"InvoiceLineItem"`, `"InvoiceAuditLog"` to `TENANT_SCOPED_MODELS`. Keep `"InvoiceCounter"` OFF — counter writes use raw SQL via `rawPrisma()`.
+4. **invoices/numbering.ts**: `nextNumber(rawClient, tenantId, year)` returns `{ number, seq }` via single SQL: `INSERT INTO invoice_counters (tenant_id, year, last_seq) VALUES ($1,$2,1) ON CONFLICT (tenant_id, year) DO UPDATE SET last_seq = invoice_counters.last_seq + 1 RETURNING last_seq`. Format `INV-${year}-${seq.toString().padStart(4,"0")}`. ESLint-exempt this file.
+5. **invoices/totals.ts**: pure helper — given parsed lines returns per-line + grand totals. All math in BigInt cents. Per-line: `lineSubtotal = round(qty * unitPriceCents)`, `lineTax = round(lineSubtotal * taxRate / 100)`, `lineTotal = lineSubtotal + lineTax`. Grand totals are sums of line totals. No `Number` arithmetic on currencies.
+6. **invoices/service.ts**: `create` — opens tx, calls `nextNumber(tx, tenantId, year(issueDate))`, runs `totals` helper, inserts `Invoice` + `InvoiceLineItem[]`. `list`/`byId` (with lines + createdBy expansion). `update` — DRAFT freely; if status === SENT, build a `diff` of changed top-level fields + a lines hash, write `invoice_audit_log` row, then update. **Number is never recomputed on update.** `remove` — DRAFT only; SENT returns `409 INVOICE_NOT_DRAFT` (void flow lands later). `delete` gated by `requireRole('ADMIN')`.
+7. **invoices/routes.ts**: `POST /` · `GET /` · `GET /:id` · `PATCH /:id` · `DELETE /:id (ADMIN+)`. Mount at `/invoices`.
+8. **Tests**: invoice-crud (3-line totals math in cents; bad payload 400; PATCH on DRAFT keeps number). invoice-numbering: serial 3 → `0001/0002/0003`; tenant B starts at `0001`; **`Promise.all` of 25 concurrent creates → 25 distinct numbers** (the headline atomicity AC). invoice-edit-sent-audit: flip a fixture invoice to SENT via raw, PATCH → 200 + `invoice_audit_log` row with action + diff + actor; number unchanged. invoice-isolation: tenant A → 404 on B's invoice for get/update/delete.
 
 **FE:**
-1. **`useImportLeads`**: mutation that POSTs `FormData` (`file`) with `Content-Type: multipart/form-data`; on success invalidates `['leads','list']`.
-2. **`ImportLeadsDialog`**: drag-drop file zone (mirrors `LogoDropzone` pattern). Shows selected filename + size. Pre-upload guard rejects > 1 MB or non-`.csv`. "Sample CSV" link triggers a download of an inlined header + 2 example rows. After upload: summary card (`✓ <inserted> inserted · <errors.length> errors`), error table (Row · Field · Message) with `Download errors as CSV` button (re-emits the failing rows + the API messages so the user can fix in Excel and re-import). Sonner success/error.
-3. **`LeadsListPage`**: add `<Button variant="outline">` next to "+ New lead" labelled "Import CSV" (icon `Upload`). Opens `ImportLeadsDialog`.
+1. **Hooks**: 5 standard mutations/queries. Key `['invoices','list',query]`, `['invoices','detail',id]`. `useUpdateInvoice` + `useDeleteInvoice` are pessimistic (money moves).
+2. **`utils/totals.ts`** mirroring server: live FE preview while editing line items. Server stays authoritative; preview is just for UX.
+3. **`InvoicesListPage`**: eyebrow→headline→subhead, table (Number · Customer · Status · Issue · Due · Total), `+ New invoice` CTA. Server-paginated; status filter Select; search by number.
+4. **`InvoiceFormPage`** (`/invoices/new` and `/invoices/:id`): two-column layout — left is the line-items grid (add/remove rows; columns: Description / Qty / Unit (₹) / Tax % / Line total), right is the customer picker (autocomplete from contacts, snapshots into the form on select), issue/due dates, notes, **live totals card**. Sticky bottom toolbar with Save / Discard. On `SENT` invoice + dirty → opens `EditSentInvoiceWarningDialog` ("This invoice has been sent. Edits will be logged in the audit trail.") with typed-confirm before submit.
+5. **`InvoiceStatusPill`**: DRAFT=slate, SENT=blue, PAID=emerald, VOID=rose, OVERDUE=amber. Reuses shared `Badge`.
+6. **Router + Sidebar**: `/invoices`, `/invoices/new`, `/invoices/:id`. Sidebar Workspace section gets "Invoices" (icon `Receipt`).
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `lead-import.test.ts::valid CSV → 200 { inserted == valid rows }; mixed CSV → only valid rows persist + errors[] lists row #s/messages`. |
-| 2 | `lead-import.test.ts::CSV with 1001 rows → 422 CSV_TOO_MANY_ROWS; tenant.lead.count() unchanged after the failed call`. |
+| 1 | `invoice-crud.test.ts::POST /invoices with 3 lines → response totals match a manual cents calc; response.number matches /^INV-\d{4}-\d{4}$/`. |
+| 2 | `invoice-numbering.test.ts::serial create x3 → 0001/0002/0003; new tenant → starts 0001`. |
+| 3 | `invoice-numbering.test.ts::Promise.all of 25 → new Set(numbers).size === 25; max seq === 25`. |
+| 4 | `invoice-crud.test.ts::PATCH on DRAFT → row.number unchanged; row.subtotalCents updated`. |
+| 5 | `invoice-edit-sent-audit.test.ts::PATCH on SENT → 200; invoice_audit_log row exists with action 'EDITED_AFTER_SENT' + diff; number unchanged`. |
 
 ## 6. Definition of Done
-**BE:** `POST /leads/import` shipped under `requireTenant` · per-row validation incl. assignee resolution · 1000-row + 1 MB caps + image-mime guard · all new tests + isolation green · 125+ existing tests still green · ESLint clean.
-**FE:** Import button on Leads page · drag-drop dialog · sample-CSV download · post-upload summary + error table + download-errors-as-CSV · sonner on every action · web typecheck clean.
-**Ship:** Postman EPIC 3 folder gains Import leads (multipart) · API+web typecheck clean · PR linked to Jira `3.6`.
+**BE:** schema + migration applied to dev + `crm_test` · 3 models in `TENANT_SCOPED_MODELS` · 5 endpoints + numbering + totals helpers · all 5 ACs proven · isolation green · 134+ existing tests still green · ESLint clean (`numbering.ts` exempt with rationale comment).
+**FE:** `/invoices` list + `/invoices/new` + `/invoices/:id` work end-to-end · live totals preview · DRAFT vs SENT edit flow with typed-confirm warning · sidebar nav · sonner everywhere · web typecheck clean.
+**Ship:** Postman EPIC 4 folder updated · API+web typecheck clean · PR linked to Jira `4.1+4.3`.
 
 ## 7. Notes / Decisions
-- **Single-step import, not dry-run** — story scope is "insert + report". A `?dryRun=true` preview lands in a follow-up "Import preview" story so we don't over-build.
-- **No dedupe** — duplicate emails within the CSV or against existing leads still insert. Dedupe (and merge UX) is a separate concern; the duplicate-warning pattern from Story 3.3 (Contacts) is the obvious reuse target.
-- **Hard cap 1000 rows + 1 MB** — keeps the import synchronous and protects the request path. Background-worker imports for higher caps land in P3 alongside RabbitMQ.
-- **`assignee_email` resolution per row** — silent fallback to "unassigned" would mask data-entry mistakes. Better to surface a row error with `ASSIGNEE_NOT_IN_TENANT` so the user can fix it before re-import.
-- **Header-driven, order-agnostic** — column lookup is by header name, not position. Extra columns are ignored. Required: `name`. All other columns optional.
+- **Counter table over PG `SEQUENCE`** — native sequences are global; per-tenant SEQUENCEs would mean DDL on every signup. A `(tenant_id, year, last_seq)` row + `INSERT … ON CONFLICT DO UPDATE … RETURNING last_seq` is equally collision-free using ordinary table ops.
+- **Customer snapshot at issue time** — `customerSnapshot` is JSONB on the invoice; later edits to the linked Contact don't mutate already-issued invoices (compliance + audit).
+- **Money in BigInt cents** — all monetary columns `BIGINT`; quantity is `Decimal(12,3)`. No `Number` math on currency anywhere.
+- **`update` never rotates `number`** — explicit assertion in tests (AC4 + AC5). Voiding is a separate story; for now, deleting SENT returns 409.
+- **`EDITED_AFTER_SENT` audit** lands in a tiny dedicated `invoice_audit_log` table — promotion to a tenant-wide audit log is a later platform story.

@@ -10,6 +10,7 @@ import { usersRouter } from "./modules/users/routes.js";
 import { tenantsRouter } from "./modules/tenants/routes.js";
 import { leadsRouter } from "./modules/leads/routes.js";
 import { contactsRouter } from "./modules/contacts/routes.js";
+import { invoicesRouter } from "./modules/invoices/routes.js";
 
 export function createApp(): Application {
   const app = express();
@@ -35,6 +36,7 @@ export function createApp(): Application {
   app.use("/tenants", tenantsRouter);
   app.use("/leads", leadsRouter);
   app.use("/contacts", contactsRouter);
+  app.use("/invoices", invoicesRouter);
 
   app.use(errorHandler);
   return app;

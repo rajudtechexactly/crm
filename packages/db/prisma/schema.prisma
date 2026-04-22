@@ -36,6 +36,14 @@ enum LeadActivityType {
   MEETING
 }
 
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  VOID
+  OVERDUE
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -49,11 +57,14 @@ model Tenant {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  users          User[]
-  invites        Invite[]
-  leads          Lead[]
-  contacts       Contact[]
-  leadActivities LeadActivity[]
+  users           User[]
+  invites         Invite[]
+  leads           Lead[]
+  contacts        Contact[]
+  leadActivities  LeadActivity[]
+  invoices        Invoice[]
+  invoiceCounters InvoiceCounter[]
+  invoiceAuditLog InvoiceAuditLog[]
 
   @@map("tenants")
 }
@@ -78,6 +89,8 @@ model User {
   contactsCreated       Contact[]                 @relation("contactCreatedBy")
   activitiesCreated     LeadActivity[]            @relation("activityCreatedBy")
   activitiesDeleted     LeadActivity[]            @relation("activityDeletedBy")
+  invoicesCreated       Invoice[]                 @relation("invoiceCreatedBy")
+  invoiceAudits         InvoiceAuditLog[]         @relation("invoiceAuditActor")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -217,6 +230,97 @@ model LeadActivity {
 
   @@index([tenantId, leadId, occurredAt(sort: Desc)])
   @@map("lead_activities")
+}
+
+model Invoice {
+  id                 String        @id @default(uuid()) @db.Uuid
+  tenantId           String        @map("tenant_id") @db.Uuid
+  number             String
+  numberSeq          Int           @map("number_seq")
+  year               Int
+  status             InvoiceStatus @default(DRAFT)
+  contactId          String?       @map("contact_id") @db.Uuid
+  /// Frozen at issue time so editing the linked contact later doesn't mutate
+  /// already-issued invoices. Compliance + audit win.
+  customerSnapshot   Json          @map("customer_snapshot")
+  issueDate          DateTime      @map("issue_date") @db.Date
+  dueDate            DateTime?     @map("due_date") @db.Date
+  currency           String        @default("INR")
+  notes              String?
+  /// All money in BigInt cents/paise. No `Number` math on currencies anywhere.
+  subtotalCents      BigInt        @map("subtotal_cents")
+  taxCents           BigInt        @map("tax_cents")
+  totalCents         BigInt        @map("total_cents")
+  createdByUserId    String        @map("created_by_user_id") @db.Uuid
+  sentAt             DateTime?     @map("sent_at") @db.Timestamptz(6)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdBy  User              @relation("invoiceCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  lines      InvoiceLineItem[]
+  auditLog   InvoiceAuditLog[]
+
+  @@unique([tenantId, number])
+  @@index([tenantId, status, issueDate(sort: Desc)])
+  @@index([tenantId, contactId])
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  invoiceId         String   @map("invoice_id") @db.Uuid
+  position          Int
+  description       String
+  quantity          Decimal  @db.Decimal(12, 3)
+  unitPriceCents    BigInt   @map("unit_price_cents")
+  taxRatePercent    Decimal  @map("tax_rate_percent") @db.Decimal(5, 2)
+  lineSubtotalCents BigInt   @map("line_subtotal_cents")
+  lineTaxCents      BigInt   @map("line_tax_cents")
+  lineTotalCents    BigInt   @map("line_total_cents")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, invoiceId])
+  @@map("invoice_line_items")
+}
+
+/// Per-tenant-per-year sequential counter for INV-YYYY-NNNN. Bumped via a
+/// single atomic SQL `INSERT ... ON CONFLICT DO UPDATE ... RETURNING last_seq`
+/// from `apps/api/src/modules/invoices/numbering.ts`. Intentionally NOT in
+/// TENANT_SCOPED_MODELS — its writes are an intentional cross-row UPSERT and
+/// flow through `rawPrisma()`.
+model InvoiceCounter {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  year      Int
+  lastSeq   Int      @map("last_seq")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, year])
+  @@map("invoice_counters")
+}
+
+model InvoiceAuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  invoiceId   String   @map("invoice_id") @db.Uuid
+  action      String
+  actorUserId String   @map("actor_user_id") @db.Uuid
+  diff        Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  actor   User    @relation("invoiceAuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, invoiceId, createdAt(sort: Desc)])
+  @@map("invoice_audit_log")
 }
 
 model PasswordResetToken {

@@ -22,7 +22,7 @@ type QuickAction = {
 const quickActions: QuickAction[] = [
   { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: false },
   { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: false },
-  { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
+  { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: false },
   { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: false, minRole: "ADMIN" },
 ];
 

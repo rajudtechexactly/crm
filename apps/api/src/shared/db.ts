@@ -21,6 +21,9 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Lead",
   "Contact",
   "LeadActivity",
+  "Invoice",
+  "InvoiceLineItem",
+  "InvoiceAuditLog",
 ]);
 
 const WHERE_OPS = new Set([

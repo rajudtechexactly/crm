@@ -59,4 +59,15 @@ export default [
       "no-restricted-syntax": "off",
     },
   },
+  {
+    // Invoice numbering uses a single atomic `INSERT ... ON CONFLICT DO
+    // UPDATE ... RETURNING last_seq` to bump the per-tenant counter — Prisma's
+    // upsert doesn't return the updated value. The counter table is
+    // `(tenant_id, year)` PK and the helper passes tenant_id explicitly, so
+    // there's no cross-tenant risk.
+    files: ["src/modules/invoices/numbering.ts"],
+    rules: {
+      "no-restricted-syntax": "off",
+    },
+  },
 ];

@@ -62,6 +62,10 @@ beforeEach(async () => {
   // dropping contacts so the constraint doesn't get in the way.
   await db.lead.updateMany({ data: { convertedContactId: null } });
   await db.$transaction([
+    db.invoiceAuditLog.deleteMany(),
+    db.invoiceLineItem.deleteMany(),
+    db.invoice.deleteMany(),
+    db.invoiceCounter.deleteMany(),
     db.leadActivity.deleteMany(),
     db.contact.deleteMany(),
     db.lead.deleteMany(),

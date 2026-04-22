@@ -4,6 +4,7 @@ import {
   ChevronsRight,
   Contact2,
   LayoutDashboard,
+  Receipt,
   Settings,
   Sparkles,
   Users,
@@ -27,6 +28,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
       { to: "/leads", label: "Leads", icon: Users },
       { to: "/contacts", label: "Contacts", icon: Contact2 },
+      { to: "/invoices", label: "Invoices", icon: Receipt },
     ],
   },
   {
