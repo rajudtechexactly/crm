@@ -31,14 +31,17 @@ enum EmailOutboxStatus {
 }
 
 model Tenant {
-  id          String    @id @default(uuid()) @db.Uuid
-  name        String
-  gstin       String?
-  address     String?
-  logoUrl     String?   @map("logo_url")
-  suspendedAt DateTime? @map("suspended_at") @db.Timestamptz(6)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id            String    @id @default(uuid()) @db.Uuid
+  name          String
+  gstin         String?
+  address       String?
+  logoUrl       String?   @map("logo_url")
+  /// Cloudinary public_id for the uploaded logo. Stored alongside the URL
+  /// so we can call cloudinary.uploader.destroy() on replace / remove.
+  logoPublicId  String?   @map("logo_public_id")
+  suspendedAt   DateTime? @map("suspended_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   users    User[]
   invites  Invite[]

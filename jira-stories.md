@@ -124,7 +124,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.3 — Contact CRUD
+### Story 3.3 — Contact CRUD (✅ Done!)
 **Description:** Manage contacts (people attached to a company / lead). Optionally linked to leads.
 **Acceptance Criteria:**
 - Given a lead, When converted, Then a contact is auto-created.

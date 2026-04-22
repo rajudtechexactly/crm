@@ -46,6 +46,12 @@ export const config = {
     pass: process.env.SMTP_PASS ?? "",
     from: process.env.EMAIL_FROM ?? "CRM <no-reply@crm.local>",
   },
+  cloudinary: {
+    cloudName: process.env.CLOUDINARY_CLOUD_NAME ?? "",
+    apiKey: process.env.CLOUDINARY_API_KEY ?? "",
+    apiSecret: process.env.CLOUDINARY_API_SECRET ?? "",
+    folder: process.env.CLOUDINARY_FOLDER ?? "crm-saas/logos",
+  },
 } as const;
 
 export const isTest = config.env === "test";

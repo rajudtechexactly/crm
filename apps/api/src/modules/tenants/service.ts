@@ -1,13 +1,11 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 // rawPrisma() — Tenant is intentionally NOT in TENANT_SCOPED_MODELS; lookup is
 // by primary key (the caller's own tenantId from JWT), and the route gate
 // (`requireRole('OWNER')`) is the authority. Using the extended client would
 // trip the auto-injection on a model that has no `tenantId` column.
 import { rawPrisma } from "../../shared/db-escape.js";
-import { config } from "../../shared/config.js";
 import { Errors } from "../../shared/errors.js";
-import { ALLOWED_LOGO_MIME } from "../../shared/upload.js";
+import { logger } from "../../shared/logger.js";
+import { fileStorage } from "../../shared/storage/FileStorage.js";
 import type { TenantSettings, TenantUpdateInput } from "@crm/shared-types";
 
 type Ctx = { userId: string; tenantId: string; role: string };
@@ -18,6 +16,7 @@ const TENANT_SELECT = {
   gstin: true,
   address: true,
   logoUrl: true,
+  logoPublicId: true,
 } as const;
 
 type TenantRow = {
@@ -26,10 +25,17 @@ type TenantRow = {
   gstin: string | null;
   address: string | null;
   logoUrl: string | null;
+  logoPublicId: string | null;
 };
 
 function toDto(row: TenantRow): TenantSettings {
-  return row;
+  return {
+    id: row.id,
+    name: row.name,
+    gstin: row.gstin,
+    address: row.address,
+    logoUrl: row.logoUrl,
+  };
 }
 
 export async function getSettings(ctx: Ctx): Promise<TenantSettings> {
@@ -49,7 +55,8 @@ export async function updateSettings(
     name: input.name,
   };
   if (input.gstin !== undefined) data.gstin = input.gstin === "" ? null : input.gstin;
-  if (input.address !== undefined) data.address = input.address === "" ? null : input.address;
+  if (input.address !== undefined)
+    data.address = input.address === "" ? null : input.address;
 
   const row = await rawPrisma().tenant.update({
     where: { id: ctx.tenantId },
@@ -59,36 +66,68 @@ export async function updateSettings(
   return toDto(row);
 }
 
-async function unlinkOtherLogos(tenantId: string, keep: string): Promise<void> {
-  const dir = path.resolve(config.uploadsDir);
-  for (const mime of ALLOWED_LOGO_MIME) {
-    const ext = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
-    const fname = `${tenantId}-logo.${ext}`;
-    if (fname === keep) continue;
-    await fs.unlink(path.join(dir, fname)).catch(() => undefined);
-  }
-}
-
 export async function setLogo(
   ctx: Ctx,
   file: Express.Multer.File,
 ): Promise<TenantSettings> {
-  await unlinkOtherLogos(ctx.tenantId, file.filename);
-  const logoUrl = `${config.uploadsPublicBase}/${file.filename}`;
+  // Cloudinary's `overwrite: true` + stable per-tenant public_id replaces the
+  // asset in place, but the previous publicId may live under a *different*
+  // path (e.g. a different folder if the env was reconfigured). We capture
+  // the old id before update and best-effort destroy it after.
+  const previous = await rawPrisma().tenant.findUnique({
+    where: { id: ctx.tenantId },
+    select: { logoPublicId: true },
+  });
+
+  const { url, publicId } = await fileStorage().uploadLogo({
+    buffer: file.buffer,
+    mimeType: file.mimetype,
+    tenantId: ctx.tenantId,
+  });
+
   const row = await rawPrisma().tenant.update({
     where: { id: ctx.tenantId },
-    data: { logoUrl },
+    data: { logoUrl: url, logoPublicId: publicId },
     select: TENANT_SELECT,
   });
+
+  // Fire-and-forget cleanup for a stale public_id from a previous folder.
+  if (previous?.logoPublicId && previous.logoPublicId !== publicId) {
+    void fileStorage()
+      .deleteLogo(previous.logoPublicId)
+      .catch((err) =>
+        logger.warn(
+          { err, publicId: previous.logoPublicId },
+          "stale logo cleanup failed",
+        ),
+      );
+  }
   return toDto(row);
 }
 
 export async function deleteLogo(ctx: Ctx): Promise<TenantSettings> {
-  await unlinkOtherLogos(ctx.tenantId, "");
+  const previous = await rawPrisma().tenant.findUnique({
+    where: { id: ctx.tenantId },
+    select: { logoPublicId: true },
+  });
+
   const row = await rawPrisma().tenant.update({
     where: { id: ctx.tenantId },
-    data: { logoUrl: null },
+    data: { logoUrl: null, logoPublicId: null },
     select: TENANT_SELECT,
   });
+
+  if (previous?.logoPublicId) {
+    // Best effort — even if Cloudinary destroy fails, we've already cleared
+    // the DB pointer so the asset stops being served.
+    await fileStorage()
+      .deleteLogo(previous.logoPublicId)
+      .catch((err) =>
+        logger.warn(
+          { err, publicId: previous.logoPublicId },
+          "logo destroy failed",
+        ),
+      );
+  }
   return toDto(row);
 }

@@ -8,6 +8,10 @@ import {
   setEmailTransport,
 } from "../shared/email/EmailTransport.js";
 import { processOutboxBatch } from "../shared/email/EmailWorker.js";
+import {
+  MemoryFileStorage,
+  setFileStorage,
+} from "../shared/storage/FileStorage.js";
 
 // Belt-and-suspenders guard. The harness truncates every business table in
 // beforeEach — if it ever points at the dev/prod database, that's destruction
@@ -32,6 +36,7 @@ function assertTestDb(): void {
 assertTestDb();
 
 export let memoryTransport: MemoryEmailTransport;
+export let memoryFileStorage: MemoryFileStorage;
 
 /**
  * Drains the email outbox synchronously by running one worker iteration.
@@ -47,6 +52,8 @@ export async function drainEmailOutbox(): ReturnType<typeof processOutboxBatch> 
 beforeAll(async () => {
   memoryTransport = new MemoryEmailTransport();
   setEmailTransport(memoryTransport);
+  memoryFileStorage = new MemoryFileStorage();
+  setFileStorage(memoryFileStorage);
 });
 
 beforeEach(async () => {
@@ -66,6 +73,9 @@ beforeEach(async () => {
   ]);
   memoryTransport.sent.length = 0;
   memoryTransport.shouldFail = false;
+  memoryFileStorage.uploaded.length = 0;
+  memoryFileStorage.destroyed.length = 0;
+  memoryFileStorage.shouldFail = false;
 });
 
 afterAll(async () => {

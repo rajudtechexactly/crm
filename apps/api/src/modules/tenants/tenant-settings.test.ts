@@ -1,13 +1,11 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import request from "supertest";
-import fs from "node:fs";
-import path from "node:path";
 import { createApp } from "../../app.js";
 // Cross-tenant cleanup + post-condition reads — rawPrisma() bypasses scoping.
 import { rawPrisma } from "../../shared/db-escape.js";
 import { createWithOwner } from "./repo.js";
 import { signAccess } from "../../shared/jwt.js";
-import { config } from "../../shared/config.js";
+import { memoryFileStorage } from "../../test/setup.js";
 import type { Role } from "@crm/shared-types";
 
 const app = createApp();
@@ -41,17 +39,6 @@ async function seedAuthed(
   });
   return { tenantId: created.tenantId, userId: created.userId, token };
 }
-
-beforeEach(() => {
-  // Clean any stray logos from previous runs to keep on-disk assertions deterministic.
-  const dir = path.resolve(config.uploadsDir);
-  if (!fs.existsSync(dir)) return;
-  for (const f of fs.readdirSync(dir)) {
-    if (/-logo\.(png|jpg|webp)$/.test(f)) {
-      fs.unlinkSync(path.join(dir, f));
-    }
-  }
-});
 
 describe("GET /tenants", () => {
   it("returns the caller's own settings", async () => {
@@ -161,7 +148,7 @@ describe("PATCH /tenants", () => {
 });
 
 describe("POST /tenants/logo", () => {
-  it("OWNER uploads a small PNG → 200, file written, logoUrl set", async () => {
+  it("OWNER uploads a small PNG → 200, file uploaded to storage, logoUrl set", async () => {
     const { tenantId, token } = await seedAuthed("OWNER");
     const res = await request(app)
       .post("/tenants/logo")
@@ -169,14 +156,18 @@ describe("POST /tenants/logo", () => {
       .attach("logo", tinyPng, { filename: "brand.png", contentType: "image/png" });
 
     expect(res.status).toBe(200);
-    expect(res.body.data.logoUrl).toBe(
-      `${config.uploadsPublicBase}/${tenantId}-logo.png`,
-    );
-    const onDisk = path.join(
-      path.resolve(config.uploadsDir),
-      `${tenantId}-logo.png`,
-    );
-    expect(fs.existsSync(onDisk)).toBe(true);
+    expect(res.body.data.logoUrl).toMatch(/^https:\/\/res\.cloudinary\.test\//);
+
+    expect(memoryFileStorage.uploaded).toHaveLength(1);
+    expect(memoryFileStorage.uploaded[0]).toMatchObject({
+      tenantId,
+      mimeType: "image/png",
+      bytes: tinyPng.length,
+    });
+
+    const row = await rawPrisma().tenant.findUnique({ where: { id: tenantId } });
+    expect(row?.logoUrl).toBe(res.body.data.logoUrl);
+    expect(row?.logoPublicId).toBe(memoryFileStorage.uploaded[0]!.publicId);
   });
 
   it("rejects > 2 MB file with 422 LOGO_TOO_LARGE", async () => {
@@ -188,6 +179,7 @@ describe("POST /tenants/logo", () => {
       .attach("logo", big, { filename: "big.png", contentType: "image/png" });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe("LOGO_TOO_LARGE");
+    expect(memoryFileStorage.uploaded).toHaveLength(0);
   });
 
   it("rejects non-image MIME with 422 LOGO_BAD_MIME", async () => {
@@ -201,6 +193,7 @@ describe("POST /tenants/logo", () => {
       });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe("LOGO_BAD_MIME");
+    expect(memoryFileStorage.uploaded).toHaveLength(0);
   });
 
   it("422 LOGO_MISSING when no file is attached", async () => {
@@ -210,6 +203,7 @@ describe("POST /tenants/logo", () => {
       .set("Authorization", `Bearer ${token}`);
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe("LOGO_MISSING");
+    expect(memoryFileStorage.uploaded).toHaveLength(0);
   });
 
   it("403 for ADMIN", async () => {
@@ -223,12 +217,14 @@ describe("POST /tenants/logo", () => {
 });
 
 describe("DELETE /tenants/logo", () => {
-  it("clears logoUrl and removes the file from disk", async () => {
+  it("clears logoUrl and asks storage to destroy the asset", async () => {
     const { tenantId, token } = await seedAuthed("OWNER");
     await request(app)
       .post("/tenants/logo")
       .set("Authorization", `Bearer ${token}`)
       .attach("logo", tinyPng, { filename: "brand.png", contentType: "image/png" });
+
+    const publicId = memoryFileStorage.uploaded[0]!.publicId;
 
     const res = await request(app)
       .delete("/tenants/logo")
@@ -236,11 +232,11 @@ describe("DELETE /tenants/logo", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data.logoUrl).toBeNull();
-    const onDisk = path.join(
-      path.resolve(config.uploadsDir),
-      `${tenantId}-logo.png`,
-    );
-    expect(fs.existsSync(onDisk)).toBe(false);
+    expect(memoryFileStorage.destroyed).toContain(publicId);
+
+    const row = await rawPrisma().tenant.findUnique({ where: { id: tenantId } });
+    expect(row?.logoUrl).toBeNull();
+    expect(row?.logoPublicId).toBeNull();
   });
 
   it("403 for ADMIN", async () => {

@@ -1,41 +1,20 @@
-import fs from "node:fs";
-import path from "node:path";
 import multer, { MulterError, type FileFilterCallback } from "multer";
 import type { Request } from "express";
-import { config } from "./config.js";
 import { AppError } from "./errors.js";
 
 export const ALLOWED_LOGO_MIME = ["image/png", "image/jpeg", "image/webp"] as const;
 export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
 
-const MIME_EXT: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/webp": "webp",
-};
+// Memory storage — multer parses the upload into `req.file.buffer`. The
+// tenants service then hands that buffer to FileStorage (Cloudinary in
+// dev/prod, in-memory mock in tests). No more local disk writes.
+const storage = multer.memoryStorage();
 
-function ensureUploadsDir(): string {
-  const dir = path.resolve(config.uploadsDir);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, ensureUploadsDir());
-  },
-  filename: (req, file, cb) => {
-    const tenantId = req.context?.tenantId;
-    if (!tenantId) {
-      cb(new AppError("LOGO_NO_CONTEXT", 401, "Authenticated request required"), "");
-      return;
-    }
-    const ext = MIME_EXT[file.mimetype] ?? "bin";
-    cb(null, `${tenantId}-logo.${ext}`);
-  },
-});
-
-function fileFilter(_req: Request, file: Express.Multer.File, cb: FileFilterCallback): void {
+function fileFilter(
+  _req: Request,
+  file: Express.Multer.File,
+  cb: FileFilterCallback,
+): void {
   if (!ALLOWED_LOGO_MIME.includes(file.mimetype as (typeof ALLOWED_LOGO_MIME)[number])) {
     cb(new AppError("LOGO_BAD_MIME", 422, "Logo must be a PNG, JPG, or WebP image"));
     return;
