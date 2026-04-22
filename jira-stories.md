@@ -170,7 +170,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.2 — GST Calculation (CGST/SGST/IGST)
+### Story 4.2 — GST Calculation (CGST/SGST/IGST) (✅ Done!)
 **Description:** Auto-calculate CGST+SGST (intra-state) or IGST (inter-state) based on tenant + customer GSTIN state codes.
 **Acceptance Criteria:**
 - Given tenant in MH and customer in MH, When invoice generated, Then CGST 9% + SGST 9% applied.

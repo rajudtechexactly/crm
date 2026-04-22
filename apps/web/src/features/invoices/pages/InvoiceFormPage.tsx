@@ -1,19 +1,24 @@
-import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, Save } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Save } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
+import { Badge } from "@/shared/ui/Badge";
 import { Card } from "@/shared/ui/Card";
 import { FieldInput } from "@/shared/ui/FieldInput";
 import { Label } from "@/shared/ui/Label";
 import { Textarea } from "@/shared/ui/Textarea";
 import { ApiClientError } from "@/shared/api/client";
 import { useBranding } from "@/shared/branding/useBranding";
-import type {
-  CustomerSnapshot,
-  InvoiceCreateInput,
-  InvoiceLineInput,
-  InvoiceUpdateInput,
+import { useTenant } from "@/features/settings/api/useTenant";
+import {
+  gstStateCodeOf,
+  stateNameForCode,
+  type CustomerSnapshot,
+  type InvoiceCreateInput,
+  type InvoiceLineInput,
+  type InvoiceUpdateInput,
+  type TaxType,
 } from "@crm/shared-types";
 import { useInvoice } from "../api/useInvoice";
 import { useCreateInvoice } from "../api/useCreateInvoice";
@@ -22,6 +27,15 @@ import { LineItemsEditor } from "../components/LineItemsEditor";
 import { EditSentInvoiceWarningDialog } from "../components/EditSentInvoiceWarningDialog";
 import { InvoiceStatusPill } from "../components/InvoiceStatusPill";
 import { formatRupees, previewTotals } from "../utils/totals";
+
+function pickTaxType(
+  tenantStateCode: string | null,
+  customerStateCode: string | null,
+): TaxType {
+  if (!customerStateCode) return "INTRA_STATE";
+  if (!tenantStateCode) return "INTRA_STATE";
+  return customerStateCode === tenantStateCode ? "INTRA_STATE" : "INTER_STATE";
+}
 
 const TODAY_ISO = new Date().toISOString().slice(0, 10);
 
@@ -79,7 +93,21 @@ export function InvoiceFormPage() {
     }
   }, [existing]);
 
-  const totals = previewTotals(form.lines);
+  // Live GST preview. For an existing invoice we trust the snapshotted server
+  // values (those are frozen at issue time anyway); for new + edits we derive
+  // from the tenant + form GSTINs so the totals card responds to user typing.
+  const { data: tenant } = useTenant();
+  const tenantStateCode = useMemo(
+    () => existing?.tenantStateCode ?? gstStateCodeOf(tenant?.gstin ?? null),
+    [existing?.tenantStateCode, tenant?.gstin],
+  );
+  const customerStateCode = useMemo(
+    () => gstStateCodeOf(form.customer.gstin ?? null),
+    [form.customer.gstin],
+  );
+  const taxType: TaxType = pickTaxType(tenantStateCode, customerStateCode);
+  const totals = previewTotals(form.lines, taxType);
+  const tenantGstinMissing = !tenantStateCode;
 
   function buildPayload(): InvoiceCreateInput {
     return {
@@ -297,10 +325,42 @@ export function InvoiceFormPage() {
           </Card>
 
           <Card className="space-y-2">
-            <h2 className="text-sm font-semibold text-slate-900">Totals</h2>
-            <p className="text-xs text-slate-500">
-              Live preview. Server is authoritative.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Totals</h2>
+                <p className="text-xs text-slate-500">
+                  Live preview. Server is authoritative.
+                </p>
+              </div>
+              {!tenantGstinMissing && (
+                <Badge variant={taxType === "INTRA_STATE" ? "slate" : "indigo"}>
+                  {taxType === "INTRA_STATE" ? "Intra-state" : "Inter-state"}
+                </Badge>
+              )}
+            </div>
+
+            {tenantGstinMissing ? (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="text-amber-900">
+                  Set your <strong>workspace GSTIN</strong> before issuing — we
+                  derive CGST/SGST vs IGST from your state code.{" "}
+                  <Link
+                    to="/settings/tenant"
+                    className="font-medium underline hover:no-underline"
+                  >
+                    Open settings →
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-slate-500">
+                {taxType === "INTRA_STATE"
+                  ? `Same state as your workspace (${stateNameForCode(tenantStateCode) ?? tenantStateCode}) — CGST + SGST.`
+                  : `Different state from your workspace (${stateNameForCode(tenantStateCode) ?? tenantStateCode} → ${stateNameForCode(customerStateCode) ?? customerStateCode}) — IGST.`}
+              </p>
+            )}
+
             <dl className="mt-3 space-y-1.5 text-sm">
               <div className="flex justify-between text-slate-600">
                 <dt>Subtotal</dt>
@@ -308,12 +368,29 @@ export function InvoiceFormPage() {
                   {formatRupees(totals.subtotalCents)}
                 </dd>
               </div>
-              <div className="flex justify-between text-slate-600">
-                <dt>Tax</dt>
-                <dd className="font-mono tabular-nums">
-                  {formatRupees(totals.taxCents)}
-                </dd>
-              </div>
+              {taxType === "INTRA_STATE" ? (
+                <>
+                  <div className="flex justify-between text-slate-600">
+                    <dt>CGST</dt>
+                    <dd className="font-mono tabular-nums">
+                      {formatRupees(totals.cgstCents)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <dt>SGST</dt>
+                    <dd className="font-mono tabular-nums">
+                      {formatRupees(totals.sgstCents)}
+                    </dd>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between text-slate-600">
+                  <dt>IGST</dt>
+                  <dd className="font-mono tabular-nums">
+                    {formatRupees(totals.igstCents)}
+                  </dd>
+                </div>
+              )}
               <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-base font-semibold text-slate-900">
                 <dt>Total</dt>
                 <dd className="font-mono tabular-nums">

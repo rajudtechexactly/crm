@@ -6,10 +6,13 @@ import type {
   InvoiceLineDTO,
   InvoiceListQuery,
   InvoiceUpdateInput,
+  TaxType,
 } from "@crm/shared-types";
+import { gstStateCodeOf } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { AppError, Errors } from "../../shared/errors.js";
+import { pickTaxType } from "./gst.js";
 import { nextInvoiceNumber } from "./numbering.js";
 import { computeTotals } from "./totals.js";
 
@@ -32,6 +35,9 @@ function lineToDto(l: Row["lines"][number]): InvoiceLineDTO {
     taxRatePercent: l.taxRatePercent.toString(),
     lineSubtotalCents: Number(l.lineSubtotalCents),
     lineTaxCents: Number(l.lineTaxCents),
+    lineCgstCents: Number(l.lineCgstCents),
+    lineSgstCents: Number(l.lineSgstCents),
+    lineIgstCents: Number(l.lineIgstCents),
     lineTotalCents: Number(l.lineTotalCents),
   };
 }
@@ -53,6 +59,12 @@ function toDto(row: Row): Invoice {
     subtotalCents: Number(row.subtotalCents),
     taxCents: Number(row.taxCents),
     totalCents: Number(row.totalCents),
+    taxType: row.taxType,
+    tenantStateCode: row.tenantStateCode,
+    customerStateCode: row.customerStateCode,
+    cgstCents: Number(row.cgstCents),
+    sgstCents: Number(row.sgstCents),
+    igstCents: Number(row.igstCents),
     lines: row.lines.map(lineToDto),
     createdBy: row.createdBy
       ? {
@@ -67,11 +79,52 @@ function toDto(row: Row): Invoice {
   };
 }
 
+/**
+ * Derive the tenant's GST state code from `tenant.gstin`. Throws 422 if not
+ * set — you can't legally issue tax invoices in India without registering for
+ * GST, so we fail loudly rather than guess.
+ */
+async function resolveTenantStateCode(tenantId: string): Promise<string> {
+  const tenant = await rawPrisma().tenant.findUnique({
+    where: { id: tenantId },
+    select: { gstin: true },
+  });
+  const code = gstStateCodeOf(tenant?.gstin);
+  if (!code) {
+    throw new AppError(
+      "TENANT_STATE_REQUIRED",
+      422,
+      "Set a GSTIN in Workspace Settings before issuing invoices",
+    );
+  }
+  return code;
+}
+
+type GstSnapshot = {
+  taxType: TaxType;
+  tenantStateCode: string;
+  customerStateCode: string | null;
+};
+
+function deriveGstSnapshot(
+  tenantStateCode: string,
+  customer: CustomerSnapshot,
+): GstSnapshot {
+  const customerStateCode = gstStateCodeOf(customer.gstin) ?? null;
+  return {
+    tenantStateCode,
+    customerStateCode,
+    taxType: pickTaxType({ tenantStateCode, customerStateCode }),
+  };
+}
+
 export async function create(
   ctx: Ctx,
   input: InvoiceCreateInput,
 ): Promise<Invoice> {
-  const computed = computeTotals(input.lines);
+  const tenantStateCode = await resolveTenantStateCode(ctx.tenantId);
+  const gst = deriveGstSnapshot(tenantStateCode, input.customerSnapshot);
+  const computed = computeTotals(input.lines, gst.taxType);
   const issueDate = new Date(input.issueDate);
   const year = issueDate.getUTCFullYear();
   // Allocate the number BEFORE the row tx so the counter bump commits even if
@@ -93,6 +146,12 @@ export async function create(
       subtotalCents: computed.subtotalCents,
       taxCents: computed.taxCents,
       totalCents: computed.totalCents,
+      taxType: gst.taxType,
+      tenantStateCode: gst.tenantStateCode,
+      customerStateCode: gst.customerStateCode,
+      cgstCents: computed.cgstCents,
+      sgstCents: computed.sgstCents,
+      igstCents: computed.igstCents,
       createdByUserId: ctx.userId,
       lines: {
         create: computed.lines.map((l) => ({
@@ -104,6 +163,9 @@ export async function create(
           taxRatePercent: l.taxRatePercent,
           lineSubtotalCents: l.lineSubtotalCents,
           lineTaxCents: l.lineTaxCents,
+          lineCgstCents: l.lineCgstCents,
+          lineSgstCents: l.lineSgstCents,
+          lineIgstCents: l.lineIgstCents,
           lineTotalCents: l.lineTotalCents,
         })),
       },
@@ -215,7 +277,35 @@ export async function update(
   });
   if (!existing) throw Errors.notFound("Invoice not found");
 
-  const computed = input.lines ? computeTotals(input.lines) : undefined;
+  // The tenant's state code is **snapshotted** at issue time — we never
+  // refresh it on update (a tenant changing their GSTIN later must not
+  // mutate already-issued invoices). The customer's state code, on the
+  // other hand, can change if the user edits `customerSnapshot.gstin` on
+  // this invoice — we recompute the taxType + breakdown in that case.
+  const newCustomer = (input.customerSnapshot ??
+    (existing.customerSnapshot as unknown as CustomerSnapshot)) as CustomerSnapshot;
+  const newCustomerStateCode = gstStateCodeOf(newCustomer.gstin) ?? null;
+  const newTaxType = pickTaxType({
+    tenantStateCode: existing.tenantStateCode,
+    customerStateCode: newCustomerStateCode,
+  });
+  const customerStateChanged = newCustomerStateCode !== existing.customerStateCode;
+  // Recompute totals when lines change OR when the tax split changes (a
+  // customer-GSTIN edit on the same lines flips intra↔inter without changing
+  // the per-line subtotal but does change cgst/sgst/igst).
+  const shouldRecompute = !!input.lines || customerStateChanged;
+  const linesForCompute =
+    input.lines ??
+    existing.lines.map((l) => ({
+      description: l.description,
+      quantity: l.quantity.toString(),
+      unitPriceCents: Number(l.unitPriceCents),
+      taxRatePercent: Number(l.taxRatePercent),
+    }));
+  const computed = shouldRecompute
+    ? computeTotals(linesForCompute, newTaxType)
+    : undefined;
+
   const data: Prisma.InvoiceUpdateInput = {};
   if (input.customerSnapshot !== undefined)
     data.customerSnapshot = input.customerSnapshot as unknown as Prisma.InputJsonValue;
@@ -232,6 +322,11 @@ export async function update(
     data.subtotalCents = computed.subtotalCents;
     data.taxCents = computed.taxCents;
     data.totalCents = computed.totalCents;
+    data.taxType = newTaxType;
+    data.customerStateCode = newCustomerStateCode;
+    data.cgstCents = computed.cgstCents;
+    data.sgstCents = computed.sgstCents;
+    data.igstCents = computed.igstCents;
   }
 
   // Single tx so the audit row + line replacement land together with the
@@ -250,6 +345,9 @@ export async function update(
           taxRatePercent: l.taxRatePercent,
           lineSubtotalCents: l.lineSubtotalCents,
           lineTaxCents: l.lineTaxCents,
+          lineCgstCents: l.lineCgstCents,
+          lineSgstCents: l.lineSgstCents,
+          lineIgstCents: l.lineIgstCents,
           lineTotalCents: l.lineTotalCents,
         })) as never,
       });

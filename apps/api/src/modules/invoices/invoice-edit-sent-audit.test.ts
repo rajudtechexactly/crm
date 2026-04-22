@@ -21,6 +21,10 @@ async function seed(): Promise<{ token: string; userId: string }> {
     where: { id: created.userId },
     data: { isVerified: true, role: "OWNER" },
   });
+  await db.tenant.update({
+    where: { id: created.tenantId },
+    data: { gstin: "27ABCDE1234F1Z5" },
+  });
   return {
     userId: created.userId,
     token: signAccess({

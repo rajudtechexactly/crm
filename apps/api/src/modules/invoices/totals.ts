@@ -1,7 +1,9 @@
-import type { InvoiceLineInput } from "@crm/shared-types";
+import type { InvoiceLineInput, TaxType } from "@crm/shared-types";
+import { splitLineTax } from "./gst.js";
 
 /**
- * Pure helper. Computes per-line and grand totals from validated line input.
+ * Pure helper. Computes per-line and grand totals from validated line input,
+ * including the GST split (Story 4.2).
  *
  * Money math is **all in BigInt cents** to avoid float drift. `quantity` is a
  * Decimal-as-string from the API contract (e.g. "1.5"); we widen it to
@@ -10,6 +12,7 @@ import type { InvoiceLineInput } from "@crm/shared-types";
  *
  *   lineSubtotalCents = round( quantityMilli * unitPriceCents / 1000 )
  *   lineTaxCents      = round( lineSubtotalCents * taxRatePercent * 10000 / 1_000_000 )
+ *   {cgst,sgst,igst}  = splitLineTax(lineTaxCents, taxType)
  *
  * The tax-rate trick: taxRatePercent is up to 2 decimals (Decimal(5,2)), so
  * we widen by 100 (→ basis-points * 100) and divide back at the end.
@@ -23,6 +26,9 @@ export type ComputedLine = {
   taxRatePercent: string; // pass-through string, persisted as Decimal(5,2)
   lineSubtotalCents: bigint;
   lineTaxCents: bigint;
+  lineCgstCents: bigint;
+  lineSgstCents: bigint;
+  lineIgstCents: bigint;
   lineTotalCents: bigint;
 };
 
@@ -30,6 +36,9 @@ export type ComputedInvoice = {
   lines: ComputedLine[];
   subtotalCents: bigint;
   taxCents: bigint;
+  cgstCents: bigint;
+  sgstCents: bigint;
+  igstCents: bigint;
   totalCents: bigint;
 };
 
@@ -48,7 +57,10 @@ function rateToBasisPointsx100(rateStr: string | number): bigint {
   return BigInt(intPart!) * 10_000n + BigInt(padded);
 }
 
-export function computeTotals(lines: InvoiceLineInput[]): ComputedInvoice {
+export function computeTotals(
+  lines: InvoiceLineInput[],
+  taxType: TaxType,
+): ComputedInvoice {
   const computed: ComputedLine[] = lines.map((l, i) => {
     const qtyMilli = quantityToMilli(l.quantity);
     const unit = BigInt(l.unitPriceCents);
@@ -59,22 +71,40 @@ export function computeTotals(lines: InvoiceLineInput[]): ComputedInvoice {
     const rateBpx100 = rateToBasisPointsx100(l.taxRatePercent);
     const taxNum = lineSubtotalCents * rateBpx100;
     const lineTaxCents = (taxNum + 500_000n) / 1_000_000n;
+    const split = splitLineTax(lineTaxCents, taxType);
     const lineTotalCents = lineSubtotalCents + lineTaxCents;
     return {
       position: i + 1,
       description: l.description,
       quantity: l.quantity,
       unitPriceCents: unit,
-      taxRatePercent: typeof l.taxRatePercent === "number" ? l.taxRatePercent.toString() : l.taxRatePercent,
+      taxRatePercent:
+        typeof l.taxRatePercent === "number"
+          ? l.taxRatePercent.toString()
+          : l.taxRatePercent,
       lineSubtotalCents,
       lineTaxCents,
+      lineCgstCents: split.cgst,
+      lineSgstCents: split.sgst,
+      lineIgstCents: split.igst,
       lineTotalCents,
     };
   });
 
   const subtotalCents = computed.reduce((a, c) => a + c.lineSubtotalCents, 0n);
   const taxCents = computed.reduce((a, c) => a + c.lineTaxCents, 0n);
+  const cgstCents = computed.reduce((a, c) => a + c.lineCgstCents, 0n);
+  const sgstCents = computed.reduce((a, c) => a + c.lineSgstCents, 0n);
+  const igstCents = computed.reduce((a, c) => a + c.lineIgstCents, 0n);
   const totalCents = subtotalCents + taxCents;
 
-  return { lines: computed, subtotalCents, taxCents, totalCents };
+  return {
+    lines: computed,
+    subtotalCents,
+    taxCents,
+    cgstCents,
+    sgstCents,
+    igstCents,
+    totalCents,
+  };
 }

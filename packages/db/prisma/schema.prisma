@@ -44,6 +44,11 @@ enum InvoiceStatus {
   OVERDUE
 }
 
+enum TaxType {
+  INTRA_STATE
+  INTER_STATE
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -251,6 +256,16 @@ model Invoice {
   subtotalCents      BigInt        @map("subtotal_cents")
   taxCents           BigInt        @map("tax_cents")
   totalCents         BigInt        @map("total_cents")
+  /// GST split snapshot — Story 4.2. `taxType` is derived from tenant vs
+  /// customer state code at issue time and frozen on the row (compliance:
+  /// editing the customer's GSTIN later must NOT mutate already-issued
+  /// invoices). `taxCents == cgstCents + sgstCents + igstCents`.
+  taxType            TaxType       @default(INTRA_STATE) @map("tax_type")
+  tenantStateCode    String        @default("") @map("tenant_state_code") @db.Char(2)
+  customerStateCode  String?       @map("customer_state_code") @db.Char(2)
+  cgstCents          BigInt        @default(0) @map("cgst_cents")
+  sgstCents          BigInt        @default(0) @map("sgst_cents")
+  igstCents          BigInt        @default(0) @map("igst_cents")
   createdByUserId    String        @map("created_by_user_id") @db.Uuid
   sentAt             DateTime?     @map("sent_at") @db.Timestamptz(6)
   createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -278,6 +293,9 @@ model InvoiceLineItem {
   taxRatePercent    Decimal  @map("tax_rate_percent") @db.Decimal(5, 2)
   lineSubtotalCents BigInt   @map("line_subtotal_cents")
   lineTaxCents      BigInt   @map("line_tax_cents")
+  lineCgstCents     BigInt   @default(0) @map("line_cgst_cents")
+  lineSgstCents     BigInt   @default(0) @map("line_sgst_cents")
+  lineIgstCents     BigInt   @default(0) @map("line_igst_cents")
   lineTotalCents    BigInt   @map("line_total_cents")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

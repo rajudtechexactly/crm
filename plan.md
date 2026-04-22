@@ -26,71 +26,64 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `4.1 + 4.3` · **Epic:** Invoice (Basic) · **Priority / Points:** `P0 | 13`
-**Title:** Invoice CRUD + tenant-scoped sequential numbering (`INV-YYYY-NNNN`)
-**Description:** Full invoice CRUD with line items, server-computed totals (subtotal / tax / total), and an atomic per-tenant-per-year sequence so concurrent requests can never collide. Editing a `SENT` invoice is allowed but recorded in an audit log (money moves require an evidence trail).
+**Jira ID:** `4.2` · **Epic:** Invoice (Basic) · **Priority / Points:** `P0 | 5`
+**Title:** GST Calculation — CGST + SGST (intra-state) or IGST (inter-state)
+**Description:** Split each line's existing `taxRatePercent` into the correct GST components based on the **place of supply** rule: same state as the tenant ⇒ CGST + SGST (split 50/50); different state ⇒ IGST (full). The total tax amount is unchanged; only the breakdown changes (legal/reporting requirement, not arithmetic).
 **Acceptance Criteria:**
-- POST `/invoices` with 3 line items returns subtotal/tax/total computed from the line rates (FE input is ignored for totals) and a freshly assigned `number`.
-- Tenant A's first three invoices in 2026 are `INV-2026-0001 / -0002 / -0003`; tenant B starts at `-0001` independently.
-- 25 concurrent `POST /invoices` against the same tenant produce 25 distinct sequential numbers (no duplicates).
-- Editing a `DRAFT` invoice persists changes and **never** rotates the number.
-- Editing a `SENT` invoice succeeds and writes a row to `invoice_audit_log` with action `EDITED_AFTER_SENT`, the actor, and a diff summary.
+- Tenant `27...` (MH) + customer `27...` (MH) → 18% line splits into 9% CGST + 9% SGST; `igstCents = 0`.
+- Tenant `27...` (MH) + customer `29...` (KA) → 18% line becomes 18% IGST; `cgstCents = sgstCents = 0`.
+- Customer with no GSTIN → defaults to tenant's state (intra-state), so CGST + SGST.
+- Tenant with no GSTIN → `POST /invoices` rejects with `422 TENANT_STATE_REQUIRED`.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 2.2+2.3 (tenant ctx + extension), 1.5 (RBAC), 3.3 (Contact — invoice billed to a contact).
-- **Migrations:** `add_invoices` — `InvoiceStatus` enum (`DRAFT/SENT/PAID/VOID/OVERDUE`), `invoices`, `invoice_line_items`, `invoice_counters` (composite PK `(tenant_id, year)`), `invoice_audit_log`. All money columns are `BIGINT` cents (no float drift).
+- **Deps:** 4.1+4.3 (Invoice + lines + customerSnapshot + totals helper).
+- **Migrations:** `add_invoice_gst_breakdown` — `Invoice` adds `taxType` (`INTRA_STATE/INTER_STATE` enum), `tenantStateCode CHAR(2)`, `customerStateCode CHAR(2)?`, `cgstCents/sgstCents/igstCents BIGINT @default(0)`. `InvoiceLineItem` adds `lineCgstCents/lineSgstCents/lineIgstCents BIGINT @default(0)`. Defaults backfill existing rows safely.
 - **Env:** none.
-- **New infra:** `Invoice`, `InvoiceLineItem`, `InvoiceAuditLog` added to `TENANT_SCOPED_MODELS` (`InvoiceCounter` stays OFF — counter writes use raw SQL via `rawPrisma()`, intentional cross-row UPSERT) · `invoices/numbering.ts` helper using a single atomic `INSERT … ON CONFLICT DO UPDATE … RETURNING` to bump the per-tenant counter · totals calculator (cents-only; no `Number` math on currencies).
-- **FE:** new `/invoices` route + sidebar nav · `InvoicesListPage` (paged table) · `InvoiceFormPage` for create + edit (line-item grid with add/remove, live FE preview of totals — server stays authoritative) · `EditSentInvoiceWarningDialog` (typed-confirm before saving edits to a `SENT` invoice).
+- **New infra:** `gst.ts` helper (`stateCodeFromGstin`, `splitLineTax`, `pickTaxType`) · `INDIAN_STATE_CODES` map for display · totals helper extended to emit the breakdown · service derives `taxType`/state codes once at create time and **snapshots them on the row** (so editing the customer's GSTIN later doesn't mutate the issued invoice).
+- **FE:** form's totals card shows the breakdown ("CGST 9% · ₹X" / "SGST 9% · ₹X" or "IGST 18% · ₹X") + a small `Intra-state` / `Inter-state` badge near the customer block; live preview matches server using the same helper.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ 4 models, 1 enum) · `packages/db/prisma/migrations/<ts>_add_invoices/migration.sql` (hand-written, applied to dev + `crm_test`) |
-| Shared | `packages/shared-types/src/invoice.ts` (export from `index.ts`) — `INVOICE_STATUSES`, `invoiceCreateSchema`, `invoiceUpdateSchema`, `invoiceListQuerySchema`, `Invoice` DTO with `lines[]` + `customerSnapshot` |
-| API | `apps/api/src/shared/db.ts` (register the 3 scoped models) · `apps/api/src/modules/invoices/{schema,service,controller,routes,numbering,totals}.ts` · `apps/api/src/app.ts` (mount `/invoices`) · `apps/api/eslint.config.js` (exempt `numbering.ts` from raw-SQL rule) |
-| Tests | `apps/api/src/modules/invoices/{invoice-crud,invoice-numbering,invoice-edit-sent-audit,invoice-isolation}.test.ts` |
-| FE | `apps/web/src/features/invoices/{api/{useInvoices,useInvoice,useCreateInvoice,useUpdateInvoice,useDeleteInvoice}.ts,pages/{InvoicesListPage,InvoiceFormPage}.tsx,components/{LineItemsEditor,InvoiceStatusPill,EditSentInvoiceWarningDialog}.tsx,schema.ts,utils/totals.ts}` · `apps/web/src/app/{router,Sidebar}.tsx` |
-| Postman | EPIC 4 folder: Create / List / Get / Update / Delete invoice |
+| DB | `packages/db/prisma/schema.prisma` (add `TaxType` enum + columns on `Invoice` + `InvoiceLineItem`) · `packages/db/prisma/migrations/<ts>_add_invoice_gst_breakdown/migration.sql` (hand-written, dev + `crm_test`) |
+| Shared | `packages/shared-types/src/gst.ts` (new) — `INDIAN_STATE_CODES`, `gstStateCodeOf` · `packages/shared-types/src/invoice.ts` — `TAX_TYPES`, breakdown fields on `Invoice` + `InvoiceLineDTO` · `index.ts` exports |
+| API | `apps/api/src/modules/invoices/{gst,totals,service}.ts` — `gst.ts` adds `splitLineTax`, `pickTaxType`; `totals.ts` returns breakdown; `service.ts` derives + snapshots state codes + taxType at create time |
+| Tests | `apps/api/src/modules/invoices/invoice-gst.test.ts` |
+| FE | `apps/web/src/features/invoices/utils/totals.ts` (mirror `splitLineTax`) · `apps/web/src/features/invoices/pages/InvoiceFormPage.tsx` (breakdown rows + tax-type badge + tenant-GSTIN-missing notice) |
+| Postman | EPIC 4 — Create-invoice example body comment notes MH-vs-KA GSTIN flip |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Schema + migration** (4 models, 1 enum). `Invoice { id, tenantId, number, numberSeq, year, status @default(DRAFT), contactId?, customerSnapshot Json, issueDate, dueDate?, currency @default("INR"), notes?, subtotalCents BigInt, taxCents BigInt, totalCents BigInt, createdByUserId, sentAt?, ts }`. `InvoiceLineItem { id, tenantId, invoiceId, position, description, quantity Decimal(12,3), unitPriceCents BigInt, taxRatePercent Decimal(5,2), lineSubtotalCents, lineTaxCents, lineTotalCents }`. `InvoiceCounter { tenantId, year, lastSeq, @@id([tenantId,year]) }`. `InvoiceAuditLog { id, tenantId, invoiceId, action, actorUserId, diff Json, createdAt }`. Indexes: `(tenantId, status, issueDate desc)`, `(tenantId, contactId)`, `@@unique([tenantId, number])`. Hand-write SQL into `migrations/<ts>_add_invoices/migration.sql`; apply via `prisma migrate deploy` to dev + `crm_test`.
-2. **shared-types/invoice.ts**: `INVOICE_STATUSES` const · `invoiceLineSchema` (description 1–500, quantity > 0, unitPriceCents int ≥ 0, taxRatePercent 0–100) · `invoiceCreateSchema` (`contactId? uuid`, `customerSnapshot { name, email?, address?, gstin? }` from contact at create time, `issueDate`, `dueDate?`, `currency` default `INR`, `notes?`, `lines: [≥1, ≤200]`) · `invoiceUpdateSchema = .partial()` (full-replace lines if provided) · `invoiceListQuerySchema` (paging + `status` + `contactId` + `q` on number) · `Invoice` DTO including `lines[]`, computed totals, `createdBy {id,email,name}`.
-3. **shared/db.ts**: add `"Invoice"`, `"InvoiceLineItem"`, `"InvoiceAuditLog"` to `TENANT_SCOPED_MODELS`. Keep `"InvoiceCounter"` OFF — counter writes use raw SQL via `rawPrisma()`.
-4. **invoices/numbering.ts**: `nextNumber(rawClient, tenantId, year)` returns `{ number, seq }` via single SQL: `INSERT INTO invoice_counters (tenant_id, year, last_seq) VALUES ($1,$2,1) ON CONFLICT (tenant_id, year) DO UPDATE SET last_seq = invoice_counters.last_seq + 1 RETURNING last_seq`. Format `INV-${year}-${seq.toString().padStart(4,"0")}`. ESLint-exempt this file.
-5. **invoices/totals.ts**: pure helper — given parsed lines returns per-line + grand totals. All math in BigInt cents. Per-line: `lineSubtotal = round(qty * unitPriceCents)`, `lineTax = round(lineSubtotal * taxRate / 100)`, `lineTotal = lineSubtotal + lineTax`. Grand totals are sums of line totals. No `Number` arithmetic on currencies.
-6. **invoices/service.ts**: `create` — opens tx, calls `nextNumber(tx, tenantId, year(issueDate))`, runs `totals` helper, inserts `Invoice` + `InvoiceLineItem[]`. `list`/`byId` (with lines + createdBy expansion). `update` — DRAFT freely; if status === SENT, build a `diff` of changed top-level fields + a lines hash, write `invoice_audit_log` row, then update. **Number is never recomputed on update.** `remove` — DRAFT only; SENT returns `409 INVOICE_NOT_DRAFT` (void flow lands later). `delete` gated by `requireRole('ADMIN')`.
-7. **invoices/routes.ts**: `POST /` · `GET /` · `GET /:id` · `PATCH /:id` · `DELETE /:id (ADMIN+)`. Mount at `/invoices`.
-8. **Tests**: invoice-crud (3-line totals math in cents; bad payload 400; PATCH on DRAFT keeps number). invoice-numbering: serial 3 → `0001/0002/0003`; tenant B starts at `0001`; **`Promise.all` of 25 concurrent creates → 25 distinct numbers** (the headline atomicity AC). invoice-edit-sent-audit: flip a fixture invoice to SENT via raw, PATCH → 200 + `invoice_audit_log` row with action + diff + actor; number unchanged. invoice-isolation: tenant A → 404 on B's invoice for get/update/delete.
+1. **Schema + migration**: add `enum TaxType { INTRA_STATE INTER_STATE }`. `Invoice` gains `taxType TaxType`, `tenantStateCode String @db.Char(2)`, `customerStateCode String? @db.Char(2)`, `cgstCents/sgstCents/igstCents BIGINT @default(0)`. `InvoiceLineItem` gains `lineCgstCents/lineSgstCents/lineIgstCents BIGINT @default(0)`. Hand-write SQL with safe `DEFAULT`s for existing rows; `prisma migrate deploy` to dev + `crm_test`.
+2. **shared-types/gst.ts**: `INDIAN_STATE_CODES: Record<string,string>` (37 codes — `'27': 'Maharashtra'`, `'29': 'Karnataka'`, `'07': 'Delhi'`, …) for display; `gstStateCodeOf(gstin)` returns the first 2 chars iff the GSTIN regex matches, else `null`.
+3. **shared-types/invoice.ts**: `TAX_TYPES = ['INTRA_STATE','INTER_STATE'] as const`; extend `Invoice` DTO with `taxType`, `tenantStateCode`, `customerStateCode`, `cgstCents/sgstCents/igstCents`; extend `InvoiceLineDTO` with `lineCgstCents/lineSgstCents/lineIgstCents`.
+4. **invoices/gst.ts**: `pickTaxType({tenantStateCode, customerStateCode})` → `'INTRA_STATE'` if equal **or customerStateCode is null** (AC3 default), else `'INTER_STATE'`. `splitLineTax(lineTaxCents: bigint, taxType): {cgst,sgst,igst}` — INTRA: `cgst = (lineTax + 1n) / 2n` (BigInt floor div), `sgst = lineTax - cgst`, `igst = 0n`. INTER: `igst = lineTax`, others `0n`.
+5. **invoices/totals.ts**: takes `taxType` arg; returns per-line `{lineCgstCents, lineSgstCents, lineIgstCents}` alongside existing fields, plus aggregates `cgstCents/sgstCents/igstCents`. Pure function.
+6. **invoices/service.ts** `create`: load tenant via `rawPrisma().tenant.findUnique({select:{gstin:true}})`; derive `tenantStateCode = gstStateCodeOf(tenant.gstin)`; if `null` → `throw new AppError('TENANT_STATE_REQUIRED', 422, 'Set a GSTIN in Workspace Settings before issuing invoices')`. Derive `customerStateCode = gstStateCodeOf(input.customerSnapshot.gstin) ?? null`. `taxType = pickTaxType({tenantStateCode, customerStateCode})`. Pass into `computeTotals`. Persist `taxType`, `tenantStateCode`, `customerStateCode`, per-line + grand breakdowns. **`update`** recomputes only when `lines` (or `customerSnapshot.gstin`) is in the patch; `tenantStateCode` snapshot does NOT refresh after issue (see §7).
+7. **Tests** (`invoice-gst.test.ts`): seed tenant w/ `gstin '27...'`. (a) customer `27...` → `taxType==='INTRA_STATE'`, `cgst+sgst===lineTax`, `igst===0`. (b) customer `29...` → IGST only. (c) customer no `gstin` → defaults to intra-state with tenant code. (d) tenant has `gstin=null` → 422 `TENANT_STATE_REQUIRED`. (e) **odd-paisa rounding**: `lineTaxCents=99` → `cgst===50`, `sgst===49`, `cgst+sgst===99`. (f) PATCH with new `lines` recomputes breakdown.
 
 **FE:**
-1. **Hooks**: 5 standard mutations/queries. Key `['invoices','list',query]`, `['invoices','detail',id]`. `useUpdateInvoice` + `useDeleteInvoice` are pessimistic (money moves).
-2. **`utils/totals.ts`** mirroring server: live FE preview while editing line items. Server stays authoritative; preview is just for UX.
-3. **`InvoicesListPage`**: eyebrow→headline→subhead, table (Number · Customer · Status · Issue · Due · Total), `+ New invoice` CTA. Server-paginated; status filter Select; search by number.
-4. **`InvoiceFormPage`** (`/invoices/new` and `/invoices/:id`): two-column layout — left is the line-items grid (add/remove rows; columns: Description / Qty / Unit (₹) / Tax % / Line total), right is the customer picker (autocomplete from contacts, snapshots into the form on select), issue/due dates, notes, **live totals card**. Sticky bottom toolbar with Save / Discard. On `SENT` invoice + dirty → opens `EditSentInvoiceWarningDialog` ("This invoice has been sent. Edits will be logged in the audit trail.") with typed-confirm before submit.
-5. **`InvoiceStatusPill`**: DRAFT=slate, SENT=blue, PAID=emerald, VOID=rose, OVERDUE=amber. Reuses shared `Badge`.
-6. **Router + Sidebar**: `/invoices`, `/invoices/new`, `/invoices/:id`. Sidebar Workspace section gets "Invoices" (icon `Receipt`).
+1. **`utils/totals.ts`**: import `pickTaxType`/`splitLineTax` from the shared package; live preview matches the server.
+2. **`InvoiceFormPage`**: derive a *preview* `taxType` from `useTenant().gstin` + `form.customer.gstin`. Replace the single "Tax" row in the totals card with two rows when intra-state (`CGST` / `SGST`) or one row when inter-state (`IGST`). Add a small `Badge` near the customer block: `Intra-state` (slate) or `Inter-state` (indigo). When tenant GSTIN isn't set, show an inline notice in the totals card linking to `/settings/tenant`.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `invoice-crud.test.ts::POST /invoices with 3 lines → response totals match a manual cents calc; response.number matches /^INV-\d{4}-\d{4}$/`. |
-| 2 | `invoice-numbering.test.ts::serial create x3 → 0001/0002/0003; new tenant → starts 0001`. |
-| 3 | `invoice-numbering.test.ts::Promise.all of 25 → new Set(numbers).size === 25; max seq === 25`. |
-| 4 | `invoice-crud.test.ts::PATCH on DRAFT → row.number unchanged; row.subtotalCents updated`. |
-| 5 | `invoice-edit-sent-audit.test.ts::PATCH on SENT → 200; invoice_audit_log row exists with action 'EDITED_AFTER_SENT' + diff; number unchanged`. |
+| 1 | `invoice-gst.test.ts::tenant 27 + customer 27 → taxType=INTRA_STATE, cgst+sgst=lineTax, igst=0`. |
+| 2 | `invoice-gst.test.ts::tenant 27 + customer 29 → taxType=INTER_STATE, igst=lineTax, cgst+sgst=0`. |
+| 3 | `invoice-gst.test.ts::tenant 27 + customer no gstin → INTRA_STATE (defaults to tenant state)`. |
+| —  | bonus: `invoice-gst.test.ts::tenant has no gstin → 422 TENANT_STATE_REQUIRED`. |
 
 ## 6. Definition of Done
-**BE:** schema + migration applied to dev + `crm_test` · 3 models in `TENANT_SCOPED_MODELS` · 5 endpoints + numbering + totals helpers · all 5 ACs proven · isolation green · 134+ existing tests still green · ESLint clean (`numbering.ts` exempt with rationale comment).
-**FE:** `/invoices` list + `/invoices/new` + `/invoices/:id` work end-to-end · live totals preview · DRAFT vs SENT edit flow with typed-confirm warning · sidebar nav · sonner everywhere · web typecheck clean.
-**Ship:** Postman EPIC 4 folder updated · API+web typecheck clean · PR linked to Jira `4.1+4.3`.
+**BE:** schema + migration applied to dev + `crm_test` · `gst.ts` helper + extended `totals.ts` · service derives + snapshots `taxType`/state codes at create time · all new tests + 3 ACs + odd-paisa rounding green · 148+ existing tests still green · ESLint clean.
+**FE:** form totals card shows the right breakdown live · intra/inter badge near customer block · empty-tenant-GSTIN notice with link to settings · web typecheck clean.
+**Ship:** Postman EPIC 4 Create-invoice description updated · API+web typecheck clean · PR linked to Jira `4.2`.
 
 ## 7. Notes / Decisions
-- **Counter table over PG `SEQUENCE`** — native sequences are global; per-tenant SEQUENCEs would mean DDL on every signup. A `(tenant_id, year, last_seq)` row + `INSERT … ON CONFLICT DO UPDATE … RETURNING last_seq` is equally collision-free using ordinary table ops.
-- **Customer snapshot at issue time** — `customerSnapshot` is JSONB on the invoice; later edits to the linked Contact don't mutate already-issued invoices (compliance + audit).
-- **Money in BigInt cents** — all monetary columns `BIGINT`; quantity is `Decimal(12,3)`. No `Number` math on currency anywhere.
-- **`update` never rotates `number`** — explicit assertion in tests (AC4 + AC5). Voiding is a separate story; for now, deleting SENT returns 409.
-- **`EDITED_AFTER_SENT` audit** lands in a tiny dedicated `invoice_audit_log` table — promotion to a tenant-wide audit log is a later platform story.
+- **`tenantStateCode` snapshotted at issue time** — never refreshed after create. Same compliance reasoning as `customerSnapshot`: an invoice issued under one state shouldn't silently mutate when the tenant updates their GSTIN later.
+- **No new tenant `stateCode` column** — derived from `tenant.gstin` (mandatory for issuing invoices). Avoids two-source-of-truth drift.
+- **Customer with no GSTIN defaults to tenant state** (AC3) — legal interpretation for B2C / unregistered customers; CGST+SGST applies.
+- **Odd-paisa rounding** — `cgst = (lineTax + 1) / 2` (BigInt floor) so `cgst + sgst === lineTax` exactly, with the extra paisa landing on CGST (industry convention).
+- **Per-line `taxRatePercent` stays a single field** — no per-line CGST/SGST/IGST input. The split is a presentation concern derived from the invoice-level `taxType`.

@@ -24,6 +24,11 @@ async function seedOwner(orgName: string): Promise<{
     where: { id: created.userId },
     data: { isVerified: true, role: "OWNER" },
   });
+  // Story 4.2 — issuing invoices requires a tenant GSTIN.
+  await db.tenant.update({
+    where: { id: created.tenantId },
+    data: { gstin: "27ABCDE1234F1Z5" },
+  });
   return {
     tenantId: created.tenantId,
     userId: created.userId,

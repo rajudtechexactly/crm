@@ -25,6 +25,11 @@ async function seedAuthed(role: Role = "OWNER", orgName = "Acme"): Promise<{
     where: { id: created.userId },
     data: { isVerified: true, role },
   });
+  // Story 4.2 — invoices need a tenant GSTIN. `27...` = Maharashtra.
+  await db.tenant.update({
+    where: { id: created.tenantId },
+    data: { gstin: "27ABCDE1234F1Z5" },
+  });
   const token = signAccess({
     sub: created.userId,
     tenantId: created.tenantId,

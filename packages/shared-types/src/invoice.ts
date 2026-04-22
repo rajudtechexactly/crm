@@ -9,6 +9,9 @@ export const INVOICE_STATUSES = [
 ] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
+export const TAX_TYPES = ["INTRA_STATE", "INTER_STATE"] as const;
+export type TaxType = (typeof TAX_TYPES)[number];
+
 export const INVOICE_MAX_LINE_ITEMS = 200;
 
 /**
@@ -108,6 +111,10 @@ export type InvoiceLineDTO = {
   taxRatePercent: string;
   lineSubtotalCents: number;
   lineTaxCents: number;
+  /** GST split (Story 4.2). One of cgst+sgst OR igst is non-zero per line. */
+  lineCgstCents: number;
+  lineSgstCents: number;
+  lineIgstCents: number;
   lineTotalCents: number;
 };
 
@@ -133,6 +140,13 @@ export type Invoice = {
   subtotalCents: number;
   taxCents: number;
   totalCents: number;
+  /** GST snapshot (Story 4.2) — frozen at issue time. */
+  taxType: TaxType;
+  tenantStateCode: string;
+  customerStateCode: string | null;
+  cgstCents: number;
+  sgstCents: number;
+  igstCents: number;
   lines: InvoiceLineDTO[];
   createdBy: InvoiceActorRef | null;
   sentAt: string | null;
