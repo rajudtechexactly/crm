@@ -18,7 +18,7 @@ const STATUS_LABEL: Record<InvoiceStatus, string> = {
   DRAFT: "Draft",
   SENT: "Sent",
   PAID: "Paid",
-  VOID: "Void",
+  CANCELLED: "Cancelled",
   OVERDUE: "Overdue",
 };
 

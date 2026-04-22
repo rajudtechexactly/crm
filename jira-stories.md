@@ -193,7 +193,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.5 — Invoice Status Lifecycle
+### Story 4.5 — Invoice Status Lifecycle (✅ Done!)
 **Description:** Statuses: `DRAFT`, `SENT`, `PAID`, `OVERDUE`, `CANCELLED`. Cron marks overdue daily.
 **Acceptance Criteria:**
 - Given an invoice past due date and not paid, When the daily job runs, Then status → `OVERDUE`.

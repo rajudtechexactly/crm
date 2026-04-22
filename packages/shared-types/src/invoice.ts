@@ -4,7 +4,7 @@ export const INVOICE_STATUSES = [
   "DRAFT",
   "SENT",
   "PAID",
-  "VOID",
+  "CANCELLED",
   "OVERDUE",
 ] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];

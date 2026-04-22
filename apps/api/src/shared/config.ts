@@ -35,6 +35,9 @@ export const config = {
   inviteTtlDays: Number(process.env.INVITE_TTL_DAYS ?? 7),
   uploadsDir: process.env.UPLOADS_DIR ?? "./uploads",
   uploadsPublicBase: process.env.UPLOADS_PUBLIC_BASE ?? "/uploads",
+  // Story 4.5 — daily Overdue sweep. Default 01:00 server time (typically IST
+  // for the SMB target market). Uses node-cron (5-field) syntax.
+  overdueCron: process.env.OVERDUE_CRON ?? "0 1 * * *",
   jwt: {
     accessSecret: req("JWT_ACCESS_SECRET", "dev-access-secret-change-me"),
     accessTtl: process.env.ACCESS_TTL ?? "7d",

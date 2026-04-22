@@ -26,73 +26,74 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `4.4 + 4.6` · **Epic:** Invoice (Basic) · **Priority / Points:** `P0 | 8`
-**Title:** Invoice PDF Generation + Email Sending
-**Description:** Render a GST-compliant invoice PDF (tenant logo, GSTIN, line items, CGST/SGST or IGST split) on demand, and a Send action that emails the PDF to the customer and atomically flips `DRAFT → SENT`. Send is transactional — render-or-enqueue failure ⇒ status stays `DRAFT`, the user sees the error and can retry.
+**Jira ID:** `4.5` · **Epic:** Invoice (Basic) · **Priority / Points:** `P1 | 3`
+**Title:** Invoice Status Lifecycle — Cancel + daily Overdue cron
+**Description:** Lock down the status transitions: rename `VOID → CANCELLED` (matches the Jira spec), add a `Cancel` action (DRAFT/SENT/OVERDUE → CANCELLED), and a daily background job that flips `SENT` invoices past their due date to `OVERDUE`. Editing a `CANCELLED` invoice is forbidden.
 **Acceptance Criteria:**
-- `GET /invoices/:id/pdf` streams a PDF (`Content-Type: application/pdf`).
-- When `tenant.logoUrl` is set, the rendered PDF embeds the logo in the header.
-- `POST /invoices/:id/send` on a DRAFT enqueues an email with the PDF attached AND flips status → SENT + stamps `sentAt` (single tx).
-- If render or enqueue fails, status stays DRAFT and the response is a typed `AppError` (no partial state).
-- Sending an already-SENT invoice → `409 INVOICE_ALREADY_SENT`. Customer with no email → `422 CUSTOMER_EMAIL_REQUIRED`.
+- A `SENT` invoice with `due_date < today` and `status != PAID/CANCELLED` is flipped to `OVERDUE` when the daily worker runs (proven via direct call to `processOverdueBatch()` — no waiting on real time).
+- `PATCH /invoices/:id` on a `CANCELLED` invoice → `409 INVOICE_CANCELLED`. UI disables every editable field and hides Save / Send / Cancel.
+- `POST /invoices/:id/cancel` on DRAFT|SENT|OVERDUE → 200 with status `CANCELLED`; on PAID → `409 INVOICE_CANNOT_CANCEL_PAID`; on already-CANCELLED → `409 INVOICE_ALREADY_CANCELLED`.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 4.1+4.3 (Invoice CRUD), 4.2 (GST breakdown shows on PDF), 2.4 (tenant logo via Cloudinary), email outbox (Story 6.x).
-- **Migrations:** none — `Invoice.status`, `sentAt`, `customerSnapshot` already exist.
-- **Env:** none.
-- **New infra:** `@react-pdf/renderer` package · `modules/invoices/pdf/{template,renderer}` · `EmailTransport.send` accepts an optional `attachments[]` (NodeMailer + Memory transports) · `templates.ts` adds `invoice-sent` template (subject + brief body) · service `renderPdf(ctx,id) → Buffer` and `send(ctx,id) → Invoice` (single tx: enqueue outbox row WITH base64 PDF on payload, flip status → SENT, stamp `sentAt`).
-- **FE:** `Download PDF` + `Send invoice` buttons on `InvoiceFormPage` toolbar (Send only when DRAFT + customer has email) · `SendInvoiceDialog` confirm step ("Send INV-2026-0001 to alice@example.com?") · status pill auto-refreshes after send.
+- **Deps:** 4.1+4.3 (Invoice CRUD + status enum), 4.4+4.6 (Send already flips DRAFT→SENT and is the upstream of OVERDUE).
+- **Migrations:** `rename_void_to_cancelled` — `ALTER TYPE "InvoiceStatus" RENAME VALUE 'VOID' TO 'CANCELLED'` (PG ≥ 10). No data loss; `VOID` rows (none in dev/test today) become `CANCELLED`.
+- **Env:** `OVERDUE_CRON` (default `0 1 * * *` — 01:00 daily, IST host time).
+- **New infra:** `node-cron` package · `modules/invoices/overdue.ts` (`processOverdueBatch()` pure function + `startOverdueScheduler()` / `stopOverdueScheduler()` lifecycle hooks, mirrors EmailWorker pattern) · `service.cancel(ctx,id)` · update-guard rejects edits when status is CANCELLED.
+- **FE:** `useCancelInvoice` hook · `CancelInvoiceDialog` (typed-confirm) · `InvoiceFormPage` adds Cancel button (visible when status ∈ {DRAFT, SENT, OVERDUE}); when status === CANCELLED, all line-item inputs + customer block + dates are disabled and Save / Send / Cancel buttons are hidden — only "Download PDF" remains, plus a slate banner "This invoice was cancelled on …".
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | none |
-| API | `apps/api/package.json` (+ `@react-pdf/renderer`) · `apps/api/src/shared/email/{EmailTransport,EmailWorker,EmailService,templates}.ts` (attachments support + `invoice-sent` template) · `apps/api/src/modules/invoices/pdf/{template.tsx,renderer.ts}` · `apps/api/src/modules/invoices/{service,controller,routes}.ts` (add `renderPdf` / `send`) |
-| Tests | `apps/api/src/modules/invoices/{invoice-pdf,invoice-send}.test.ts` |
-| FE | `apps/web/src/features/invoices/api/useSendInvoice.ts` · `apps/web/src/features/invoices/components/SendInvoiceDialog.tsx` · `apps/web/src/features/invoices/pages/InvoiceFormPage.tsx` (toolbar buttons + send dialog wiring + auto-refresh) |
-| Postman | EPIC 4: `Download invoice PDF` (binary), `Send invoice` |
+| DB | `packages/db/prisma/schema.prisma` (rename enum value) · `packages/db/prisma/migrations/<ts>_rename_void_to_cancelled/migration.sql` (dev + `crm_test`) |
+| Shared | `packages/shared-types/src/invoice.ts` — rename `VOID → CANCELLED` in `INVOICE_STATUSES` |
+| API | `apps/api/package.json` (+ `node-cron`) · `apps/api/src/shared/config.ts` (+ `overdueCron`) · `apps/api/src/modules/invoices/{service,controller,routes,overdue}.ts` (cancel + update-guard + scheduler) · `apps/api/src/server.ts` (boot/stop the scheduler) |
+| Tests | `apps/api/src/modules/invoices/{invoice-cancel,invoice-overdue-cron}.test.ts` |
+| FE | `apps/web/src/features/invoices/api/useCancelInvoice.ts` · `apps/web/src/features/invoices/components/{CancelInvoiceDialog,InvoiceStatusPill}.tsx` (rename VOID label) · `apps/web/src/features/invoices/pages/InvoiceFormPage.tsx` (Cancel button, disabled-when-cancelled) |
+| Postman | EPIC 4: `Cancel invoice` |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Install** `@react-pdf/renderer` (~5 MB, no Chromium needed; renders directly to a Node `Buffer`).
-2. **`shared/email/EmailTransport.ts`**: extend `send` signature with optional `opts: { attachments?: Array<{ filename, content: Buffer, contentType: string }> }`. NodemailerTransport forwards to `transporter.sendMail({ ..., attachments })`. ConsoleTransport logs filenames + sizes. MemoryTransport captures the array on `.sent[i].attachments` so tests can assert.
-3. **`shared/email/templates.ts`**: new `invoice-sent` template (`{ invoiceNumber, customerName, totalFormatted, tenantName }`). Brief HTML — the PDF is the actual document.
-4. **`shared/email/EmailService.enqueue`** signature gains optional `attachmentsBase64`; written into the outbox row's `payload.attachments` (array of `{filename, contentBase64, contentType}`). **`EmailWorker`** decodes base64 → Buffer just before calling `transport.send`.
-5. **`invoices/pdf/template.tsx`**: React-PDF `Document → Page (A4)` with header (`<Image src={logoUrl}/>` if set, else just tenant name), invoice meta (number, status pill, issue/due dates), customer block (name, address, GSTIN + state name), line-items table (Description / Qty / Unit / Tax % / Line total), totals box (Subtotal · CGST/SGST or IGST · **Total** in bold), notes footer. All money via shared `formatRupees`.
-6. **`invoices/pdf/renderer.ts`**: `renderInvoicePdf(invoice, tenant): Promise<Buffer>` — calls `pdf(<InvoicePDF .../>).toBuffer()`.
-7. **`invoices/service.ts`** new functions:
-   - `renderPdf(ctx, id) → Buffer` — load invoice (404 cross-tenant via auto-scope), load tenant via `rawPrisma()`, call renderer.
-   - `send(ctx, id) → Invoice` — load invoice; if `status !== 'DRAFT'` → `409 INVOICE_ALREADY_SENT`; if `!customerSnapshot.email` → `422 CUSTOMER_EMAIL_REQUIRED`; render PDF; in single tx: `emailService.enqueue('invoice-sent', email, payload, { client: tx, attachmentsBase64: [...] })`, then `invoice.update({ status: 'SENT', sentAt: now })`. Return updated DTO.
-8. **`invoices/controller.ts`**: `pdf` handler streams the buffer with `Content-Type: application/pdf` + `Content-Disposition: inline; filename="<number>.pdf"`. `send` returns the updated DTO.
-9. **`invoices/routes.ts`**: `GET /:id/pdf` (any authed) · `POST /:id/send` (any authed). Both `...requireTenant`.
-10. **Tests**:
-    - `invoice-pdf.test.ts` — GET returns 200 with `application/pdf`, body length > 1000; cross-tenant 404; tenant.logoUrl set → render path includes the URL (assert via tenant fetch + smoke check on the buffer).
-    - `invoice-send.test.ts` — DRAFT → 200, status=SENT, sentAt set, outbox row exists with `payload.attachments[0].contentType === 'application/pdf'`; **drain outbox** → memory transport's last message has the attachment + recipient = customer email; second send → 409; customer w/o email → 422; render-failure path → status stays DRAFT (tests use a forced renderer mock or invoice-no-tenant-GSTIN scenario).
+1. **Migration**: `ALTER TYPE "InvoiceStatus" RENAME VALUE 'VOID' TO 'CANCELLED';` — atomic in PG. Apply to dev + `crm_test`. Update Prisma schema enum (remove `VOID`, add `CANCELLED` in same position so other ordering is unchanged).
+2. **shared-types/invoice.ts**: `INVOICE_STATUSES = ['DRAFT','SENT','PAID','CANCELLED','OVERDUE'] as const` (replaces `VOID`). FE imports update automatically through the type-checker.
+3. **Install** `node-cron` (~10 KB) + `@types/node-cron`. Add `overdueCron: process.env.OVERDUE_CRON ?? "0 1 * * *"` to `config.ts`.
+4. **`invoices/service.ts`** — extend guards:
+   - `update`: if `existing.status === 'CANCELLED'` → `throw new AppError('INVOICE_CANCELLED', 409, 'Cancelled invoices cannot be edited')`. Place check BEFORE the SENT-audit branch.
+   - New `cancel(ctx, id)`: load invoice; if status === `PAID` → 409 `INVOICE_CANNOT_CANCEL_PAID`; if `CANCELLED` → 409 `INVOICE_ALREADY_CANCELLED`; else update `status='CANCELLED'`, return DTO. The cancel itself does **not** rotate the invoice number.
+5. **`invoices/overdue.ts`** (new):
+   - `processOverdueBatch(): Promise<{ flipped: number }>` — `prisma().invoice.updateMany({ where: { status: 'SENT', dueDate: { lt: new Date(/* today midnight UTC */) } }, data: { status: 'OVERDUE' } })`. Uses `rawPrisma()` (cross-tenant by design — runs across every tenant nightly). Returns the count for logging + tests.
+   - `startOverdueScheduler()` — `cron.schedule(config.overdueCron, () => processOverdueBatch().catch(logger.error))`. `unref()` the timer. Mirrors EmailWorker lifecycle.
+   - `stopOverdueScheduler()` — destroys the cron task on SIGINT/SIGTERM.
+6. **`invoices/controller.ts`** + **`routes.ts`**: add `cancel` handler + `POST /:id/cancel` (gated by `requireRole('ADMIN')` — destructive money action).
+7. **`server.ts`**: call `startOverdueScheduler()` after listen + `stopOverdueScheduler()` on shutdown.
+8. **Tests**:
+   - `invoice-cancel.test.ts`: DRAFT/SENT/OVERDUE → 200 + status CANCELLED; PAID → 409 `INVOICE_CANNOT_CANCEL_PAID`; CANCELLED → 409 `INVOICE_ALREADY_CANCELLED`; PATCH on CANCELLED → 409 `INVOICE_CANCELLED`; cross-tenant → 404; MEMBER cancel → 403.
+   - `invoice-overdue-cron.test.ts`: seed via `rawPrisma()`: a SENT past-due → flipped; a SENT not-yet-due → untouched; a PAID past-due → untouched; a CANCELLED past-due → untouched; a SENT with `dueDate=null` → untouched. Calls `processOverdueBatch()` directly (no real-time wait).
 
 **FE:**
-1. **`useSendInvoice`** mutation — POST `/invoices/:id/send`, on success `setQueryData(['invoices','detail',id], ...)` so the status pill updates immediately + invalidate the list.
-2. **`SendInvoiceDialog`** — confirm-with-context dialog: "Send `<number>` to `<customer.email>`?" + the totals summary + primary "Send now" button. Disabled when customer has no email (with explanatory text + link to add it).
-3. **`InvoiceFormPage`** sticky toolbar: when invoice exists, add `Download PDF` (outline button → opens `/api/invoices/:id/pdf` in a new tab) and `Send` (primary → opens `SendInvoiceDialog`). Send hidden / disabled once status ≠ DRAFT (a "Sent on …" timestamp shows instead).
+1. **`useCancelInvoice`** — `POST /invoices/:id/cancel`; `setQueryData(['invoices','detail',id])` + invalidate the list.
+2. **`CancelInvoiceDialog`** — typed-confirm "type cancel" dialog (irreversible action). Shows the invoice number + total in the body. Primary button rose-tinted.
+3. **`InvoiceStatusPill`** — rename `VOID → CANCELLED` (color stays rose).
+4. **`InvoiceFormPage`**:
+   - When `existing.status === 'CANCELLED'`: render a slate banner above the form ("This invoice was cancelled on …"), set the form's `disabled` prop on every input (line items, customer, dates, notes), hide Save / Send / Cancel — keep Download PDF visible.
+   - Otherwise, when status ∈ {DRAFT, SENT, OVERDUE}: add a `Cancel` button (outline, rose-tinted) next to Send. Opens the dialog.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `invoice-pdf.test.ts::GET /invoices/:id/pdf → 200, Content-Type=application/pdf, body.length > 1000`. |
-| 2 | `invoice-pdf.test.ts::tenant.logoUrl set → renderer path traverses the URL (asserted via stubbed image fetch + non-empty buffer)`. |
-| 3 | `invoice-send.test.ts::DRAFT → 200; row.status=SENT, sentAt set; outbox row has the PDF attachment; drain → memoryTransport.sent.last has the attachment`. |
-| 4 | `invoice-send.test.ts::forced render failure → 5xx; row.status still DRAFT; no outbox row created`. |
-| 5 | `invoice-send.test.ts::send already-SENT → 409 INVOICE_ALREADY_SENT`; customer w/o email → 422 CUSTOMER_EMAIL_REQUIRED. |
+| 1 | `invoice-overdue-cron.test.ts::SENT past-due → processOverdueBatch flips status to OVERDUE; PAID + CANCELLED + null-due-date untouched`. |
+| 2 | `invoice-cancel.test.ts::PATCH on CANCELLED → 409 INVOICE_CANCELLED`; FE inputs are disabled (manual smoke) when status==CANCELLED. |
+| 3 | `invoice-cancel.test.ts::POST /cancel on DRAFT|SENT|OVERDUE → 200 with status=CANCELLED; PAID → 409 INVOICE_CANNOT_CANCEL_PAID; already-CANCELLED → 409 INVOICE_ALREADY_CANCELLED`. |
 
 ## 6. Definition of Done
-**BE:** PDF endpoint streams correctly · send endpoint flips status atomically with the outbox enqueue · attachments flow through transport (NodeMailer + memory) · all 5 ACs proven · cross-tenant isolation green on both endpoints · 155+ existing tests still green · ESLint clean.
-**FE:** Download PDF opens in new tab · Send confirm dialog with customer email + totals · status pill auto-refreshes to SENT post-send · Send hidden once status ≠ DRAFT · sonner on every action · web typecheck clean.
-**Ship:** Postman EPIC 4 + 2 requests · API+web typecheck clean · PR linked to Jira `4.4+4.6`.
+**BE:** enum renamed (`VOID → CANCELLED`) + migration applied to dev + `crm_test` · cancel endpoint shipped · update-guard blocks CANCELLED · overdue scheduler boots with the API and stops on shutdown · all new tests + 3 ACs green · 161+ existing tests still green · ESLint clean.
+**FE:** Cancel button + typed-confirm dialog · CANCELLED invoices render read-only with the cancelled banner · status pill renamed · web typecheck clean.
+**Ship:** Postman EPIC 4 + `Cancel invoice` · API+web typecheck clean · PR linked to Jira `4.5`.
 
 ## 7. Notes / Decisions
-- **`@react-pdf/renderer` over Puppeteer** — declarative React API, ~5 MB, no Chromium download. Loses some HTML/CSS fidelity but invoice templates don't need it.
-- **Single-tx send: enqueue + status-flip atomically** — render is sync, so a render failure aborts before the tx; an enqueue failure rolls back the SENT flip. AC4 is satisfied without compensation logic.
-- **PDF base64'd onto the outbox payload** — predictable retries (worker re-sends the same bytes). ~33% size bloat per row, fine at P1 scale; later we can store on Cloudinary and put a URL on the payload.
-- **Re-rendering at delivery would let post-enqueue edits leak to the customer**, which is wrong for a sent invoice. Snapshot-on-enqueue is the safer default.
-- **Send idempotency via the 409**, not a DB unique constraint — status already gates the transition (DRAFT → SENT only).
+- **`node-cron` over an external scheduler** — single-Node monolith, runs in the same process as the API. P3+ swap: replace the scheduler with a RabbitMQ-backed periodic worker so multi-replica deploys don't double-flip.
+- **`processOverdueBatch` uses `rawPrisma()`** — intentionally cross-tenant; the cron sweeps every tenant in one statement and the table column itself carries the tenant id, so there's no leakage.
+- **PATCH guard says CANCELLED only** — PAID is allowed to be edited (e.g., notes after a payment lands). Stricter PAID-immutable lands when the payment-reconciliation story (8.x) needs the invariant.
+- **Cancel does NOT re-issue the invoice number** — same compliance reasoning as the SENT edit flow.
+- **OVERDUE flip is one-way at the scheduler level** — once an invoice is `OVERDUE`, paying it via the (future) payments flow will move it to `PAID`; the scheduler never moves rows BACK to `SENT` if the user edits the due date forward. Editing the due date stays the user's responsibility for now.

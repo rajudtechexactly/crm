@@ -41,3 +41,8 @@ export async function send(req: Request, res: Response): Promise<void> {
   const result = await service.send(req.context!, req.params.id!);
   ok(res, result);
 }
+
+export async function cancel(req: Request, res: Response): Promise<void> {
+  const result = await service.cancel(req.context!, req.params.id!);
+  ok(res, result);
+}

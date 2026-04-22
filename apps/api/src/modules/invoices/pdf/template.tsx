@@ -47,7 +47,7 @@ const STATUS_COLORS: Record<string, string> = {
   DRAFT: "#475569",
   SENT: "#1d4ed8",
   PAID: "#047857",
-  VOID: "#be123c",
+  CANCELLED: "#be123c",
   OVERDUE: "#b45309",
 };
 

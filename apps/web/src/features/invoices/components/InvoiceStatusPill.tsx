@@ -5,7 +5,7 @@ const VARIANT: Record<InvoiceStatus, BadgeVariant> = {
   DRAFT: "slate",
   SENT: "blue",
   PAID: "emerald",
-  VOID: "rose",
+  CANCELLED: "rose",
   OVERDUE: "amber",
 };
 
@@ -13,7 +13,7 @@ const LABEL: Record<InvoiceStatus, string> = {
   DRAFT: "Draft",
   SENT: "Sent",
   PAID: "Paid",
-  VOID: "Void",
+  CANCELLED: "Cancelled",
   OVERDUE: "Overdue",
 };
 

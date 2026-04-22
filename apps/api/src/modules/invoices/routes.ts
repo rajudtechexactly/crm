@@ -45,3 +45,10 @@ invoicesRouter.delete(
 invoicesRouter.get("/:id/pdf", ...requireTenant, asyncHandler(controller.pdf));
 
 invoicesRouter.post("/:id/send", ...requireTenant, asyncHandler(controller.send));
+
+invoicesRouter.post(
+  "/:id/cancel",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  asyncHandler(controller.cancel),
+);

@@ -751,6 +751,18 @@
           "response": []
         },
         {
+          "name": "Cancel invoice (4.5 — ADMIN+)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/cancel", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "cancel"] },
+            "description": "Locks an invoice. Allowed transitions: DRAFT | SENT | OVERDUE → CANCELLED. PAID returns 409 (issue a refund/credit-note instead). Already-CANCELLED returns 409. The invoice number is preserved.\n\nAC:\n- 200 with the updated DTO (status='CANCELLED')\n- 409 INVOICE_CANNOT_CANCEL_PAID for PAID\n- 409 INVOICE_ALREADY_CANCELLED for CANCELLED\n- 409 INVOICE_CANCELLED on subsequent PATCH attempts\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        },
+        {
           "name": "Send invoice (4.6)",
           "request": {
             "method": "POST",

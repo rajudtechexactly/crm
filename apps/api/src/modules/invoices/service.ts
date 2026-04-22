@@ -280,6 +280,17 @@ export async function update(
   });
   if (!existing) throw Errors.notFound("Invoice not found");
 
+  // Story 4.5 — cancelled invoices are read-only. The check sits before the
+  // SENT-audit branch so a CANCELLED row never lands in the audit trail
+  // either (which would imply it was edited).
+  if (existing.status === "CANCELLED") {
+    throw new AppError(
+      "INVOICE_CANCELLED",
+      409,
+      "Cancelled invoices cannot be edited",
+    );
+  }
+
   // The tenant's state code is **snapshotted** at issue time — we never
   // refresh it on update (a tenant changing their GSTIN later must not
   // mutate already-issued invoices). The customer's state code, on the
@@ -392,10 +403,49 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
     throw new AppError(
       "INVOICE_NOT_DRAFT",
       409,
-      "Only DRAFT invoices can be deleted. Use Void for sent invoices.",
+      "Only DRAFT invoices can be deleted. Cancel sent invoices instead.",
     );
   }
   await prisma().invoice.delete({ where: { id: existing.id } });
+}
+
+/**
+ * Cancel an invoice. Allowed transitions: DRAFT | SENT | OVERDUE → CANCELLED.
+ *
+ * - PAID → 409 INVOICE_CANNOT_CANCEL_PAID (use a refund/credit-note flow when
+ *   that story lands)
+ * - already CANCELLED → 409 INVOICE_ALREADY_CANCELLED (idempotent fetch would
+ *   hide the user's mistake; we surface it explicitly)
+ *
+ * Cancel does NOT rotate the invoice number — same compliance reasoning as
+ * the SENT edit flow.
+ */
+export async function cancel(_ctx: Ctx, id: string): Promise<Invoice> {
+  const existing = await prisma().invoice.findFirst({
+    where: { id },
+    select: { id: true, status: true },
+  });
+  if (!existing) throw Errors.notFound("Invoice not found");
+  if (existing.status === "PAID") {
+    throw new AppError(
+      "INVOICE_CANNOT_CANCEL_PAID",
+      409,
+      "Paid invoices cannot be cancelled — issue a refund or credit note instead",
+    );
+  }
+  if (existing.status === "CANCELLED") {
+    throw new AppError(
+      "INVOICE_ALREADY_CANCELLED",
+      409,
+      "Invoice is already cancelled",
+    );
+  }
+  const row = await prisma().invoice.update({
+    where: { id: existing.id },
+    data: { status: "CANCELLED" },
+    include: INCLUDE,
+  });
+  return toDto(row);
 }
 
 async function loadTenantBranding(tenantId: string): Promise<TenantBranding> {

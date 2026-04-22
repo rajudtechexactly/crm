@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Download, Save, Send } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Ban, Download, Save, Send } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { Badge } from "@/shared/ui/Badge";
 import { Card } from "@/shared/ui/Card";
@@ -25,9 +25,11 @@ import { useCreateInvoice } from "../api/useCreateInvoice";
 import { useUpdateInvoice } from "../api/useUpdateInvoice";
 import { useSendInvoice } from "../api/useSendInvoice";
 import { useDownloadInvoicePdf } from "../api/useDownloadInvoicePdf";
+import { useCancelInvoice } from "../api/useCancelInvoice";
 import { LineItemsEditor } from "../components/LineItemsEditor";
 import { EditSentInvoiceWarningDialog } from "../components/EditSentInvoiceWarningDialog";
 import { SendInvoiceDialog } from "../components/SendInvoiceDialog";
+import { CancelInvoiceDialog } from "../components/CancelInvoiceDialog";
 import { InvoiceStatusPill } from "../components/InvoiceStatusPill";
 import { formatRupees, previewTotals } from "../utils/totals";
 
@@ -77,6 +79,7 @@ export function InvoiceFormPage() {
   const update = useUpdateInvoice();
   const sendInvoice = useSendInvoice();
   const downloadPdf = useDownloadInvoicePdf();
+  const cancelInvoice = useCancelInvoice();
 
   async function doDownload(): Promise<void> {
     if (!existing) return;
@@ -91,6 +94,7 @@ export function InvoiceFormPage() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [warningOpen, setWarningOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
 
   async function doSend(): Promise<void> {
     if (!existing) return;
@@ -103,6 +107,24 @@ export function InvoiceFormPage() {
       else toast.error("Send failed");
     }
   }
+
+  async function doCancel(): Promise<void> {
+    if (!existing) return;
+    try {
+      const result = await cancelInvoice.mutateAsync(existing.id);
+      toast.success(`${result.number} cancelled`);
+      setCancelOpen(false);
+    } catch (err) {
+      if (err instanceof ApiClientError) toast.error(err.message);
+      else toast.error("Could not cancel invoice");
+    }
+  }
+
+  // Story 4.5 — CANCELLED is read-only end-to-end. The flag short-circuits
+  // every editable input + hides Save / Send / Cancel.
+  const isCancelled = existing?.status === "CANCELLED";
+  const canCancel =
+    !!existing && !isCancelled && existing.status !== "PAID";
 
   useEffect(() => {
     if (existing) {
@@ -227,6 +249,30 @@ export function InvoiceFormPage() {
         </div>
       </div>
 
+      {isCancelled && (
+        <div className="flex items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm">
+          <Ban className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <div className="text-xs text-rose-900">
+            <strong>This invoice was cancelled</strong>
+            {existing?.updatedAt
+              ? ` on ${new Date(existing.updatedAt).toLocaleString("en-IN", {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}.`
+              : "."}{" "}
+            All fields are read-only. You can still download the PDF for the
+            audit trail.
+          </div>
+        </div>
+      )}
+
+      <fieldset
+        disabled={isCancelled}
+        className="contents disabled:opacity-90"
+      >
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         <div className="space-y-6">
           <Card>
@@ -429,6 +475,7 @@ export function InvoiceFormPage() {
           </Card>
         </aside>
       </div>
+      </fieldset>
 
       <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-end gap-2 px-6 py-3">
@@ -454,6 +501,18 @@ export function InvoiceFormPage() {
                   {sendInvoice.isPending ? "Sending…" : "Send"}
                 </Button>
               )}
+              {canCancel && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCancelOpen(true)}
+                  disabled={pending || cancelInvoice.isPending}
+                  className="border-rose-300 text-rose-700 hover:bg-rose-50"
+                >
+                  <Ban className="mr-1.5 h-4 w-4" />
+                  {cancelInvoice.isPending ? "Cancelling…" : "Cancel invoice"}
+                </Button>
+              )}
             </>
           )}
           <Button
@@ -462,12 +521,14 @@ export function InvoiceFormPage() {
             onClick={() => navigate("/invoices")}
             disabled={pending}
           >
-            Cancel
+            {isCancelled ? "Back to invoices" : "Cancel"}
           </Button>
-          <Button type="submit" disabled={pending}>
-            <Save className="mr-1.5 h-4 w-4" />
-            {pending ? "Saving…" : isEdit ? "Save changes" : "Create invoice"}
-          </Button>
+          {!isCancelled && (
+            <Button type="submit" disabled={pending}>
+              <Save className="mr-1.5 h-4 w-4" />
+              {pending ? "Saving…" : isEdit ? "Save changes" : "Create invoice"}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -486,6 +547,13 @@ export function InvoiceFormPage() {
             invoice={existing}
             pending={sendInvoice.isPending}
             onConfirm={() => void doSend()}
+          />
+          <CancelInvoiceDialog
+            open={cancelOpen}
+            onOpenChange={setCancelOpen}
+            invoice={existing}
+            pending={cancelInvoice.isPending}
+            onConfirm={() => void doCancel()}
           />
         </>
       )}

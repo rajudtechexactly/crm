@@ -40,7 +40,7 @@ enum InvoiceStatus {
   DRAFT
   SENT
   PAID
-  VOID
+  CANCELLED
   OVERDUE
 }
 
