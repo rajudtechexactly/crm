@@ -25,9 +25,17 @@ const databaseUrl =
 export const config = {
   env,
   apiPort: Number(process.env.API_PORT ?? 4000),
+  // Story 6.4 — pino level. `LOG_LEVEL` env wins; otherwise quieter in prod.
+  logLevel: process.env.LOG_LEVEL ?? (env === "production" ? "info" : "debug"),
   appUrl: req("APP_URL", "http://localhost:5173"),
   apiUrl: req("API_URL", "http://localhost:4000"),
-  corsOrigin: req("CORS_ORIGIN", "http://localhost:5173"),
+  // Story 6.5 — comma-separated allowlist (e.g. "http://localhost:5173,https://app.example.com").
+  // Single-value setups still work; the CSV form just gives prod multi-domain
+  // (custom domains, staging) without a code change.
+  corsOrigins: (process.env.CORS_ORIGIN ?? "http://localhost:5173")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
   databaseUrl,
   bcryptRounds: Number(process.env.BCRYPT_ROUNDS ?? 12),
   verifyTokenTtlHours: Number(process.env.VERIFY_TOKEN_TTL_HOURS ?? 24),

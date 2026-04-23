@@ -221,7 +221,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 6: System (Validation & Error Handling)
 
-### Story 6.1 + 6.2 + 6.3 — API Foundation: Response Envelope + Global Error Handler + Input Validation
+### Story 6.1 + 6.2 + 6.3 — API Foundation: Response Envelope + Global Error Handler + Input Validation (✅ Done!)
 **Description:** The single foundational story that establishes how every endpoint shapes responses, surfaces errors, and validates input. Every other API story builds on this.
 - **Envelope:** all responses follow `{ success, data, error, meta }`.
 - **Error handler:** centralized middleware translates thrown `AppError` (and unknowns) into the envelope.
@@ -238,7 +238,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 6.4 — Structured Logging (Pino)
+### Story 6.4 — Structured Logging (Pino) (✅ Done!)
 **Description:** JSON logs with request id, tenant id, user id; log levels by env.
 **Acceptance Criteria:**
 - Given any request, When processed, Then a log line includes `requestId, tenantId, userId, route, durationMs`.
@@ -248,7 +248,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 6.5 — Rate Limiting & Basic Security Headers
+### Story 6.5 — Rate Limiting & Basic Security Headers (✅ Done!)
 **Description:** Rate-limit auth endpoints (5/min), apply Helmet, CORS allowlist.
 **Acceptance Criteria:**
 - Given >5 login attempts/min from same IP, When attempted, Then 429 returned.

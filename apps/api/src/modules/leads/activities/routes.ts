@@ -3,6 +3,10 @@ import { validate } from "../../../shared/middleware/validate.js";
 import { asyncHandler } from "../../../shared/middleware/asyncHandler.js";
 import { requireTenant } from "../../../shared/middleware/tenantContext.js";
 import {
+  uuidLeadActivityParamsSchema,
+  uuidLeadIdParamSchema,
+} from "../../../shared/schemas/uuidParam.js";
+import {
   leadActivityCreateSchema,
   leadActivityListQuerySchema,
 } from "./schema.js";
@@ -14,6 +18,7 @@ export const leadActivitiesRouter = Router({ mergeParams: true });
 leadActivitiesRouter.get(
   "/",
   ...requireTenant,
+  validate(uuidLeadIdParamSchema, "params"),
   validate(leadActivityListQuerySchema, "query"),
   asyncHandler(controller.list),
 );
@@ -21,6 +26,7 @@ leadActivitiesRouter.get(
 leadActivitiesRouter.post(
   "/",
   ...requireTenant,
+  validate(uuidLeadIdParamSchema, "params"),
   validate(leadActivityCreateSchema, "body"),
   asyncHandler(controller.create),
 );
@@ -30,5 +36,6 @@ leadActivitiesRouter.post(
 leadActivitiesRouter.delete(
   "/:activityId",
   ...requireTenant,
+  validate(uuidLeadActivityParamsSchema, "params"),
   asyncHandler(controller.softDelete),
 );

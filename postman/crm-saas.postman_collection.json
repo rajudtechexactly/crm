@@ -869,7 +869,106 @@
         }
       ]
     },
-    { "name": "EPIC 6 — System (Validation & Errors)", "item": [] },
+    {
+      "name": "EPIC 6 — System (Validation & Errors)",
+      "description": "Foundational API contract — every response is `{ success, data?, error?, meta? }`. Errors carry `{ code, message, details?, requestId }`. The `X-Request-Id` header round-trips so support can correlate logs.",
+      "item": [
+        {
+          "name": "Health (success envelope)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-Request-Id", "value": "demo-{{$timestamp}}" }],
+            "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] },
+            "description": "Liveness probe. Proves the success-envelope shape on the simplest possible endpoint.\n\nAC:\n- 200 { success:true, data:{ status:'ok' } }\n- response `X-Request-Id` header echoes the request `X-Request-Id` (or a fresh UUID when omitted)"
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown route (404 envelope)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/no-such-route", "host": ["{{baseUrl}}"], "path": ["no-such-route"] },
+            "description": "Anything not matched by a router lands on `notFoundHandler` instead of Express's HTML 404.\n\nAC:\n- 404 { success:false, error:{ code:'NOT_FOUND', message:'Route not found' } }"
+          },
+          "response": []
+        },
+        {
+          "name": "Bad JSON body (INVALID_JSON envelope)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/signup", "host": ["{{baseUrl}}"], "path": ["auth", "signup"] },
+            "body": { "mode": "raw", "raw": "{not json" },
+            "description": "Express body-parser surfaces a `SyntaxError` with `type: 'entity.parse.failed'`. The error handler special-cases it as 400 INVALID_JSON instead of 500.\n\nAC:\n- 400 { success:false, error:{ code:'INVALID_JSON', message:'Request body is not valid JSON', requestId } }"
+          },
+          "response": []
+        },
+        {
+          "name": "Rate-limited login (429) — Story 6.5",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Fires 5 logins synchronously to fill the per-IP bucket; the request",
+                  "// itself (the 6th hit) will then be blocked by loginLimiter.",
+                  "const baseUrl = pm.collectionVariables.get('baseUrl');",
+                  "const burst = [];",
+                  "for (let i = 0; i < 5; i++) {",
+                  "  burst.push(new Promise((resolve) => {",
+                  "    pm.sendRequest({",
+                  "      url: baseUrl + '/auth/login',",
+                  "      method: 'POST',",
+                  "      header: { 'Content-Type': 'application/json' },",
+                  "      body: { mode: 'raw', raw: JSON.stringify({ email: 'attacker' + i + '@example.com', password: 'Whatever1!' }) },",
+                  "    }, (_err, _res) => resolve());",
+                  "  }));",
+                  "}",
+                  "await Promise.all(burst);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('6th login is blocked with 429 RATE_LIMITED', function () {",
+                  "  pm.response.to.have.status(429);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.success).to.eql(false);",
+                  "  pm.expect(body.error.code).to.eql('RATE_LIMITED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/auth/login", "host": ["{{baseUrl}}"], "path": ["auth", "login"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"attacker6@example.com\",\n  \"password\": \"Whatever1!\"\n}"
+            },
+            "description": "Verifies the loginLimiter (5/min, IP-keyed). The pre-request script fires 5 logins to fill the per-IP bucket; the 6th — this request — should return 429 RATE_LIMITED.\n\nAC:\n- 429 { success:false, error:{ code:'RATE_LIMITED', message:'Too many requests. Try again in a minute.' } }\n- Resets after 60s window (the limiter is in-memory; restart the API to reset immediately)\n\nNote: in dev the limiter is active. In `NODE_ENV=test` it is skipped wholesale (so unrelated suites don't inherit a 5/min cap)."
+          },
+          "response": []
+        },
+        {
+          "name": "Bad UUID :id param (VALIDATION_ERROR envelope)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/admin/tenants/not-a-uuid", "host": ["{{baseUrl}}"], "path": ["admin", "tenants", "not-a-uuid"] },
+            "description": "Without `uuidParamSchema` validation the malformed id would bubble to Prisma and surface as 500. The shared schema converts it to a clean 400 with field-scoped detail.\n\nAC:\n- 400 { success:false, error:{ code:'VALIDATION_ERROR', details:[{ field:'id', message:'Invalid id' }], requestId } }"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 7 — CRM (Deals)", "item": [] },
     { "name": "EPIC 8 — Payments", "item": [] },
     { "name": "EPIC 9 — Notifications", "item": [] },

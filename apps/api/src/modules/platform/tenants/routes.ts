@@ -2,6 +2,7 @@ import { Router } from "express";
 import { validate } from "../../../shared/middleware/validate.js";
 import { asyncHandler } from "../../../shared/middleware/asyncHandler.js";
 import { requirePlatformAdmin } from "../../../shared/middleware/requirePlatformAdmin.js";
+import { uuidIdParamSchema } from "../../../shared/schemas/uuidParam.js";
 import * as controller from "./controller.js";
 import { tenantListQuerySchema } from "./schema.js";
 
@@ -16,6 +17,18 @@ platformTenantsRouter.get(
   validate(tenantListQuerySchema, "query"),
   asyncHandler(controller.list),
 );
-platformTenantsRouter.get("/:id", asyncHandler(controller.detail));
-platformTenantsRouter.post("/:id/suspend", asyncHandler(controller.suspend));
-platformTenantsRouter.post("/:id/reactivate", asyncHandler(controller.reactivate));
+platformTenantsRouter.get(
+  "/:id",
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.detail),
+);
+platformTenantsRouter.post(
+  "/:id/suspend",
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.suspend),
+);
+platformTenantsRouter.post(
+  "/:id/reactivate",
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.reactivate),
+);
