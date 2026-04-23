@@ -341,6 +341,21 @@ model InvoiceAuditLog {
   @@map("invoice_audit_log")
 }
 
+/// Platform-level super admins. Separate realm from tenant `User` rows —
+/// they don't belong to any tenant, log in via `/admin/auth/login`, and
+/// receive JWTs with `actor: 'platform'`. Cross-tenant by design.
+model PlatformAdmin {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  name         String?
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("platform_admins")
+}
+
 model PasswordResetToken {
   id        String    @id @default(uuid()) @db.Uuid
   userId    String    @map("user_id") @db.Uuid

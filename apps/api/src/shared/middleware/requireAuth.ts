@@ -9,6 +9,9 @@ declare module "express-serve-static-core" {
       tenantId: string;
       role: string;
     };
+    platformAdmin?: {
+      id: string;
+    };
   }
 }
 
@@ -18,6 +21,12 @@ export const requireAuth: RequestHandler = (req, _res, next) => {
   const token = hdr.slice("Bearer ".length).trim();
   try {
     const payload = verifyAccess(token);
+    if (payload.actor === "platform") {
+      // Platform tokens never enter tenant-scoped routes — controllers behind
+      // requireAuth always read req.context.tenantId. Reject explicitly so we
+      // don't end up running a tenant query with an undefined tenantId.
+      return next(Errors.forbidden("Tenant route — use a tenant token"));
+    }
     req.context = {
       userId: payload.sub,
       tenantId: payload.tenantId,

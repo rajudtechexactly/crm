@@ -11,6 +11,8 @@ import { tenantsRouter } from "./modules/tenants/routes.js";
 import { leadsRouter } from "./modules/leads/routes.js";
 import { contactsRouter } from "./modules/contacts/routes.js";
 import { invoicesRouter } from "./modules/invoices/routes.js";
+import { platformAuthRouter } from "./modules/platform/auth/routes.js";
+import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
 
 export function createApp(): Application {
   const app = express();
@@ -31,6 +33,10 @@ export function createApp(): Application {
   });
 
   app.use("/auth", authRouter);
+  // Platform admin realm — separate JWT actor, mounted under /admin/* alongside
+  // the existing tenant-scoped /admin/ping placeholder.
+  app.use("/admin/auth", platformAuthRouter);
+  app.use("/admin/tenants", platformTenantsRouter);
   app.use("/admin", adminRouter);
   app.use("/users", usersRouter);
   app.use("/tenants", tenantsRouter);

@@ -75,6 +75,7 @@ beforeEach(async () => {
     db.emailOutbox.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),
+    db.platformAdmin.deleteMany(),
   ]);
   memoryTransport.sent.length = 0;
   memoryTransport.shouldFail = false;

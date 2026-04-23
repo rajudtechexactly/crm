@@ -14,6 +14,11 @@ import { InvoiceFormPage } from "@/features/invoices/pages/InvoiceFormPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 import { RedirectIfAuthed } from "./RedirectIfAuthed";
+import { AdminLoginPage } from "@/features/admin/pages/AdminLoginPage";
+import { TenantsListPage } from "@/features/admin/pages/TenantsListPage";
+import { TenantDetailPage } from "@/features/admin/pages/TenantDetailPage";
+import { AdminShell } from "@/features/admin/components/AdminShell";
+import { RequireAdminAuth } from "@/features/admin/components/RequireAdminAuth";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -90,6 +95,22 @@ export const router = createBrowserRouter([
       { path: "/invoices/new", element: <InvoiceFormPage /> },
       { path: "/invoices/:id", element: <InvoiceFormPage /> },
       { path: "/settings/tenant", element: <TenantSettings /> },
+    ],
+  },
+  // Platform admin realm — separate auth store + shell. Tenant tokens cannot
+  // access these routes (server-side 403); FE bounces to /admin/login on 401.
+  { path: "/admin/login", element: <AdminLoginPage /> },
+  {
+    path: "/admin",
+    element: (
+      <RequireAdminAuth>
+        <AdminShell />
+      </RequireAdminAuth>
+    ),
+    children: [
+      { index: true, element: <Navigate to="/admin/tenants" replace /> },
+      { path: "tenants", element: <TenantsListPage /> },
+      { path: "tenants/:id", element: <TenantDetailPage /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },

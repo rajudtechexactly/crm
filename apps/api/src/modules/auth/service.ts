@@ -261,6 +261,22 @@ export async function login(input: LoginInput): Promise<LoginResponse> {
   if (!user || !isValid) {
     throw new AppError("INVALID_CREDENTIALS", 401, "Invalid credentials");
   }
+
+  // Story 5.3 — suspended-tenant gate. Block login BEFORE the verify check
+  // so suspended users don't get a misleading "verify your email" prompt.
+  // rawPrisma — tenants table is parent-scoped, no tenant_id col.
+  const tenant = await rawPrisma().tenant.findUnique({
+    where: { id: user.tenantId },
+    select: { suspendedAt: true },
+  });
+  if (tenant?.suspendedAt) {
+    throw new AppError(
+      "ACCOUNT_SUSPENDED",
+      403,
+      "Your account has been suspended. Contact support.",
+    );
+  }
+
   if (!user.isVerified) {
     throw new AppError(
       "EMAIL_NOT_VERIFIED",

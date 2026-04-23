@@ -38,6 +38,10 @@ export const config = {
   // Story 4.5 — daily Overdue sweep. Default 01:00 server time (typically IST
   // for the SMB target market). Uses node-cron (5-field) syntax.
   overdueCron: process.env.OVERDUE_CRON ?? "0 1 * * *",
+  // Story 5.1 — first-boot platform admin. Only used if `platform_admins` is
+  // empty AND both vars are set; subsequent boots no-op.
+  platformAdminBootstrapEmail: process.env.PLATFORM_ADMIN_BOOTSTRAP_EMAIL ?? "",
+  platformAdminBootstrapPassword: process.env.PLATFORM_ADMIN_BOOTSTRAP_PASSWORD ?? "",
   jwt: {
     accessSecret: req("JWT_ACCESS_SECRET", "dev-access-secret-change-me"),
     accessTtl: process.env.ACCESS_TTL ?? "7d",

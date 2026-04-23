@@ -11,6 +11,7 @@ import {
   startOverdueScheduler,
   stopOverdueScheduler,
 } from "./modules/invoices/overdue.js";
+import { bootstrapPlatformAdmin } from "./modules/platform/bootstrap.js";
 
 const app = createApp();
 
@@ -18,6 +19,9 @@ const server = app.listen(config.apiPort, () => {
   logger.info({ port: config.apiPort, env: config.env }, "API listening");
   startEmailWorker();
   startOverdueScheduler();
+  bootstrapPlatformAdmin().catch((err) =>
+    logger.error({ err }, "platform admin bootstrap failed"),
+  );
 });
 
 function shutdown(signal: string): void {

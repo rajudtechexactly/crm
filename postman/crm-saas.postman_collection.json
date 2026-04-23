@@ -12,7 +12,9 @@
     { "key": "memberId", "value": "", "type": "string" },
     { "key": "contactId", "value": "", "type": "string" },
     { "key": "activityId", "value": "", "type": "string" },
-    { "key": "invoiceId", "value": "", "type": "string" }
+    { "key": "invoiceId", "value": "", "type": "string" },
+    { "key": "adminToken", "value": "", "type": "string" },
+    { "key": "tenantId", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -788,7 +790,85 @@
         }
       ]
     },
-    { "name": "EPIC 5 — Admin Panel", "item": [] },
+    {
+      "name": "EPIC 5 — Admin Panel",
+      "description": "Platform super-admin realm — separate JWT actor (`actor: 'platform'`). Tenant tokens get 403 PLATFORM_ADMIN_REQUIRED. Bootstrap the first admin via `PLATFORM_ADMIN_BOOTSTRAP_EMAIL` + `_PASSWORD` env vars.",
+      "item": [
+        {
+          "name": "Admin login (5.1)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": { "raw": "{{baseUrl}}/admin/auth/login", "host": ["{{baseUrl}}"], "path": ["admin", "auth", "login"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@platform.com\",\n  \"password\": \"Admin1!Pass\"\n}"
+            },
+            "description": "Authenticates a platform admin. Returns a JWT with `actor: 'platform'`. Copy `data.accessToken` into `{{adminToken}}` for the rest of EPIC 5.\n\nAC:\n- 200 { accessToken, admin: { id, email, name } }\n- 401 INVALID_CREDENTIALS on wrong creds\n- 403 ADMIN_DEACTIVATED if `is_active=false`"
+          },
+          "response": []
+        },
+        {
+          "name": "Admin me (5.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/admin/auth/me", "host": ["{{baseUrl}}"], "path": ["admin", "auth", "me"] },
+            "description": "Returns the current platform admin from the bearer token.\n\nAC:\n- 200 { admin: { id, email, name } }\n- 401 UNAUTHORIZED without/invalid Bearer\n- 403 PLATFORM_ADMIN_REQUIRED if a tenant token is sent"
+          },
+          "response": []
+        },
+        {
+          "name": "List tenants (5.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/admin/tenants?page=1&pageSize=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "tenants"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "pageSize", "value": "20" },
+                { "key": "q", "value": "", "disabled": true }
+              ]
+            },
+            "description": "Server-paginated list across every tenant. Each row includes `userCount` (subquery) and `lastActivityAt` (max of invoices/leads updated_at — null if no activity).\n\nQuery params:\n- `page` (default 1)\n- `pageSize` (default 20, max 100)\n- `q` (optional ILIKE on tenant name)\n\nAC:\n- 200 { items, page, pageSize, total }\n- 403 PLATFORM_ADMIN_REQUIRED for tenant tokens"
+          },
+          "response": []
+        },
+        {
+          "name": "Get tenant (5.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/admin/tenants/{{tenantId}}", "host": ["{{baseUrl}}"], "path": ["admin", "tenants", "{{tenantId}}"] },
+            "description": "Returns tenant detail: users (id/email/name/role/isVerified), invoiceCount, leadCount, lastActivityAt.\n\nAC:\n- 200 { id, name, gstin, address, logoUrl, suspendedAt, createdAt, userCount, invoiceCount, leadCount, lastActivityAt, users: [...] }\n- 404 NOT_FOUND on unknown id\n- 403 PLATFORM_ADMIN_REQUIRED for tenant tokens"
+          },
+          "response": []
+        },
+        {
+          "name": "Suspend tenant (5.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/admin/tenants/{{tenantId}}/suspend", "host": ["{{baseUrl}}"], "path": ["admin", "tenants", "{{tenantId}}", "suspend"] },
+            "description": "Sets `tenants.suspended_at = now()`. Suspension blocks login only — in-flight requests stay live until their JWT expires (1h).\n\nAC:\n- 200 (returns updated tenant detail)\n- 409 TENANT_ALREADY_SUSPENDED if `suspended_at` already set\n- 404 NOT_FOUND on unknown id\n- 403 PLATFORM_ADMIN_REQUIRED for tenant tokens"
+          },
+          "response": []
+        },
+        {
+          "name": "Reactivate tenant (5.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/admin/tenants/{{tenantId}}/reactivate", "host": ["{{baseUrl}}"], "path": ["admin", "tenants", "{{tenantId}}", "reactivate"] },
+            "description": "Clears `tenants.suspended_at`. Tenant users can log in again immediately.\n\nAC:\n- 200 (returns updated tenant detail)\n- 409 TENANT_NOT_SUSPENDED if not suspended\n- 404 NOT_FOUND on unknown id\n- 403 PLATFORM_ADMIN_REQUIRED for tenant tokens"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 6 — System (Validation & Errors)", "item": [] },
     { "name": "EPIC 7 — CRM (Deals)", "item": [] },
     { "name": "EPIC 8 — Payments", "item": [] },
