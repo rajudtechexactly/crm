@@ -36,3 +36,11 @@ export async function listStages(req: Request, res: Response): Promise<void> {
   const stages = await service.listStages(ctx(req));
   ok(res, stages);
 }
+
+export async function convertToInvoice(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const result = await service.convertToInvoice(ctx(req), req.params.id!);
+  created(res, result);
+}

@@ -50,6 +50,14 @@ dealsRouter.delete(
   asyncHandler(controller.remove),
 );
 
+// Story 7.4 — open to any authenticated user (matches POST /invoices policy).
+dealsRouter.post(
+  "/:id/convert-to-invoice",
+  ...requireTenant,
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.convertToInvoice),
+);
+
 // Stages (read-only in this PR; create/reorder land in Story 7.2+).
 export const dealStagesRouter = Router();
 dealStagesRouter.get("/", ...requireTenant, asyncHandler(controller.listStages));

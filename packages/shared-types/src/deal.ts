@@ -108,3 +108,7 @@ export type PaginatedDeals = {
   rows: DealListItem[];
   meta: { page: number; limit: number; total: number };
 };
+
+export type DealConvertToInvoiceResponse = {
+  invoiceId: string;
+};

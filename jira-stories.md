@@ -288,7 +288,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 7.4 — Convert Deal → Invoice
+### Story 7.4 — Convert Deal → Invoice (✅ Done!)
 **Description:** From a `WON` deal, create a draft invoice prefilled with deal value/contact.
 **Acceptance Criteria:**
 - Given a `WON` deal, When user clicks "Create Invoice", Then a draft invoice opens prefilled.

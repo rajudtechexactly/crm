@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, ChevronRight, History, Save, TrendingUp } from "lucide-react";
+import { ArrowLeft, ChevronRight, History, Receipt, Save, TrendingUp } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
 import { FieldInput } from "@/shared/ui/FieldInput";
@@ -16,6 +16,7 @@ import { useDeal } from "../api/useDeal";
 import { useDealStages } from "../api/useDealStages";
 import { useCreateDeal } from "../api/useCreateDeal";
 import { useUpdateDeal } from "../api/useUpdateDeal";
+import { useConvertDealToInvoice } from "../api/useConvertDealToInvoice";
 import { dealCreateSchema, type DealCreateInput } from "../schema";
 import { StagePill } from "../components/StagePill";
 import { formatCents } from "../utils/formatValue";
@@ -46,6 +47,7 @@ export function DealFormPage() {
   const { data: deal, isLoading: dealLoading } = useDeal(id);
   const createMut = useCreateDeal();
   const updateMut = useUpdateDeal();
+  const convertMut = useConvertDealToInvoice();
 
   const {
     register,
@@ -260,7 +262,37 @@ export function DealFormPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {isEdit && deal?.status === "WON" && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={convertMut.isPending}
+                onClick={async () => {
+                  try {
+                    const r = await convertMut.mutateAsync(deal.id);
+                    toast.success("Invoice draft created");
+                    navigate(`/invoices/${r.invoiceId}`);
+                  } catch (err) {
+                    if (err instanceof ApiClientError) {
+                      if (err.code === "TENANT_STATE_REQUIRED") {
+                        toast.error(
+                          "Set a GSTIN in Workspace Settings before converting.",
+                        );
+                        return;
+                      }
+                      toast.error(err.message);
+                    } else {
+                      toast.error("Couldn't create the invoice. Please try again.");
+                    }
+                  }
+                }}
+                className="border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+              >
+                <Receipt className="mr-1.5 h-4 w-4" />
+                {convertMut.isPending ? "Creating invoice…" : "Create invoice"}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

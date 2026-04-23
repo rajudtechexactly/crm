@@ -12,6 +12,7 @@ import type {
 import { prisma } from "../../shared/db.js";
 import { AppError, Errors } from "../../shared/errors.js";
 import { weight } from "./forecast.js";
+import * as invoiceService from "../invoices/service.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -342,4 +343,56 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
   });
   if (!existing) throw Errors.notFound("Deal not found");
   await prisma().deal.delete({ where: { id } });
+}
+
+const DEFAULT_INVOICE_TAX_RATE_PCT = 18;
+const DEFAULT_PAYMENT_TERMS_DAYS = 30;
+
+function todayPlusDaysISO(days: number): string {
+  const d = new Date();
+  const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  t.setUTCDate(t.getUTCDate() + days);
+  return t.toISOString().slice(0, 10);
+}
+
+export async function convertToInvoice(
+  ctx: Ctx,
+  id: string,
+): Promise<{ invoiceId: string }> {
+  const deal = await prisma().deal.findFirst({
+    where: { id },
+    include: { contact: { select: { name: true, email: true } } },
+  });
+  if (!deal) throw Errors.notFound("Deal not found");
+  if (deal.status !== "WON") {
+    throw new AppError(
+      "DEAL_NOT_WON",
+      409,
+      "Only WON deals can be converted to invoices",
+    );
+  }
+
+  // Delegate to the invoice service so numbering / GST split / audit log /
+  // customerSnapshot freeze stay honest. address + gstin left undefined —
+  // user fills them on the invoice form.
+  const created = await invoiceService.create(ctx, {
+    customerSnapshot: {
+      name: deal.contact.name,
+      ...(deal.contact.email ? { email: deal.contact.email } : {}),
+    },
+    issueDate: todayPlusDaysISO(0),
+    dueDate: todayPlusDaysISO(DEFAULT_PAYMENT_TERMS_DAYS),
+    currency: deal.currency,
+    notes: `Created from deal: ${deal.title}`,
+    lines: [
+      {
+        description: deal.title,
+        quantity: "1",
+        unitPriceCents: Number(deal.valueCents),
+        taxRatePercent: DEFAULT_INVOICE_TAX_RATE_PCT,
+      },
+    ],
+  });
+
+  return { invoiceId: created.id };
 }

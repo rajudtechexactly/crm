@@ -1086,6 +1086,16 @@
           "response": []
         },
         {
+          "name": "Convert WON deal → invoice (7.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}/convert-to-invoice", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}", "convert-to-invoice"] },
+            "description": "Creates a DRAFT invoice prefilled from the deal: customerSnapshot from the contact (name + email), one line item with deal title + valueCents as `unitPriceCents` (pre-tax) + default 18% GST, dueDate = today + 30 days, notes='Created from deal: <title>'. Delegates to invoiceService.create so numbering / GST split / audit log all flow through the proven path.\n\nAC (7.4):\n- 201 { invoiceId } when deal.status === 'WON'\n- 409 DEAL_NOT_WON for OPEN/LOST deals\n- 422 TENANT_STATE_REQUIRED if the tenant has no GSTIN (proves delegation — same guard as POST /invoices)\n- 404 NOT_FOUND on cross-tenant id\n\nNote: no back-link column (Deal.invoice_id / Invoice.deal_id) by design — wrong as soon as milestone billing arrives. The breadcrumb lives in the invoice's `notes` field."
+          },
+          "response": []
+        },
+        {
           "name": "Delete deal (7.1)",
           "request": {
             "method": "DELETE",
