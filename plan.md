@@ -26,72 +26,78 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `8.3` · **Epic:** Payments · **Priority / Points:** `P1 | 5`
-**Title:** Payment History & Receipts — per-payment downloadable PDF
-**Description:** AC1 ("2 payments shown with date/amount/method") was already satisfied in Story 8.1+8.2 by `<PaymentsSection>` on the invoice detail page (table with date/method/amount/reference/recordedBy). This story ships AC2 — a per-payment **receipt PDF** mirroring the existing invoice PDF surface (React-PDF + bundled NotoSans font for ₹). New `GET /payments/:id/receipt` returns `application/pdf`; FE adds a "Receipt" button on each row in `PaymentsSection`.
+**Jira ID:** `8.4` · **Epic:** Payments · **Priority / Points:** `P1 | 3`
+**Title:** Payment Reminders (Manual Trigger) — "Send Reminder" emails the customer with a Stripe payment link
+**Description:** A "Send reminder" CTA on `<PaymentsSection>` (visible only when the invoice is unpaid: `status ∈ {SENT, OVERDUE}` and `balance > 0`) that calls a new `POST /invoices/:id/payment-reminder` endpoint. The endpoint generates a fresh Stripe Checkout Session (reusing the Story 8.2 helper), then enqueues a `payment-reminder` email via the existing transactional outbox — same delivery path as verify-email / reset-password / send-invoice. Each click sends a fresh email with a fresh Stripe link.
 **Acceptance Criteria:**
-- Given an invoice with 2 payments, When viewed, Then both shown with date/amount/method.
-- Given a payment, When user clicks "Receipt", Then PDF downloads.
+- Given an unpaid invoice, When user clicks "Send Reminder", Then email is sent with a payment link.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 8.1+8.2 (payments service + DTO + PaymentsSection FE). 4.4+4.6 (React-PDF stack — fonts, renderer pattern, authenticated-blob download via `useDownloadInvoicePdf` we mirror).
-- **AC1 already shipped** — `<PaymentsSection>` lists every payment with `Date | Method | Amount | Reference | Recorded by`. No code change for AC1; the test file just adds a 2-payment assertion to lock the contract.
-- **Receipt PDF surface mirrors invoice PDF:**
-  - `modules/payments/pdf/{template,renderer}.tsx` — React-PDF doc with the bundled NotoSans regular/bold (already on disk under `invoices/pdf/fonts`; we reuse via direct relative import — no second copy).
-  - Header: tenant logo (data-URL pre-fetched same way invoice PDF does) + tenant name + GSTIN; right side "PAYMENT RECEIPT" + receipt id.
-  - Body: linked invoice number, customer snapshot (frozen on the invoice — guarantees the receipt matches what was billed), payment date, payment method, amount in ₹, reference (cheque #/UPI txn/Stripe payment_intent), recorded-by line ("via Stripe" when null).
-  - Footer: short "This receipt acknowledges payment received against the above invoice. For accounting questions contact <tenant>." line.
-- **Receipt id** — use the payment row's UUID prefixed `RCPT-`. Sequential per-tenant numbering would need another counter table; deferred to P2 alongside invoice number policy work.
-- **Endpoint design:** `GET /payments/:id/receipt` (NOT under `/invoices/:id/payments/:pid` — flat is simpler and the FE already has the payment id in the row). Auth-gated via `requireTenant` + `validate(uuidIdParamSchema, "params")`. Reuses the existing payments service's tenant-scoped `Payment.findFirst` for 404 isolation.
-- **FE download** mirrors `useDownloadInvoicePdf` exactly: axios `responseType:'blob'`, build a `Blob`, `URL.createObjectURL` + `<a download>` click + revoke. NOT `<a href>` direct — that loses the Authorization header.
-- **Out of scope:** receipt numbering (sequential), email-receipt-on-Stripe-success (P2 — reuse the email-outbox once the receipt PDF exists), refund receipts (P2 — entire refund flow is P2).
+- **Deps:** 8.2 (Stripe checkout helper — reuse `createForInvoice` exactly). 4.4+4.6 (email outbox + templates registry — add one entry). 8.3 (`PaymentsSection` — add the button). 6.5 (existing IP-keyed limiter is the only spam guard in P1).
+- **No new model or migration.** The reminder is just `Stripe checkout link generated → email outbox row inserted`. The outbox already exists.
+- **Email template** `payment-reminder` (new): subject `Reminder: Invoice <number> — <formatted amount> due`. HTML mirrors the existing `send-invoice` shell — greeting with `customer.name`, line "This is a friendly reminder that invoice <number> for <formatted amount> is outstanding.", optional due-date line, primary button → `paymentUrl`, footer with tenant name. Plain-text fallback inline.
+- **Endpoint behaviour:** `POST /invoices/:id/payment-reminder` (tenant-auth) →
+  1. Load invoice scoped (404 cross-tenant). Pull `customerSnapshot.email`.
+  2. If `customerSnapshot.email` missing → `422 NO_CUSTOMER_EMAIL` ("Set a customer email on the invoice before sending a reminder").
+  3. If status is `DRAFT` or `CANCELLED` → `409 INVOICE_NOT_PAYABLE`. If balance ≤ 0 → `409 INVOICE_FULLY_PAID`.
+  4. Delegate to `payments/stripe/checkout.createForInvoice(ctx, id)` — same code path as the in-app "Stripe payment link" button so reminders + interactive payments share one flow.
+  5. `emailService().enqueue('payment-reminder', email, { customerName, invoiceNumber, formattedAmount, dueDate?, paymentUrl, tenantName })`. The outbox worker delivers within ~2s.
+  6. Return `202 { queued: true }` — email isn't sent yet when we respond. 200-with-`sent:true` would lie.
+- **No per-invoice cooldown server-side in P1** — sales workflows occasionally need to send two reminders in quick succession (customer says "didn't get the first one"). The IP-keyed limiter from 6.5 is the spam guard. FE adds a 5s "Sent ✓" UX cooldown to prevent fat-finger triple-clicks.
+- **RBAC:** any authenticated user (matches the rest of the invoice surface).
+- **FE:** add `<Send reminder>` outline button to `PaymentsSection`'s CTA row, gated on `(status==='SENT' || status==='OVERDUE') && balance > 0`. Sonner toast on success/error.
+- **Out of scope:** automated reminder schedule (P3 cron), reminder history denorm (P2), in-app notifications (P3).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| API (new) | `apps/api/src/modules/payments/pdf/{template,renderer}.tsx` |
-| API (modify) | `apps/api/src/modules/payments/{service,controller,routes}.ts` (+ `getReceiptData(ctx, paymentId)`, `receipt` controller, `GET /payments/:id/receipt` on a NEW `paymentsRouter` mounted at `/payments` in app.ts) · `apps/api/src/app.ts` (mount the new router) |
-| Tests | `apps/api/src/modules/payments/payment-receipt.test.ts` (covers AC1 contract for 2 payments + AC2 PDF download + cross-tenant 404) |
-| FE (new) | `apps/web/src/features/invoices/api/useDownloadReceipt.ts` |
-| FE (modify) | `apps/web/src/features/invoices/components/PaymentsSection.tsx` (+ "Receipt" button per row → fires the download hook) |
-| Postman | EPIC 8: `Download payment receipt PDF` |
+| API (modify) | `apps/api/src/shared/email/templates.ts` (+ `payment-reminder`) · `apps/api/src/modules/invoices/{service,controller,routes}.ts` (+ `sendPaymentReminder` method, `POST /:id/payment-reminder` route) |
+| Tests | `apps/api/src/modules/invoices/invoice-payment-reminder.test.ts` (1 file, 6 cases) |
+| FE (new) | `apps/web/src/features/invoices/api/useSendPaymentReminder.ts` |
+| FE (modify) | `apps/web/src/features/invoices/components/PaymentsSection.tsx` (+ `Send reminder` button with 5s cooldown) |
+| Postman | EPIC 8: `Send payment reminder email` |
 
 ## 4. Implementation Steps
 **BE:**
-1. **`payments/service.ts::getReceiptData(ctx, paymentId)`** — load payment with `include: { invoice: { select: { number, customerSnapshot, currency, totalCents } } }`. 404 if not found (the scoped extension auto-filters tenantId so cross-tenant naturally 404s). Also load tenant (name, gstin, address, logoUrl) via `prisma().tenant.findUnique({ where: { id: ctx.tenantId } })` — non-scoped (Tenant isn't in `TENANT_SCOPED_MODELS`). Returns the raw bag the renderer needs.
-2. **`payments/pdf/template.tsx`** — React-PDF `<Document><Page>...`. Font.register("Noto Sans") pointing at `../../invoices/pdf/fonts/NotoSans-{Regular,Bold}.ttf` (relative path; no font copy — renderInvoicePdf already proves these resolve at runtime via the bundler's asset-url path). Layout: header row (logo + tenant block on left; "PAYMENT RECEIPT" eyebrow + `RCPT-<short-id>` on right), then a 2-column meta grid (Invoice#, Date, Method, Reference), then a single "Amount paid" callout row in 18pt bold, then the customer snapshot block, then the footer note.
-3. **`payments/pdf/renderer.tsx`** — `renderReceiptPdf(data): Promise<Buffer>` mirrors `renderInvoicePdf` (same `pdf().toBuffer()` flow + same logo data-URL prefetch helper — extract to `shared/pdf/fetchLogoDataUrl.ts` if duplication bothers; for P1 just copy-paste the 8-line helper to keep modules independent).
-4. **`payments/controller.ts::receipt`** — `const data = await service.getReceiptData(ctx(req), req.params.id!); const buf = await renderReceiptPdf(data); res.setHeader('content-type','application/pdf'); res.setHeader('content-disposition', \`attachment; filename="Receipt-\${rcpt}.pdf"\`); res.send(buf);`.
-5. **`payments/routes.ts`** — export a new `paymentsRouter` (separate from the existing `invoicePaymentsRouter`); mount `GET /:id/receipt` with `requireTenant` + UUID param validate.
-6. **`app.ts`** — `app.use("/payments", paymentsRouter)`.
-7. **Test** `payment-receipt.test.ts`:
-   - **AC1**: seed an invoice + 2 payments → `GET /invoices/:id/payments` returns 2 rows each with `paidAt`/`amountCents`/`method`. (Locks the existing PaymentsSection contract.)
-   - **AC2**: seed a payment → `GET /payments/:id/receipt` → 200, `content-type: application/pdf`, body length > 1000 bytes, first 4 bytes are `%PDF`, `content-disposition` filename includes the short rcpt id.
-   - cross-tenant `GET /payments/:id/receipt` → 404.
-   - unknown id → 404.
+1. **`shared/email/templates.ts`** — add `payment-reminder` entry. Subject: `Reminder: Invoice ${number} — ${formattedAmount} due`. HTML uses the same branded shell as `send-invoice`. Plain-text fallback contains the URL inline so any client renders it.
+2. **`invoices/service.ts::sendPaymentReminder(ctx, id)`**:
+   - Scoped `findFirst` (404 cross-tenant). Pull `customerSnapshot`, `currency`, `totalCents`, `paidCents`, `dueDate`, `status`, `number`.
+   - Status guards: DRAFT/CANCELLED → 409 `INVOICE_NOT_PAYABLE`; balance ≤ 0 → 409 `INVOICE_FULLY_PAID`.
+   - `email = (customerSnapshot as CustomerSnapshot).email`; missing → 422 `NO_CUSTOMER_EMAIL`.
+   - `paymentUrl = await createForInvoice(ctx, id)` (`payments/stripe/checkout`). Inherits `STRIPE_NOT_CONFIGURED` (503) when keys are absent.
+   - Non-scoped `tenant.findUnique({ where: { id: ctx.tenantId }, select: { name: true } })` for `tenantName`.
+   - `emailService().enqueue('payment-reminder', email, { customerName: customerSnapshot.name, invoiceNumber: number, formattedAmount: formatRupees(balanceCents, currency), dueDate, paymentUrl, tenantName })`.
+   - Return `{ queued: true as const }`.
+3. **`invoices/controller.ts::sendPaymentReminder`** + **`routes.ts`**: `POST /:id/payment-reminder` with `requireTenant` + `validate(uuidIdParamSchema, "params")`. Respond `202` (not `200` — see §7).
+4. **Tests** `invoice-payment-reminder.test.ts` (6 cases):
+   - **AC**: SENT + balance>0 + customer.email + Stripe configured (mocked) → 202; one `email_outbox` row exists with `template='payment-reminder'`, `to=customer.email`, payload includes `paymentUrl` + `formattedAmount`.
+   - DRAFT → 409 `INVOICE_NOT_PAYABLE`; outbox count unchanged.
+   - CANCELLED → 409 `INVOICE_NOT_PAYABLE`.
+   - PAID (balance=0) → 409 `INVOICE_FULLY_PAID`.
+   - Missing customer.email → 422 `NO_CUSTOMER_EMAIL`.
+   - Cross-tenant invoice id → 404.
+   - Mock the Stripe SDK same way `payment-link-create.test.ts` does (`vi.mock('stripe')` returning a stub `checkout.sessions.create` + `_resetStripeForTest()` between tests).
 
 **FE:**
-1. **`useDownloadReceipt.ts`** — copy `useDownloadInvoicePdf.ts` shape: axios GET `/payments/:id/receipt` with `responseType:'blob'`, build a Blob URL, `<a>` click + revoke. Filename = `Receipt-<rcpt>.pdf` from the response's `content-disposition` (parse) or fallback to `Receipt-<short-id>.pdf`.
-2. **`PaymentsSection.tsx`** — add a `Receipt` column at the end of the payments table; per-row outline button with `Download` icon → fires the download hook. Sonner toast on error; no toast on success (the file save is the visible feedback). Disable while pending.
+1. **`useSendPaymentReminder(invoiceId)`** — `useMutation<{ queued: true }, ApiClientError, void>` POST. No cache invalidation (nothing changed; the email lands asynchronously via the outbox worker).
+2. **`PaymentsSection.tsx`** — when `(status==='SENT' || status==='OVERDUE') && balance > 0`: render a `<Mail>`-icon outline `Send reminder` button alongside Record + Stripe-link. Local `useState` flips to "Sent ✓" for 5s after success. Sonner toast `Reminder sent to ${customerEmail}` on success. `NO_CUSTOMER_EMAIL` → friendly toast "Set a customer email on the invoice before sending a reminder."
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `payment-receipt.test.ts::2 payments → GET /invoices/:id/payments returns both with date/amount/method`. Manual: PaymentsSection table from 8.1+8.2 already renders this. |
-| 2 | `payment-receipt.test.ts::GET /payments/:id/receipt → application/pdf, %PDF magic bytes, attachment disposition`. Manual: click "Receipt" button → file saves. |
+| 1 | `invoice-payment-reminder.test.ts::SENT + balance>0 + email + Stripe configured → 202; email_outbox row written with template='payment-reminder', payload.paymentUrl set`. Manual: open SENT invoice → click "Send reminder" → check Mailtrap inbox for the reminder email containing the Stripe link. |
 
 ## 6. Definition of Done
-**BE:** `GET /payments/:id/receipt` returns a tenant-scoped PDF · React-PDF template re-uses the bundled NotoSans · 4 new tests + 2 ACs green · 258+ existing tests still green · ESLint + typecheck clean.
-**FE:** "Receipt" button per payment row · auth-respecting blob download (no raw `<a href>`) · web typecheck clean.
-**Ship:** Postman EPIC 8 + `Download payment receipt PDF` · PR linked to Jira `8.3`.
+**BE:** `POST /invoices/:id/payment-reminder` ships, delegates to the Stripe checkout helper (no duplicated Stripe code) · email outbox row written via existing emailService · `payment-reminder` template added to the registry · 6 new tests + AC green · 263+ existing tests still green · ESLint + typecheck clean.
+**FE:** `Send reminder` button on PaymentsSection (gated on unpaid+balance>0) · 5s "Sent" cooldown · sonner toasts on success/error · web typecheck clean.
+**Ship:** Postman EPIC 8 + `Send payment reminder email` · PR linked to Jira `8.4`.
 
 ## 7. Notes / Decisions
-- **AC1 is documentation, not code** — Story 8.1+8.2 already shipped the payments table on invoice detail. Adding a focused test here makes the contract explicit so a future PaymentsSection refactor can't quietly drop a column.
-- **`GET /payments/:id/receipt` over `/invoices/:id/payments/:pid/receipt`** — flat URL is shorter, the FE already has `payment.id` in hand, and tenant scoping via `Payment.findFirst` is just as strict (the row carries `tenantId`). The nested path adds zero security; it's just verbose.
-- **Receipt id = `RCPT-<first-8-of-payment-id>`** — payment.id is a UUID, ugly on a printed receipt. Truncating gives a 8-char hex token that's globally unique enough for a P1 audit trail. P2 swap: per-tenant sequential `RCPT-2026-NNNN` with a counter table mirroring `invoice_counters`.
-- **Reuse the bundled NotoSans, don't copy** — `payments/pdf/template.tsx` imports the TTFs via relative path from `../../invoices/pdf/fonts/...`. Two copies = drift risk if we ever update the font (e.g., for ₹ glyph fixes). One source of truth.
-- **`customerSnapshot` from the invoice, not the contact** — the invoice's snapshot is FROZEN at issue time (Story 4.x compliance choice). The receipt must show the same name/email/GSTIN that was on the invoice when paid; fetching the live contact would risk drift if the customer renamed their company between issue and payment.
-- **No success toast on download** — the file save itself is the feedback. A toast would be noise. Failure toast only.
-- **Receipt PDF is independent of invoice PDF** — different layouts, different audiences (an invoice is a bill; a receipt is a record of payment). Sharing one template would force conditional branches and bloat both. Two short files beat one long one.
+- **Reuse `createForInvoice`, don't generate a separate URL** — the reminder email's "Pay now" link is the SAME Stripe checkout the in-app button creates. One code path means reminder + in-app conversion produce identical `payments` rows on the webhook side. Less surface to test.
+- **No per-invoice cooldown server-side in P1** — sales workflows occasionally need to send 2 reminders in quick succession. The IP-keyed limiter from 6.5 already protects against scripted abuse. Per-invoice throttle deserves real reminder-history data first; that's a P2 enhancement.
+- **5-second FE cooldown is UX, not policy** — prevents the fat-finger triple-click; doesn't pretend to enforce a rule.
+- **202 Accepted, not 200** — the email isn't sent yet when we respond; the outbox worker delivers within ~2s. 200-with-`sent:true` would lie. Existing send-invoice flow returns 200 because it's older; tightening that is a separate cleanup.
+- **`NO_CUSTOMER_EMAIL` = 422, not 409** — semantically a missing required field on the invoice's snapshot, equivalent to a Zod validation failure. 409 would imply "state conflict on the resource" which isn't quite right.
+- **Reminder history out of scope** — would need a `last_reminded_at` denorm OR a `reminders` table. Either is a real schema decision deserving its own story when the P3 automated-reminder cron needs to read it.

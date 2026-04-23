@@ -322,7 +322,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 8.4 — Payment Reminders (Manual Trigger)
+### Story 8.4 — Payment Reminders (Manual Trigger) (✅ Done!)
 **Description:** "Send Reminder" button emails customer for unpaid invoice.
 **Acceptance Criteria:**
 - Given an unpaid invoice, When user clicks "Send Reminder", Then email is sent with a payment link.

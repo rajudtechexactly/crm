@@ -1151,6 +1151,16 @@
           "response": []
         },
         {
+          "name": "Send payment reminder email (8.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payment-reminder", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payment-reminder"] },
+            "description": "Generates a fresh Stripe Checkout link (reusing 8.2's helper) and enqueues a `payment-reminder` email through the existing transactional outbox. The outbox worker delivers within ~2s; we respond 202 because nothing is sent yet at response time.\n\nAC (8.4):\n- 202 { queued: true } when invoice is SENT/OVERDUE, balance > 0, customer email present, Stripe configured\n- 409 INVOICE_NOT_PAYABLE when DRAFT or CANCELLED\n- 409 INVOICE_FULLY_PAID when paid_cents >= total_cents\n- 422 NO_CUSTOMER_EMAIL when customerSnapshot.email is missing\n- 503 STRIPE_NOT_CONFIGURED when STRIPE_SECRET_KEY isn't set on the server\n- 404 cross-tenant invoice id\n\nNo per-invoice cooldown server-side — sales workflows occasionally need to resend (\"didn't get the first one\"). FE applies a 5s 'Sent ✓' UX cooldown locally."
+          },
+          "response": []
+        },
+        {
           "name": "Download payment receipt PDF (8.3)",
           "request": {
             "method": "GET",

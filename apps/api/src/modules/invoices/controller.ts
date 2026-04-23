@@ -46,3 +46,10 @@ export async function cancel(req: Request, res: Response): Promise<void> {
   const result = await service.cancel(req.context!, req.params.id!);
   ok(res, result);
 }
+
+// Story 8.4 — 202 Accepted because the email isn't delivered yet when we
+// respond; the outbox worker takes over within ~2s.
+export async function paymentReminder(req: Request, res: Response): Promise<void> {
+  const result = await service.sendPaymentReminder(req.context!, req.params.id!);
+  res.status(202).json({ success: true, data: result });
+}

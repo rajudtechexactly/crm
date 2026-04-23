@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import {
+  CheckCircle2,
   CreditCard,
   Download,
   ExternalLink,
   IndianRupee,
+  Mail,
   Plus,
   ShieldCheck,
   Wallet,
@@ -16,6 +18,7 @@ import type { Invoice, PaymentMethod } from "@crm/shared-types";
 import { usePayments } from "../api/usePayments";
 import { usePaymentLink } from "../api/usePaymentLink";
 import { useDownloadReceipt } from "../api/useDownloadReceipt";
+import { useSendPaymentReminder } from "../api/useSendPaymentReminder";
 import { RecordPaymentDialog } from "./RecordPaymentDialog";
 import { formatRupees } from "../utils/totals";
 
@@ -44,6 +47,9 @@ export function PaymentsSection({ invoice }: Props) {
   const { data: payments = [], isLoading } = usePayments(invoice.id);
   const linkMut = usePaymentLink();
   const receiptMut = useDownloadReceipt();
+  const reminderMut = useSendPaymentReminder();
+  // Local 5s "Sent ✓" UX cooldown — UX-only, no policy enforcement.
+  const [reminderSent, setReminderSent] = useState(false);
 
   // Invoice's totalCents/paidCents are numbers in the existing DTO; balance is
   // the simple subtraction. Negative balance (overpayment) clamps to 0 for the
@@ -73,6 +79,41 @@ export function PaymentsSection({ invoice }: Props) {
     }
   }
 
+  // Story 8.4 — manual reminder. Visible only when the invoice is unpaid and
+  // the status allows it (not DRAFT/CANCELLED). FE 5s "Sent ✓" cooldown is
+  // UX-only; server-side rate limiting is the IP-keyed limiter from 6.5.
+  const canRemind =
+    !fullyPaid &&
+    (invoice.status === "SENT" || invoice.status === "OVERDUE");
+  async function sendReminder() {
+    try {
+      await reminderMut.mutateAsync(invoice.id);
+      toast.success(
+        `Reminder sent to ${invoice.customerSnapshot.email ?? "customer"}`,
+      );
+      setReminderSent(true);
+      setTimeout(() => setReminderSent(false), 5_000);
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        if (err.code === "NO_CUSTOMER_EMAIL") {
+          toast.error(
+            "Set a customer email on the invoice before sending a reminder.",
+          );
+          return;
+        }
+        if (err.code === "STRIPE_NOT_CONFIGURED") {
+          toast.error(
+            "Stripe isn't configured on this server. Add STRIPE_SECRET_KEY in env.",
+          );
+          return;
+        }
+        toast.error(err.message);
+      } else {
+        toast.error("Couldn't send the reminder.");
+      }
+    }
+  }
+
   return (
     <>
       <Card className="p-5">
@@ -88,9 +129,29 @@ export function PaymentsSection({ invoice }: Props) {
                 : `Outstanding balance: ${formatRupees(balance)}`}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!fullyPaid && (
               <>
+                {canRemind && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={sendReminder}
+                    disabled={reminderMut.isPending || reminderSent}
+                  >
+                    {reminderSent ? (
+                      <>
+                        <CheckCircle2 className="mr-1.5 h-4 w-4 text-emerald-600" />
+                        Sent
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="mr-1.5 h-4 w-4" />
+                        {reminderMut.isPending ? "Sending…" : "Send reminder"}
+                      </>
+                    )}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="outline"

@@ -71,3 +71,12 @@ invoicesRouter.post(
   validate(uuidIdParamSchema, "params"),
   asyncHandler(controller.cancel),
 );
+
+// Story 8.4 — manually-triggered reminder. Open to any authenticated user
+// (matches POST /invoices/:id/payments policy — sales reps own the chase).
+invoicesRouter.post(
+  "/:id/payment-reminder",
+  ...requireTenant,
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.paymentReminder),
+);

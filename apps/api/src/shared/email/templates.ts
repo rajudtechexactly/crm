@@ -91,11 +91,50 @@ const invoiceSent: TemplateDef<InvoiceSentPayload> = ({
     </div>`,
 });
 
+type PaymentReminderPayload = {
+  customerName: string;
+  invoiceNumber: string;
+  formattedAmount: string;
+  dueDate: string | null;
+  paymentUrl: string;
+  tenantName: string;
+};
+
+const paymentReminder: TemplateDef<PaymentReminderPayload> = ({
+  customerName,
+  invoiceNumber,
+  formattedAmount,
+  dueDate,
+  paymentUrl,
+  tenantName,
+}) => {
+  const dueLine = dueDate
+    ? `Originally due ${dueDate}.`
+    : "Outstanding balance.";
+  return {
+    subject: `Reminder: Invoice ${invoiceNumber} — ${formattedAmount} due`,
+    text: `Hello ${customerName},\n\nThis is a friendly reminder that invoice ${invoiceNumber} for ${formattedAmount} is outstanding. ${dueLine}\n\nPay online: ${paymentUrl}\n\n— ${tenantName}`,
+    html: `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+      <h2 style="margin:0 0 8px">Reminder: Invoice ${escape(invoiceNumber)}</h2>
+      <p style="color:#475569;margin:0 0 24px">From <strong>${escape(tenantName)}</strong></p>
+      <p>Hello ${escape(customerName)},</p>
+      <p>This is a friendly reminder that invoice <strong>${escape(invoiceNumber)}</strong> for <strong>${escape(formattedAmount)}</strong> is outstanding. ${escape(dueLine)}</p>
+      <p style="margin:24px 0">
+        <a href="${paymentUrl}" style="background:#059669;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:600">Pay now</a>
+      </p>
+      <p style="color:#6b7280;font-size:13px">If the button doesn't work, copy this link into your browser:<br/><span style="font-family:monospace;color:#475569;word-break:break-all">${escape(paymentUrl)}</span></p>
+      <p style="color:#6b7280;font-size:13px">If you've already paid in the last day or two, please disregard this reminder — payment can take a moment to reflect on our side.</p>
+    </div>`,
+  };
+};
+
 export const templates = {
   "verify-email": verifyEmail,
   "reset-password": resetPassword,
   invite,
   "invoice-sent": invoiceSent,
+  "payment-reminder": paymentReminder,
 };
 
 export type TemplateName = keyof typeof templates;
