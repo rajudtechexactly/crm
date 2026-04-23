@@ -278,7 +278,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 7.2 — Kanban Board UI
+### Story 7.2 — Kanban Board UI (✅ Done!)
 **Description:** Drag-and-drop deals across stages (`PROSPECT`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, `LOST`).
 **Acceptance Criteria:**
 - Given a deal in `PROSPECT`, When dragged to `QUALIFIED`, Then stage updates and persists.

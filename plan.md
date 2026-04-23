@@ -26,7 +26,73 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `7.1 + 7.3` · **Epic:** CRM — Deals Pipeline · **Priority / Points:** `P0 | 8`
+**Jira ID:** `7.2` · **Epic:** CRM — Deals Pipeline · **Priority / Points:** `P0 | 8`
+**Title:** Kanban Board UI — drag-and-drop deals across stages
+**Description:** A second view on `/deals` — one column per active stage (`Lead In, Qualified, Proposal, Negotiation, Won, Lost` in the default pipeline), each column lists its deals as cards, drag a card to another column to move stages. Optimistic FE update; the existing `PATCH /deals/:id` already writes the stage-history row and flips status + `actualCloseDate` when the target stage is `isWon`/`isLost`. Won/Lost transitions get a typed-confirm gate so they don't fire from a fat-finger drag. **Pure FE story — backend stays as shipped in 7.1+7.3.**
+**Acceptance Criteria:**
+- Given a deal in `PROSPECT` (any non-terminal stage), When dragged to `QUALIFIED` (any other non-terminal stage), Then stage updates and persists.
+- Given a deal moved to `WON`, When confirmed, Then `closed_at` (`actualCloseDate`) timestamp set.
+
+---
+
+## 2. Context Check
+- **Deps:** 7.1+7.3 (`PATCH /deals/:id` with `stageId` change already writes history + sets `status='WON'/'LOST'` + `actualCloseDate` when entering a terminal stage). `useDealStages` + `useDeals` hooks already shipped.
+- **No BE work** — the contract is already complete. AC2's "closed_at" lands as `actualCloseDate` on the Deal row (the existing `service.update()` derives it from the destination stage's `isWon`/`isLost` flags).
+- **DnD library:** add `@dnd-kit/core` + `@dnd-kit/sortable` (~12 KB gzipped, tree-shakeable, accessibility built in via keyboard sensor). Picked over `react-beautiful-dnd` (deprecated, unmaintained) and `react-dnd` (heavier API + HTML5 backend quirks on mobile). dnd-kit is the modern standard for drag-between-lists.
+- **Data fetching:** kanban needs ALL open deals at once (no per-column pagination — would break drag UX). `useDeals` already supports `limit=100` (max). For P1 cap at limit=100; if a tenant has >100 open deals the kanban shows a warning + link to switch to the table view. P2: virtual-scroll columns with `@tanstack/react-virtual`.
+- **Optimistic update:** on drop, immediately move the card to the new column in the React Query cache via `qc.setQueryData`, then fire `useUpdateDeal`. On error: roll back the cache + show a sonner toast. The existing `useUpdateDeal` already invalidates `['deals','list']` on success — for kanban we want `setQueryData` instead so the column doesn't flicker through a refetch.
+- **Won/Lost confirm gate:** moving INTO a stage where `isWon` or `isLost` opens a typed-confirm dialog ("type close" — same pattern as CancelInvoiceDialog/SuspendTenantDialog) before firing the PATCH. Drop is canceled if user dismisses. Reason: a misdrag onto Won writes `actualCloseDate` and the user's audit trail forever shows that closure event — irreversible from the UX POV.
+- **View toggle:** the existing `/deals` page (table) gets a 2-button segmented control in the header — `Table` ↔ `Board`. State lives in `?view=board` query param so deep links work and refresh preserves choice.
+
+## 3. Files to Touch
+| Layer | Path |
+|---|---|
+| Deps | `apps/web/package.json` (+ `@dnd-kit/core`, `@dnd-kit/sortable`, `@dnd-kit/utilities`) |
+| FE (new) | `apps/web/src/features/deals/components/{KanbanBoard,KanbanColumn,DealCard,ConfirmCloseDialog,ViewToggle}.tsx` · `apps/web/src/features/deals/api/useMoveDealOptimistic.ts` |
+| FE (modify) | `apps/web/src/features/deals/pages/DealsListPage.tsx` (add ViewToggle in the header; render `<KanbanBoard>` when `?view=board`) |
+| Postman | none — no new endpoints. |
+| Tests | `apps/web/src/features/deals/components/KanbanBoard.test.tsx` (1 file, both ACs via component test — see §4) |
+
+## 4. Implementation Steps
+**FE:**
+1. **Install** `@dnd-kit/core@^6` + `@dnd-kit/sortable@^8` + `@dnd-kit/utilities@^3`. Lockfile: `npm i --workspace=apps/web @dnd-kit/core @dnd-kit/sortable @dnd-kit/utilities`.
+2. **`useMoveDealOptimistic.ts`** — wraps `useUpdateDeal` to add cache surgery:
+   - `mutationFn: ({ dealId, toStageId }) => api.patch(...)`.
+   - `onMutate({ dealId, toStageId })`: snapshot the current `['deals','list', queryKey]` cache; mutate it to move the deal to the new stage + recalc `weightedValueCents` against the new stage's probability (use `useDealStages` cache); return the snapshot.
+   - `onError(_, __, ctx)`: restore the snapshot; toast "Couldn't move deal".
+   - `onSuccess(deal)`: `qc.setQueryData(['deals','detail', deal.id], deal)`. Don't `invalidateQueries` — that would cause a full list refetch + flicker; the optimistic cache is already correct.
+3. **`DealCard.tsx`** — sortable item via `useSortable({ id: deal.id })`. Renders title, value formatted (`formatCents`), contact name, owner avatar (initials), expectedCloseDate. Uses `transform`/`transition` from useSortable for the drag visual; `cursor-grab` → `cursor-grabbing`.
+4. **`KanbanColumn.tsx`** — droppable container via `useDroppable({ id: stage.id })`. Header shows stage name + StagePill probability + count of deals in column. List of `DealCard` wrapped in `SortableContext`. Empty state: dashed-border drop zone "Drop here to move".
+5. **`KanbanBoard.tsx`** — top-level. `DndContext` with `closestCorners` collision detection + `KeyboardSensor` + `PointerSensor`. Reads `useDealStages` + `useDeals({ limit: 100, status: 'OPEN' })` so closed deals don't clutter the board (dedicated columns still show for Won/Lost — but only the most-recent N closed deals). On `onDragEnd`:
+   - If `over.id === active.dataset.stageId` → no-op.
+   - Look up target stage; if `isWon || isLost` → open `ConfirmCloseDialog`, defer the mutation until confirm.
+   - Else fire `useMoveDealOptimistic` immediately.
+   - Wrap in horizontal-scroll container at `overflow-x-auto` with `snap-x` so columns stay aligned on mobile.
+6. **`ConfirmCloseDialog.tsx`** — typed-confirm "type close" dialog. Body: "Closing this deal as **WON / LOST** stamps the actualCloseDate to today. This is permanent — the audit trail shows the closure event." Primary button color matches stage (emerald for Won, rose for Lost). On confirm: fires the deferred mutation. On cancel: drop reverts (no cache change).
+7. **`ViewToggle.tsx`** — 2-button segmented control. Reads/writes `?view=board|table` via `useSearchParams`. Default = `table`.
+8. **`DealsListPage.tsx`** — read `searchParams.get('view')`; if `board`, replace the table+filters card with `<KanbanBoard />`. Keep the eyebrow/title/CTA header common. Hide the `Status` filter when on board (the board itself splits by stage).
+9. **Tests** `KanbanBoard.test.tsx` — DnD-kit interactions are notoriously hard to drive in jsdom (they use PointerEvents). Instead of simulating real drag, use the **internal handler approach**: render `<KanbanBoard>`, then call its `onDragEnd` directly via a `data-test-handle` ref OR extract `handleDragEnd(active, over)` as a pure function colocated in `KanbanBoard.tsx` and unit-test that. Two tests:
+   - **AC1**: `handleDragEnd({ active: deal-A, over: stage-Qualified })` where deal-A.stageId = stage-LeadIn → `useMoveDealOptimistic.mutate` was called with `{ dealId: 'A', toStageId: 'qualified-id' }`, NO confirm dialog opened.
+   - **AC2**: `handleDragEnd({ active: deal-B, over: stage-Won })` → confirm dialog opened (assert the rendered "type close" text); typing "close" + clicking confirm → mutation fires with target stageId.
+
+## 5. Acceptance Verification
+| AC | Proof |
+|---|---|
+| 1 | `KanbanBoard.test.tsx::drag from Lead In → Qualified fires the move mutation with the new stageId; no confirm gate`. The persistence (DB write + history row) is already proven by `deal-update-stage.test.ts` from Story 7.1+7.3. |
+| 2 | `KanbanBoard.test.tsx::drag onto Won opens the confirm dialog; on confirm the move fires; existing API test (`deal-update-stage.test.ts::transition to Won → actualCloseDate set`) proves the persisted timestamp`. |
+
+## 6. Definition of Done
+**FE:** `?view=board` renders the kanban; cards drag-and-drop between columns with optimistic cache update + error rollback; Won/Lost transitions gated by typed-confirm dialog; keyboard a11y works (space → arrows → space); web typecheck clean; 2 component tests green.
+**BE:** zero changes — relies on shipped 7.1+7.3 contract.
+**Ship:** API+web typecheck clean · 235+ existing tests still green · PR linked to Jira `7.2`.
+
+## 7. Notes / Decisions
+- **Stage names in the AC are placeholder** — the Jira story shows `PROSPECT/QUALIFIED/...` but our default seeded pipeline (Story 7.1+7.3) uses `Lead In, Qualified, Proposal, Negotiation, Won, Lost`. The kanban renders whatever stages the tenant's `dealStage` rows define — "PROSPECT" in the AC is just illustrative of "any non-terminal source stage".
+- **`@dnd-kit` over `react-beautiful-dnd`** — RBD is deprecated (Atlassian discontinued maintenance). dnd-kit is actively maintained, smaller, and ships keyboard a11y by default. Worth the breaking-change risk if RBD ever has to be replaced anyway.
+- **Optimistic update + cache surgery, not invalidate** — invalidate would refetch the list, flicker the card back to its old column for ~150ms, then settle. Mutating the cache directly keeps the drag feeling instant. Rollback on error is a single `setQueryData` with the snapshot.
+- **Confirm dialog ONLY for Won/Lost transitions** — every other stage move is reversible (you can drag back). Closing a deal stamps `actualCloseDate` which lives forever in the audit trail; even moving back out of Won later, the closure event remains in `dealStageHistory`. Worth a one-extra-click gate.
+- **Cap board at limit=100 OPEN deals** — beyond that, the board UX falls apart anyway (scrolling 6 columns of 50+ cards). For tenants with more, the board shows a warning banner + link back to the table. P2: virtual-scroll columns.
+- **Test strategy: pure handler, not jsdom DnD** — dnd-kit relies on PointerEvent + getBoundingClientRect, both painful in jsdom. Extracting `handleDragEnd(active, over, stages, deals)` as a pure function lets us test the decision logic (which mutation, with what args, does it open the confirm) without simulating the drag itself. Real-drag confidence comes from manual smoke; the contract stays under test.
 **Title:** Deal CRUD with Stage History & Win Probability
 **Description:** Deals link a contact (and optionally a lead) with a stage, a BigInt value, an owner, and an expected close date. Stages are per-tenant configurable rows with a probability 0–100; weighted forecast = `value × probability / 100`. Every stage transition (including the initial one on create) writes a `deal_stage_history` row — the append-only audit trail that powers future stage-velocity analytics (P3).
 **Acceptance Criteria:**
