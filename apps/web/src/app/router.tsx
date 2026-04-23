@@ -11,6 +11,8 @@ import { LeadsListPage } from "@/features/leads/pages/LeadsListPage";
 import { ContactsListPage } from "@/features/contacts/pages/ContactsListPage";
 import { InvoicesListPage } from "@/features/invoices/pages/InvoicesListPage";
 import { InvoiceFormPage } from "@/features/invoices/pages/InvoiceFormPage";
+import { DealsListPage } from "@/features/deals/pages/DealsListPage";
+import { DealFormPage } from "@/features/deals/pages/DealFormPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 import { RedirectIfAuthed } from "./RedirectIfAuthed";
@@ -94,6 +96,9 @@ export const router = createBrowserRouter([
       { path: "/invoices", element: <InvoicesListPage /> },
       { path: "/invoices/new", element: <InvoiceFormPage /> },
       { path: "/invoices/:id", element: <InvoiceFormPage /> },
+      { path: "/deals", element: <DealsListPage /> },
+      { path: "/deals/new", element: <DealFormPage /> },
+      { path: "/deals/:id", element: <DealFormPage /> },
       { path: "/settings/tenant", element: <TenantSettings /> },
     ],
   },

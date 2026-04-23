@@ -14,6 +14,7 @@ import { tenantsRouter } from "./modules/tenants/routes.js";
 import { leadsRouter } from "./modules/leads/routes.js";
 import { contactsRouter } from "./modules/contacts/routes.js";
 import { invoicesRouter } from "./modules/invoices/routes.js";
+import { dealsRouter, dealStagesRouter } from "./modules/deals/routes.js";
 import { platformAuthRouter } from "./modules/platform/auth/routes.js";
 import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
 
@@ -64,6 +65,8 @@ export function createApp(): Application {
   app.use("/leads", leadsRouter);
   app.use("/contacts", contactsRouter);
   app.use("/invoices", invoicesRouter);
+  app.use("/deals", dealsRouter);
+  app.use("/deal-stages", dealStagesRouter);
 
   // Tail-mount: anything not matched above lands here as a JSON 404 envelope.
   app.use(notFoundHandler);

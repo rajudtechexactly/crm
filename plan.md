@@ -26,7 +26,120 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `6.5` · **Epic:** System (Validation & Error Handling) · **Priority / Points:** `P1 | 3`
+**Jira ID:** `7.1 + 7.3` · **Epic:** CRM — Deals Pipeline · **Priority / Points:** `P0 | 8`
+**Title:** Deal CRUD with Stage History & Win Probability
+**Description:** Deals link a contact (and optionally a lead) with a stage, a BigInt value, an owner, and an expected close date. Stages are per-tenant configurable rows with a probability 0–100; weighted forecast = `value × probability / 100`. Every stage transition (including the initial one on create) writes a `deal_stage_history` row — the append-only audit trail that powers future stage-velocity analytics (P3).
+**Acceptance Criteria:**
+- Given a contact, When creating a deal, Then deal is linked.
+- Given a deal, When listed, Then includes stage, value, owner, contact name.
+- Given a deal moved between stages, When transitioned, Then a history row is inserted.
+- Given a stage with `probability=70`, When deal is in that stage, Then weighted forecast = value × 0.7.
+
+---
+
+## 2. Context Check
+- **Deps:** 1.2+1.4 (auth + tenant context), 1.5 (RBAC — deal delete is ADMIN+), 3.3 (Contacts — primary link), 3.1 (Leads — optional link for pre-conversion deals), 6.1+ (envelope + validate + UUID-param schemas).
+- **Migrations:** `add_deals` — three tables:
+  - `deal_stages` — per-tenant pipeline config: `id, tenant_id, name, position int, probability int (0–100), is_won bool, is_lost bool, is_active bool, created_at, updated_at`. Uniq `(tenant_id, position)` so drag-reorder (P2) stays deterministic.
+  - `deals` — `id, tenant_id, title, value_cents bigint, currency char(3) default 'INR', stage_id uuid NOT NULL, contact_id uuid NOT NULL, lead_id uuid NULL, owner_user_id uuid NOT NULL, expected_close_date date NULL, actual_close_date date NULL, status enum(OPEN|WON|LOST) default OPEN, created_by_user_id uuid, created_at, updated_at`. Index `(tenant_id, status, stage_id)` for list queries.
+  - `deal_stage_history` — `id, tenant_id, deal_id, from_stage_id uuid NULL, to_stage_id uuid NOT NULL, moved_by_user_id uuid, note text NULL, created_at`. Append-only; no update / delete endpoint. Index `(tenant_id, deal_id, created_at desc)`.
+  - **Default stages seeded per tenant** — inside `createWithOwner` AND via migration SQL for existing tenants. 6 rows: `Lead In (10%), Qualified (25%), Proposal (50%), Negotiation (70%), Won (100%, is_won=true), Lost (0%, is_lost=true)` at positions 1–6.
+- **Env / infra:** none new. `Deal` + `DealStage` + `DealStageHistory` join `TENANT_SCOPED_MODELS` in the Prisma extension so auto-injection of `tenantId` holds.
+- **Money:** `value_cents BigInt` following the invoices convention. `weightedValueCents = value_cents * probability / 100n` — BigInt math, rounded down (probability is integer 0–100, no fractional percentages in P1).
+- **Stage transition semantics:** `service.update()` compares `existing.stageId` vs `input.stageId`; on change inside the tx it writes a history row + updates `status/actualCloseDate` if the new stage is `is_won`/`is_lost`. On create, always writes an initial row (`fromStageId=null`).
+- **FE:** list + create + detail/edit form. Pipeline-kanban board is out of scope (that's 7.2). Stage-velocity analytics is out (P3).
+
+## 3. Files to Touch
+| Layer | Path |
+|---|---|
+| DB | `packages/db/prisma/schema.prisma` (+ `DealStage`, `Deal`, `DealStageHistory`, `DealStatus` enum; extend `Tenant` + `User` + `Contact` + `Lead` backrefs) · `packages/db/prisma/migrations/<ts>_add_deals/migration.sql` (dev + `crm_test`) |
+| Shared | `packages/shared-types/src/deal.ts` (new — `DealCreateInput`, `DealUpdateInput`, `DealListQuery`, `DealListItem`, `DealDetail`, `DealStageDTO`, `DealStageHistoryEntry`) · re-export from `index.ts` |
+| API (new module) | `apps/api/src/modules/deals/{service,controller,routes,schema,forecast}.ts` · `apps/api/src/modules/deals/stages/{service,controller,routes}.ts` |
+| API (modify) | `apps/api/src/modules/tenants/repo.ts` (+ `seedDefaultDealStages(tx, tenantId)` called from `createWithOwner`) · `apps/api/src/shared/db.ts` or wherever `TENANT_SCOPED_MODELS` lives (add the 3 new models) · `apps/api/src/app.ts` (mount `/deals` + `/deal-stages`) |
+| Tests | `apps/api/src/modules/deals/{deal-create,deal-list,deal-update-stage,deal-stages,deal-isolation}.test.ts` (5 files) |
+| FE (new) | `apps/web/src/features/deals/{api/{useDeals,useDeal,useCreateDeal,useUpdateDeal,useDealStages}.ts,components/{StagePill,DealDrawer}.tsx,pages/{DealsListPage,DealFormPage}.tsx,schema.ts,utils/formatValue.ts}` |
+| FE (modify) | `apps/web/src/app/{router.tsx,Sidebar.tsx}` (+ "Deals" nav item) |
+| Postman | EPIC 7 folder: 8 requests — `List stages`, `List deals`, `Create deal`, `Get deal`, `Update deal (stage change)`, `Update deal (non-stage)`, `Delete deal`, `Forecast check (weighted)` |
+
+## 4. Implementation Steps
+**BE:**
+1. **Prisma schema** — add enum `DealStatus { OPEN WON LOST }`. Add 3 models:
+   - `DealStage { id, tenantId, name, position Int, probability Int (0–100), isWon Bool, isLost Bool, isActive Bool, ... @@unique([tenantId, position]), @@map("deal_stages") }`
+   - `Deal { id, tenantId, title, valueCents BigInt, currency, stageId, contactId, leadId?, ownerUserId, expectedCloseDate Date?, actualCloseDate Date?, status DealStatus, createdByUserId, ..., @@index([tenantId, status, stageId]), @@index([tenantId, contactId]) }` + relations: `stage Stage`, `contact Contact` (Restrict), `lead Lead?` (SetNull), `owner User` (Restrict), `createdBy User` (Restrict), `history DealStageHistory[]`.
+   - `DealStageHistory { id, tenantId, dealId, fromStageId?, toStageId, movedByUserId, note?, createdAt, @@index([tenantId, dealId, createdAt(sort:Desc)]) }`.
+2. **Migration** `add_deals` — hand-write SQL (avoids prisma migrate dev interactive). Create the 3 tables + enum + indexes + FKs. Then seed default stages **for every existing tenant**:
+   ```sql
+   INSERT INTO deal_stages (id, tenant_id, name, position, probability, is_won, is_lost, is_active, created_at, updated_at)
+   SELECT gen_random_uuid(), t.id, s.name, s.position, s.probability, s.is_won, s.is_lost, true, now(), now()
+   FROM tenants t, (VALUES
+     ('Lead In', 1, 10, false, false),
+     ('Qualified', 2, 25, false, false),
+     ('Proposal', 3, 50, false, false),
+     ('Negotiation', 4, 70, false, false),
+     ('Won', 5, 100, true, false),
+     ('Lost', 6, 0, false, true)
+   ) AS s(name, position, probability, is_won, is_lost);
+   ```
+3. **`TENANT_SCOPED_MODELS`** — add `dealStage`, `deal`, `dealStageHistory` so the Prisma extension auto-injects `tenantId` on create + where.
+4. **shared-types/deal.ts** — Zod:
+   - `dealCreateSchema { title (3–140), valueCents (BigInt-safe — accept `string|number`, coerce), currency (default 'INR'), stageId uuid, contactId uuid, leadId uuid optional, ownerUserId uuid optional (defaults to caller), expectedCloseDate ISO date optional }`.
+   - `dealUpdateSchema = dealCreateSchema.partial()` except `contactId` immutable after create (compliance: pipeline audit needs stable party link).
+   - `dealListQuerySchema { page, limit, stageId? uuid, ownerUserId? uuid, status? enum, q? text }`.
+   - DTOs: `DealListItem { id, title, stageId, stageName, stageProbability, valueCents (string for JSON-safety), currency, weightedValueCents (string), ownerUserId, ownerName, contactId, contactName, status, expectedCloseDate, updatedAt }`. `DealDetail = DealListItem & { leadId, createdByUserId, createdAt, history: DealStageHistoryEntry[] }`.
+5. **`deals/forecast.ts`** — pure `weight(valueCents: bigint, probability: number): bigint` → `(valueCents * BigInt(probability)) / 100n`. Trivially unit-testable; reused by list DTO mapper.
+6. **`deals/service.ts`**:
+   - `create(ctx, input)` — inside tx: validate stage belongs to tenant; verify contact exists (scoped client handles tenant filter); create deal; insert initial history (`fromStageId=null, toStageId=input.stageId, movedByUserId=ctx.userId`); if the new stage `isWon` → set `status=WON, actualCloseDate=today`; if `isLost` → `status=LOST, actualCloseDate=today`.
+   - `update(ctx, id, input)` — load existing; if `input.stageId` present AND ≠ existing.stageId: verify new stage, insert history row, update status/actualCloseDate per stage flags inside the same tx. Non-stage updates bypass history.
+   - `list(ctx, query)` — single query with `include: { stage: true, owner: { select: name,email }, contact: { select: name } }`; map to `DealListItem` with `weight()`.
+   - `get(ctx, id)` — include stage + contact + owner + history (ordered desc).
+   - `remove(ctx, id)` — hard delete (ADMIN+). Cascade via Prisma `onDelete: Cascade` on history.
+7. **`deals/controller.ts` + `routes.ts`** — standard CRUD shape with `requireTenant` + `validate()` per-method + `uuidIdParamSchema` on `:id` routes. `POST /:id` and `PATCH /:id` bodies validated. DELETE requires `requireRole('ADMIN')`.
+8. **`deals/stages/*`** — `GET /deal-stages` list (tenant-scoped), returns all active stages ordered by position. Create/update/reorder endpoints scaffolded but gated `P2` (out of this PR; ship read-only for 7.1+7.3). The seed at signup is what populates them.
+9. **`tenants/repo.ts::createWithOwner`** — after creating tenant+user, call `seedDefaultDealStages(tx, tenant.id)` with the same 6-row list as the migration.
+10. **`app.ts`** — mount `app.use('/deals', dealsRouter); app.use('/deal-stages', dealStagesRouter);`.
+11. **Tests** (5 files):
+   - `deal-create.test.ts`: happy path → returns DTO; validates contact belongs to tenant (404); validates stage belongs to tenant (404 STAGE_NOT_FOUND); initial history row inserted; Won-stage → status=WON + actualCloseDate set.
+   - `deal-list.test.ts`: seed 3 deals across 2 stages → list returns stage/name/owner/contact fields; weightedValueCents math (value=1,000,000 cents @ 70% → 700,000); filter by `stageId`; paging.
+   - `deal-update-stage.test.ts`: move stage → history row inserted with correct from/to/moverUserId; non-stage PATCH (title change) does NOT insert history; transition to Won stage → status=WON + actualCloseDate.
+   - `deal-stages.test.ts`: GET /deal-stages returns the 6 seeded stages ordered by position; cross-tenant isolation (tenant A can't see tenant B's stages).
+   - `deal-isolation.test.ts`: cross-tenant deal GET/PATCH/DELETE → 404.
+
+**FE:**
+1. **`features/deals/schema.ts`** — re-export zod schemas from `@crm/shared-types/deal`.
+2. **`api/useDealStages`** — `GET /deal-stages`, 5-min staleTime (rarely changes).
+3. **`api/useDeals`** — paginated list; params match the query schema.
+4. **`api/useDeal`** — detail by id.
+5. **`api/useCreateDeal` / `useUpdateDeal`** — mutations with cache invalidation of `['deals','list']` and patch of `['deals','detail',id]`.
+6. **`components/StagePill.tsx`** — colored pill by stage position (`Lead In→slate, Qualified→blue, Proposal→indigo, Negotiation→amber, Won→emerald, Lost→rose`); tiny probability chip beside it (`70%`).
+7. **`components/DealDrawer.tsx`** — slide-in panel with form + history timeline (oldest → newest).
+8. **`pages/DealsListPage.tsx`** — table with stage pill, value (formatted ₹1,00,000), weighted value, owner, contact, expected close. Eyebrow + `New deal` primary CTA. Filter by stage + owner + status. Skeleton while loading.
+9. **`pages/DealFormPage.tsx`** — create + edit; react-hook-form; on stage change, warn "Moving to Won closes the deal" if switching to a `isWon` stage.
+10. **`utils/formatValue.ts`** — wrap the existing `formatRupees` from invoices (BigInt cents → `₹1,00,000.00`).
+11. **Sidebar** — add `Deals` between `Leads` and `Contacts` (LucideIcon `TrendingUp`).
+12. **Router** — `/deals` + `/deals/new` + `/deals/:id` inside the authed shell.
+
+## 5. Acceptance Verification
+| AC | Proof |
+|---|---|
+| 1 | `deal-create.test.ts::create with valid contactId → 201 + deal.contactId === seeded contact id; contactId from another tenant → 404 CONTACT_NOT_FOUND`. |
+| 2 | `deal-list.test.ts::list returns stage (id+name), valueCents, ownerName, contactName on every row`. |
+| 3 | `deal-update-stage.test.ts::PATCH stageId=<new> → deal_stage_history gets +1 row with { fromStageId:<old>, toStageId:<new>, movedByUserId:<caller> }; title-only PATCH adds no history`. |
+| 4 | `deal-list.test.ts::deal with valueCents=1_000_000 in stage probability=70 → weightedValueCents="700000"` (string for JSON-safety on BigInt). |
+
+## 6. Definition of Done
+**BE:** 3 tables migrated to dev + `crm_test` · 6 default stages auto-seeded per tenant (existing + new) · deal CRUD + stage transition history · weighted forecast math · 5 new test files + 4 ACs green · 216+ existing tests still green · ESLint clean.
+**FE:** `/deals` list + `/deals/new` + `/deals/:id` ship · sidebar nav updated · sonner toasts on all mutations · web typecheck clean.
+**Ship:** Postman EPIC 7 folder (8 requests) · API+web typecheck clean · PR linked to Jira `7.1 + 7.3`.
+
+## 7. Notes / Decisions
+- **`DealStage` as its own per-tenant table, not an enum** — the AC requires configurable probability. Enum-with-static-probability would force a schema change every time a tenant tweaks their pipeline. Separate table is the only honest answer for "configurable per tenant".
+- **Default pipeline seeded, not empty** — an empty pipeline means signup → create deal fails (no stages to pick). Seed the standard 6-stage pipeline and let tenants rename/reorder/disable in a future story (7.2+).
+- **`contactId` required, `leadId` optional** — the AC says "given a contact, when creating a deal, then deal is linked". Deals DO always need a concrete party. `leadId` is a historical link for pre-conversion deals and gets `SetNull` on lead delete so we don't orphan pipeline.
+- **`value_cents BigInt` with `weighted = value * probability / 100n`** — matches invoices convention; keeps money math exact. Probability as Int 0–100 (not Decimal) — fractional percentages have no business value and would complicate the UI stepper.
+- **History table is append-only** — no `DELETE /deal-stage-history/:id`. Stage history is the source of truth for future velocity analytics; rewriting it would corrupt the metric. If a user regrets a stage move they can move it back; both rows remain.
+- **`status` column redundant but cached** — technically derivable from the latest history row + stage flags. We denormalise it onto the deal row for fast list queries (`WHERE status=OPEN`) — no JOIN + GROUP BY every filter.
+- **No kanban board in this PR** — that's Story 7.2. A table is cheaper to ship and still proves all 4 ACs. Kanban lands after we have usable pipeline data to stress the drag-drop UX against.
+- **Signup-time seeding AND migration backfill** — belt-and-braces. Signup path handles new tenants; the migration handles the dev tenant and any existing `crm_test` artefacts. Idempotency: the migration uses `INSERT … SELECT` over `tenants` — if re-run (shouldn't happen, migrations are forward-only) it would duplicate; acceptable for P1.
 **Title:** Rate Limiting & Basic Security Headers — tighten auth limiters, lock CORS allowlist, verify Helmet
 **Description:** Tighten the auth rate-limit to 5/min on the truly sensitive endpoints (login, forgot-password, admin login), centralize the limiter so the duplicated definition across modules collapses, convert single-origin CORS into a comma-separated allowlist, and pin a test that asserts Helmet's headers are present so a future refactor can't silently strip them.
 **Acceptance Criteria:**

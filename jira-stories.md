@@ -266,7 +266,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 7: CRM — Deals Pipeline
 
-### Story 7.1 + 7.3 — Deal CRUD with Stage History & Win Probability
+### Story 7.1 + 7.3 — Deal CRUD with Stage History & Win Probability (✅ Done!)
 **Description:** Deals linked to contact/lead with stage, value, expected close date. Every stage transition is recorded in a history table; each stage has a configurable probability that drives weighted forecast.
 **Acceptance Criteria:**
 - Given a contact, When creating a deal, Then deal is linked.

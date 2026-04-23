@@ -24,6 +24,11 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Invoice",
   "InvoiceLineItem",
   "InvoiceAuditLog",
+  // DealStage is intentionally NOT scoped — it's seeded at signup time when
+  // there's no tenant context yet (we're CREATING the tenant). Reads filter
+  // on tenantId manually inside the deals service.
+  "Deal",
+  "DealStageHistory",
 ]);
 
 const WHERE_OPS = new Set([
