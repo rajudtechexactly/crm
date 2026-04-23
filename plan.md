@@ -26,77 +26,96 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `7.4` · **Epic:** CRM — Deals Pipeline · **Priority / Points:** `P1 | 5`
-**Title:** Convert Deal → Invoice — one-click prefill from a WON deal
-**Description:** A "Create Invoice" CTA on the deal detail page (visible only when `status='WON'`) that calls a new `POST /deals/:id/convert-to-invoice` endpoint. The endpoint creates a `DRAFT` invoice atomically, prefilled with the deal's contact (as `customerSnapshot`) and a single line item carrying the deal title + value + a default 18% GST rate. The FE then navigates to the existing `/invoices/:id` edit page where the user can adjust line items, dates, GSTIN, and send.
+**Jira ID:** `8.1 + 8.2` · **Epic:** Payments · **Priority / Points:** `P0 | 13`
+**Title:** Payment Recording — single pipeline for Manual + Stripe (HMAC-verified webhook)
+**Description:** One write path for every payment, regardless of source. Tenant users record cash/cheque/UPI/bank manually via the invoice detail page; Stripe online payments flow in via a webhook whose signature is HMAC-verified before it touches the same `recordPayment(ctx, payload)` service. The service writes a `payments` row, bumps `invoices.paid_cents`, and atomically flips invoice status to `PAID` when the running total covers `total_cents`. Webhook idempotency via a unique `(external_provider, external_id)` index — Stripe retries are no-ops.
 **Acceptance Criteria:**
-- Given a `WON` deal, When user clicks "Create Invoice", Then a draft invoice opens prefilled.
+- Given an invoice, When manual payment is recorded, Then `amount_paid` updates and status flips to `PAID` if fully paid.
+- Given a partial payment, When recorded, Then status remains `SENT` with the balance shown.
+- Given an invoice, When the customer clicks the Stripe payment link, Then the Stripe checkout opens.
+- Given a successful Stripe webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
+- Given an invalid webhook signature, When received, Then 400 is returned and no payment is recorded.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 7.1+7.3 (Deal CRUD + WON status + actualCloseDate), 4.1+4.3 (Invoice CRUD + DRAFT status + tenant-scoped numbering), 4.2 (GST split — needs a tenant GSTIN to derive the state code).
-- **No new model or migration.** The Deal and Invoice tables already exist; this story just wires a new service method that reads from the first and writes to the second.
-- **No back-link column.** Deliberately NOT adding `invoice_id` on Deal or `deal_id` on Invoice. Reasons in §7. P3+ can add a `deal_invoices` join when milestone billing lands (one deal → many invoices).
-- **Money math:** the deal's `valueCents` becomes the line item's **`unitPriceCents`** (i.e. PRE-tax). Default `taxRatePercent = 18` (the standard GST rate for Indian B2B services). Resulting invoice total = deal value × 1.18 by default. The user can edit before sending — this is industry-standard convert-to-quote behaviour (HubSpot / Pipedrive both do it this way). §7 covers the alternative we considered.
-- **Defaults:** `issueDate = today (UTC midnight)`, `dueDate = today + 30 days`, `currency = deal.currency`, `quantity = 1`. `customerSnapshot.address` and `.gstin` are LEFT EMPTY — the Contact model doesn't carry them today (Story 3.3 scope), and the user filling them in on the invoice form is the right place for that data.
-- **Idempotency:** none — clicking "Create Invoice" twice creates two drafts. Acceptable for P1; the UI shows a toast on success and the user is in control. Adding a once-only guard would require either a denormalised `last_converted_invoice_id` column or a uniqueness constraint, both of which are wrong before milestone billing exists.
-- **RBAC:** match the existing `POST /invoices` policy — any authenticated user (no requireRole gate). Sales reps and admins both convert.
-- **FE:** add a "Create Invoice" button to `DealFormPage` (edit mode) — only visible when `deal.status === 'WON'`. On click → POST → toast → navigate to `/invoices/<newId>`.
+- **Deps:** 4.x (Invoice CRUD + status lifecycle + tenant-scoped numbering). 6.1+ (envelope + UUID-param schemas). 6.5 (Helmet/CORS — webhook will need to bypass CORS).
+- **Migrations:** `add_payments` —
+  - `payments` table: `id, tenant_id, invoice_id, amount_cents bigint, currency char(3), method enum('CASH','CHEQUE','UPI','BANK_TRANSFER','STRIPE'), status enum('SUCCEEDED','REFUNDED') default SUCCEEDED, external_provider text NULL, external_id text NULL, reference text NULL, note text NULL, paid_at timestamptz NOT NULL, recorded_by_user_id uuid NULL, created_at, updated_at`. Index `(tenant_id, invoice_id, paid_at DESC)`. **Partial unique index** `(external_provider, external_id) WHERE external_id IS NOT NULL` — webhook idempotency at the DB level.
+  - `ALTER TABLE invoices ADD COLUMN paid_cents bigint NOT NULL DEFAULT 0` — denorm running total. Faster list queries (`WHERE paid_cents < total_cents` for unpaid filter) AND the auto-status-flip needs the post-write total inside the same tx anyway.
+- **Env:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. FE uses Stripe-hosted Checkout — no publishable key needed.
+- **Stripe SDK:** add `stripe@^17` (TS-typed). Signature verification via `stripe.webhooks.constructEvent(rawBody, sig, secret)` — needs **raw bytes**, not parsed JSON.
+- **Webhook route:** `POST /webhooks/stripe`, mounted with `express.raw({ type: 'application/json' })` BEFORE `express.json()`. PUBLIC — no `requireTenant`. Cross-tenant — handler reads `metadata.invoiceId` + `metadata.tenantId` from the event, looks up via `rawPrisma()`, then runs `recordPayment` inside `runInTenantContext({ tenantId, ... })` so the scoped extension fires correctly.
+- **`recordPayment(ctx, input)` — single pipeline, both surfaces dispatch here:**
+  1. Load invoice (scoped). Reject if `status ∉ {SENT, OVERDUE, PAID}` → `409 INVOICE_NOT_PAYABLE` (DRAFT/CANCELLED can't take payments).
+  2. Insert payment. If `externalId` set: `INSERT … ON CONFLICT (external_provider, external_id) DO NOTHING RETURNING id` — second arrival no-ops. Skipped insert → return `{ alreadyApplied: true }`.
+  3. `newPaid = invoice.paidCents + amountCents`. Update invoice: `paidCents = newPaid`, `status = newPaid >= totalCents ? 'PAID' : invoice.status`.
+- **Payment-link:** `POST /invoices/:id/payment-link` (tenant-auth) → `stripe.checkout.sessions.create({ mode:'payment', line_items:[{ price_data:{ currency, unit_amount: balanceCents, product_data:{ name: invoice.number }}, quantity:1 }], metadata:{ invoiceId, tenantId }, success_url, cancel_url })`. Returns `{ url }`. Reject if `balance ≤ 0` → `409 INVOICE_FULLY_PAID`.
+- **FE:** `<PaymentsSection>` block on `InvoiceFormPage` (only when status ∈ {SENT, OVERDUE, PAID}) showing balance + payments list + "Record payment" + "Generate payment link" CTAs. Existing status pill auto-reflects the flip.
+- **Out of scope:** refunds (P2 — enum has REFUNDED for forward-compat, no writer), reconciliation CSV (P2), Razorpay/multi-provider (P3 — `external_provider` column is generic).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| Shared | `packages/shared-types/src/deal.ts` (+ `DealConvertToInvoiceResponse = { invoiceId: string }`) — re-exports already in place |
-| API (modify) | `apps/api/src/modules/deals/{service,controller,routes}.ts` (+ `convertToInvoice` method, `POST /:id/convert-to-invoice` route) |
-| Tests | `apps/api/src/modules/deals/deal-convert-to-invoice.test.ts` |
-| FE (new hook) | `apps/web/src/features/deals/api/useConvertDealToInvoice.ts` |
-| FE (modify) | `apps/web/src/features/deals/pages/DealFormPage.tsx` (+ "Create Invoice" button — gated on `deal.status === 'WON'`) |
-| Postman | EPIC 7: `Convert WON deal → invoice` |
+| DB | `packages/db/prisma/schema.prisma` (+ `Payment`, `PaymentMethod`, `PaymentStatus`; `Invoice.paidCents`) · `packages/db/prisma/migrations/<ts>_add_payments/migration.sql` |
+| Shared | `packages/shared-types/src/payment.ts` (new) + `index.ts` re-export |
+| API (new) | `apps/api/src/modules/payments/{service,controller,routes,schema}.ts` · `apps/api/src/modules/payments/stripe/{client,checkout,webhook}.ts` (Stripe-specific surface kept isolated) |
+| API (modify) | `apps/api/src/shared/config.ts` (+ `stripe` keys + `successUrl`/`cancelUrl`) · `apps/api/src/shared/db.ts` (add `Payment` to `TENANT_SCOPED_MODELS`) · `apps/api/src/test/setup.ts` (truncate payments) · `apps/api/src/app.ts` (mount `/webhooks/stripe` raw BEFORE json; mount `/payments` + nested `/invoices/:id/payments` + `/invoices/:id/payment-link`) |
+| Tests | `apps/api/src/modules/payments/{payment-record-manual,payment-list,payment-link-create,payment-stripe-webhook}.test.ts` (4 files, all 5 ACs) |
+| FE (new) | `apps/web/src/features/invoices/api/{usePayments,useRecordPayment,usePaymentLink}.ts` · `apps/web/src/features/invoices/components/{PaymentsSection,RecordPaymentDialog}.tsx` |
+| FE (modify) | `apps/web/src/features/invoices/pages/InvoiceFormPage.tsx` (+ `<PaymentsSection>` below the form when status ∈ {SENT, OVERDUE, PAID}) |
+| Postman | EPIC 8 folder: 6 requests — `Record payment`, `List payments`, `Generate payment link`, `Stripe webhook (valid)`, `Stripe webhook (invalid sig)`, `Stripe webhook (duplicate event)` |
 
 ## 4. Implementation Steps
 **BE:**
-1. **`shared-types/deal.ts`** — add `export type DealConvertToInvoiceResponse = { invoiceId: string };`. Tiny payload — the FE just needs the id to navigate.
-2. **`deals/service.ts::convertToInvoice(ctx, id)`**:
-   - Load the deal (scoped — 404 on cross-tenant). Include `contact` (name, email).
-   - If `deal.status !== 'WON'` → throw `AppError('DEAL_NOT_WON', 409, 'Only WON deals can be converted to invoices')`.
-   - Build the invoice create payload:
-     - `customerSnapshot = { name: contact.name, ...(contact.email ? { email: contact.email } : {}) }` — leave `address`/`gstin` undefined; user fills on the form.
-     - `issueDate = today.toISOString().slice(0,10)`.
-     - `dueDate = (today + 30 days).toISOString().slice(0,10)`.
-     - `currency = deal.currency`.
-     - `notes = "Created from deal: <title>"` — gives the user a breadcrumb in the invoice detail.
-     - `lines = [{ description: deal.title, quantity: '1', unitPriceCents: Number(deal.valueCents), taxRatePercent: 18 }]`.
-   - Delegate to the existing `invoiceService.create(ctx, payload)` — that's the proven path (numbering, GST split, audit log, customerSnapshot freeze). Keeps the convert flow honest with the rest of invoice creation.
-   - Return `{ invoiceId: created.id }`.
-3. **`deals/controller.ts::convertToInvoice(req, res)`** — `created(res, await service.convertToInvoice(ctx(req), req.params.id!))`.
-4. **`deals/routes.ts`** — `dealsRouter.post('/:id/convert-to-invoice', ...requireTenant, validate(uuidIdParamSchema, "params"), asyncHandler(controller.convertToInvoice))`. NO `requireRole('ADMIN')` — matches the open `POST /invoices` policy.
-5. **Tests** `deal-convert-to-invoice.test.ts` (5 cases):
-   - **AC**: WON deal → 201 with `{ invoiceId }`; the invoice exists with `status='DRAFT'`, has 1 line item with `description = deal.title`, `unitPriceCents = deal.valueCents`, `taxRatePercent = 18`, `customerSnapshot.name = contact.name`, `dueDate = +30 days`.
-   - OPEN deal → 409 `DEAL_NOT_WON`.
-   - LOST deal → 409 `DEAL_NOT_WON`.
-   - Cross-tenant id → 404.
-   - Tenant without GSTIN → 422 `TENANT_STATE_REQUIRED` (inherited from invoiceService — proves we're delegating, not bypassing the GST guard).
+1. **Migration** — hand-write SQL: enums, `payments` table + indexes, partial unique index `(external_provider, external_id) WHERE external_id IS NOT NULL`, `ALTER TABLE invoices ADD COLUMN paid_cents bigint NOT NULL DEFAULT 0`. Apply to dev + `crm_test`. Update Prisma schema; `prisma generate`. Add `Payment` to `TENANT_SCOPED_MODELS` and to test-setup truncate list (BEFORE `invoice.deleteMany` because of FK).
+2. **`shared-types/payment.ts`** — Zod `paymentRecordSchema { amountCents:int>0, method:enum, paidAt:isoDate, reference?, note? }`. DTOs: `PaymentDTO { id, invoiceId, amountCents (string), currency, method, status, externalProvider, externalId, reference, note, paidAt, recordedByUserId, createdAt }`. `amountCents` as STRING on the wire (BigInt-safety, matches deals).
+3. **`payments/service.ts::recordPayment(ctx, input)`** — implements the §2 tx. Returns `{ payment: PaymentDTO, invoiceStatus, alreadyApplied: boolean }`.
+4. **`payments/controller.ts` + `routes.ts`** — `POST /invoices/:id/payments` (manual), `GET /invoices/:id/payments` (list). Validate body/params via shared schemas + `uuidIdParamSchema`. Manual create defaults `status='SUCCEEDED'`, `recordedByUserId=ctx.userId`, `externalProvider/Id=null`.
+5. **`payments/stripe/client.ts`** — lazy-init `Stripe(config.stripe.secretKey)`. If `STRIPE_SECRET_KEY` is empty, throw `STRIPE_NOT_CONFIGURED` from any caller — keeps tests hermetic and lets local dev work without Stripe keys.
+6. **`payments/stripe/checkout.ts::createCheckoutSession(invoice, balanceCents)`** — calls Stripe SDK with `metadata:{ invoiceId, tenantId }`. Returns `session.url`. Wired by `POST /invoices/:id/payment-link` in routes.
+7. **`payments/stripe/webhook.ts`**:
+   - Read `stripe-signature` header. `event = stripe.webhooks.constructEvent(req.body /* Buffer from express.raw */, sig, config.stripe.webhookSecret)` — throws on bad sig → catch → 400 `INVALID_SIGNATURE`. **Zero rows written.**
+   - `event.type === 'checkout.session.completed'`: pull `metadata.invoiceId/tenantId`, `payment_intent` (external id), `amount_total`. `rawPrisma().invoice.findUnique` to confirm. `runInTenantContext({ tenantId, userId: SYSTEM, role: 'OWNER' }, () => recordPayment({ ..., externalProvider:'stripe', externalId:payment_intent, recordedByUserId:null }))`.
+   - Other event types: log + 200 (Stripe expects 2xx else retries forever).
+8. **`app.ts`** wiring order — `requestId → accessLog → helmet → cors → POST /webhooks/stripe (express.raw) → express.json → routers → notFoundHandler → errorHandler`. Raw mount MUST come before json or signature verification fails on every request.
+9. **`config.ts`** — `stripe: { secretKey, webhookSecret, successUrl: ${appUrl}/invoices/${id}?paid=1, cancelUrl: ${appUrl}/invoices/${id} }`.
+10. **Tests** (4 files):
+    - `payment-record-manual.test.ts`: full payment → status PAID, paidCents == totalCents (AC1); two partials sum to total → flip after 2nd, balance shown via `total - paid` (AC2); zero/negative amount → 400; DRAFT → 409 INVOICE_NOT_PAYABLE; CANCELLED → 409; cross-tenant → 404.
+    - `payment-list.test.ts`: returns payments paidAt desc; cross-tenant invoice → 404.
+    - `payment-link-create.test.ts`: `vi.mock('stripe')` returning `{ checkout:{ sessions:{ create: () => ({ url:'https://stripe.test/cs_xxx' }) }}}`; SENT invoice → 200 + url; DRAFT → 409; PAID (balance=0) → 409 INVOICE_FULLY_PAID.
+    - `payment-stripe-webhook.test.ts`: build a `checkout.session.completed` event, sign with a known test secret via `stripe.webhooks.generateTestHeaderString` → POST raw body + sig → 200 + payment row exists + invoice flipped to PAID (AC3+AC4). Invalid sig → 400 INVALID_SIGNATURE + zero payment rows (AC5). Duplicate event (same `payment_intent`) → second POST 200, no second payment row (idempotency at DB level).
 
 **FE:**
-1. **`useConvertDealToInvoice.ts`** — `useMutation<{ invoiceId: string }, ApiClientError, string>(id => api.post('/deals/' + id + '/convert-to-invoice').then(r => r.data))`. On success: `qc.invalidateQueries({ queryKey: ['invoices', 'list'] })`.
-2. **`DealFormPage.tsx`** — when `isEdit && deal && deal.status === 'WON'`: render a "Create invoice" button (emerald-tinted outline, `Receipt` icon) next to the form's existing buttons. `onConvert`: fire the mutation; on success `toast.success('Invoice draft created')` → `navigate('/invoices/' + invoiceId)`. On error: `toast.error(err.message)` (handles `TENANT_STATE_REQUIRED` → user-friendly "Set a GSTIN in Workspace Settings before converting").
+1. **`api/usePayments(invoiceId)`** — `GET /invoices/:id/payments`, 30s staleTime.
+2. **`api/useRecordPayment(invoiceId)`** — `POST`, invalidates `['payments', invoiceId]` + `['invoices','detail',invoiceId]` + `['invoices','list']`.
+3. **`api/usePaymentLink(invoiceId)`** — POST mutation; on success `window.open(url, '_blank')`.
+4. **`PaymentsSection.tsx`** — balance card (`total - paid` formatted via existing `formatRupees`) + payments table (date, method, amount, reference) + two CTAs ("Record payment" outline; "Generate payment link" primary when balance > 0). Hidden for DRAFT/CANCELLED.
+5. **`RecordPaymentDialog.tsx`** — form with amount (₹ → cents conversion), method select, paid-at date (default today), reference, note. Sonner toast on success + dialog close + cache invalidate.
+6. **`InvoiceFormPage.tsx`** — render `<PaymentsSection invoice={existing} />` when `existing && existing.status !== 'DRAFT' && existing.status !== 'CANCELLED'`.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `deal-convert-to-invoice.test.ts::WON deal → 201 + new invoice exists with correct snapshot, line item, status DRAFT, dueDate=+30`. Manual: in dev, open a WON deal → click "Create invoice" → lands on /invoices/<id> with the form pre-filled. |
+| 1 | `payment-record-manual.test.ts::full payment → invoice.status='PAID', paidCents=totalCents`. |
+| 2 | `payment-record-manual.test.ts::partial → status stays SENT; balance = totalCents - paidCents > 0`. Manual: FE shows balance in PaymentsSection. |
+| 3 | `payment-link-create.test.ts::SENT invoice → 200 + checkout url returned`. Manual: clicking the FE button opens Stripe-hosted page (test card `4242…`). |
+| 4 | `payment-stripe-webhook.test.ts::valid checkout.session.completed → 200 + payment row + invoice status flipped`. |
+| 5 | `payment-stripe-webhook.test.ts::invalid signature → 400 INVALID_SIGNATURE; zero payment rows`. |
 
 ## 6. Definition of Done
-**BE:** `POST /deals/:id/convert-to-invoice` ships, delegates to `invoiceService.create` (no duplicated invoice logic), 5 new tests + 1 AC green, 235+ existing tests still green, ESLint + typecheck clean.
-**FE:** "Create invoice" button on WON deals only; success → navigate to the prefilled invoice form; web typecheck clean.
-**Ship:** Postman EPIC 7 + `Convert WON deal → invoice` · PR linked to Jira `7.4`.
+**BE:** payments table migrated to dev + `crm_test` · `paid_cents` denorm on invoices · `recordPayment` is the only write path · Stripe webhook signature-verified + DB-level idempotent · 4 new test files + 5 ACs green · 240+ existing tests still green · ESLint + typecheck clean.
+**FE:** PaymentsSection + RecordPaymentDialog + payment-link button ship on invoice detail when status ∈ {SENT, OVERDUE, PAID} · sonner toasts on every async action · web typecheck clean.
+**Ship:** Postman EPIC 8 folder (6 requests) · `.env.example` updated with the 2 Stripe keys (real keys NOT committed) · PR linked to Jira `8.1 + 8.2`.
 
 ## 7. Notes / Decisions
-- **No back-link column on Deal or Invoice** — adding `invoice_id` on Deal would be wrong as soon as one-deal-many-invoices (milestone billing, P3) lands. Adding `deal_id` on Invoice would be misleading because invoices are also created from scratch and from contact-level CTAs (later). The `notes` breadcrumb (`"Created from deal: <title>"`) is enough for a P1 audit trail.
-- **Default `taxRatePercent = 18`, NOT zero** — alternative we considered was prefilling 0% so `invoice.totalCents === deal.valueCents` exactly. Rejected: 18% is the realistic GST rate for B2B services in India and most users want the invoice total to be `deal value + GST`. A user with a 0%/5%/12% rate edits the prefilled line; users with the standard rate save one click. HubSpot/Pipedrive default to a configured rate, not zero.
-- **Delegate to `invoiceService.create`, not raw inserts** — the convert path benefits automatically when invoice creation gains features (audit log, numbering tweaks, snapshot fields). Keeping a parallel write path would silently rot.
-- **No "already-converted" guard** — see Idempotency note in §2. The non-link decision means the server has nothing to check against. The UI gives one clear button + a toast on success; intentional re-conversion (e.g. corrected version) stays possible.
-- **`customerSnapshot.address` and `.gstin` left empty on prefill** — Contact doesn't carry them in current schema (Story 3.3); reaching into Tenant for tenant-side GSTIN doesn't make sense (that's the seller, not the buyer). Empty values let the user fill in the right buyer GSTIN at invoice-edit time (which then drives CGST/SGST vs IGST via existing GST logic).
-- **MEMBER role allowed** — sales reps own deals end-to-end including the "we won, send the invoice" handoff. Forcing ADMIN approval would be a workflow story (P3 deal-stage approvals), not a P1 RBAC choice.
+- **Single `recordPayment` pipeline, dispatched from two surfaces** — manual controller + webhook handler call the SAME service. Lets us add new providers (Razorpay P3) without duplicating status-flip / paidCents bump / idempotency logic.
+- **Denormalised `invoices.paid_cents` over SUM-on-read** — list pages need `WHERE paid_cents < total_cents` cheaply. The status flip needs the post-write running total inside the same tx anyway. Drift is impossible because every payment write goes through `recordPayment`.
+- **DB-level idempotency via partial unique index** — Stripe retries the webhook on any non-2xx (including transient timeouts). `ON CONFLICT DO NOTHING` makes the second arrival a no-op WITHOUT a race between concurrent retries. App-level dedup (check-then-insert) would race.
+- **Stripe-hosted Checkout, not Stripe Elements** — Elements requires shipping the publishable key + handling 3DS / errors client-side. Hosted Checkout is one BE roundtrip + a redirect; one fewer thing to debug. Trade-off: less control over the payment-page styling.
+- **Webhook bypasses CORS + auth + json parsing** — three separate gotchas. CORS doesn't apply (server-to-server). Auth: Stripe doesn't carry our bearer; the signature IS the auth. JSON parsing: `stripe.webhooks.constructEvent` needs raw bytes — any whitespace re-stringify breaks the HMAC.
+- **`recordPayment` accepts `recordedByUserId: null`** — payments table column is nullable. UI shows "via Stripe" when null, "by &lt;user&gt;" otherwise. Avoids inventing a fake "Stripe System" user row.
+- **Overpayment is allowed without error** — recording ₹110 against a ₹100 invoice (forex / fee adjustment) flips status to PAID and `paidCents > totalCents`. Refund flow (P2) handles the difference; rejecting would lose the money trail.
+- **Refunds out of scope** — enum has `REFUNDED` for forward-compat; no endpoint writes it. Reversing the paidCents bump + recomputing status from scratch is its own story.
+- **Stripe SDK lazy-init** — config gates so booting without `STRIPE_SECRET_KEY` doesn't crash. Manual payments still work; only Stripe routes throw `STRIPE_NOT_CONFIGURED`. Lets devs pull main without keys.
 

@@ -29,6 +29,7 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   // on tenantId manually inside the deals service.
   "Deal",
   "DealStageHistory",
+  "Payment",
 ]);
 
 const WHERE_OPS = new Set([

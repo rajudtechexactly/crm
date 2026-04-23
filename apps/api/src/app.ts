@@ -15,6 +15,9 @@ import { leadsRouter } from "./modules/leads/routes.js";
 import { contactsRouter } from "./modules/contacts/routes.js";
 import { invoicesRouter } from "./modules/invoices/routes.js";
 import { dealsRouter, dealStagesRouter } from "./modules/deals/routes.js";
+import { invoicePaymentsRouter } from "./modules/payments/routes.js";
+import { handleStripeWebhook } from "./modules/payments/stripe/webhook.js";
+import { asyncHandler } from "./shared/middleware/asyncHandler.js";
 import { platformAuthRouter } from "./modules/platform/auth/routes.js";
 import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
 
@@ -43,6 +46,15 @@ export function createApp(): Application {
       credentials: true,
     }),
   );
+  // Story 8.1+8.2 — Stripe webhook MUST receive the raw body bytes for HMAC
+  // signature verification. Mount BEFORE express.json or constructEvent fails
+  // on every request (json re-stringify changes the bytes).
+  app.post(
+    "/webhooks/stripe",
+    express.raw({ type: "application/json" }),
+    asyncHandler(handleStripeWebhook),
+  );
+
   app.use(express.json({ limit: "1mb" }));
 
   app.use(
@@ -64,6 +76,9 @@ export function createApp(): Application {
   app.use("/tenants", tenantsRouter);
   app.use("/leads", leadsRouter);
   app.use("/contacts", contactsRouter);
+  // Payments mount UNDER /invoices for natural URLs (POST /invoices/:id/payments).
+  // Mounted BEFORE invoicesRouter so the more-specific :id/payments path wins.
+  app.use("/invoices", invoicePaymentsRouter);
   app.use("/invoices", invoicesRouter);
   app.use("/deals", dealsRouter);
   app.use("/deal-stages", dealStagesRouter);

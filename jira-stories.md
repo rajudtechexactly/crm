@@ -299,13 +299,13 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 8: Payments
 
-### Story 8.1 + 8.2 — Payment Recording (Manual + Razorpay Online)
-**Description:** Single payment-recording pipeline. Manual entry covers cash/cheque/UPI/bank; Razorpay covers online — its webhook (HMAC-verified) feeds into the same pipeline. Both update `payments` rows and auto-flip invoice status to `PAID` when balance reaches zero.
+### Story 8.1 + 8.2 — Payment Recording (Manual + stripe Online) (✅ Done!)
+**Description:** Single payment-recording pipeline. Manual entry covers cash/cheque/UPI/bank; stripe covers online — its webhook (HMAC-verified) feeds into the same pipeline. Both update `payments` rows and auto-flip invoice status to `PAID` when balance reaches zero.
 **Acceptance Criteria:**
 - Given an invoice, When manual payment is recorded, Then `amount_paid` updates and status flips to `PAID` if fully paid.
 - Given a partial payment, When recorded, Then status remains `SENT` with the balance shown.
-- Given an invoice, When the customer clicks the Razorpay payment link, Then the Razorpay checkout opens.
-- Given a successful Razorpay webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
+- Given an invoice, When the customer clicks the stripe payment link, Then the stripe checkout opens.
+- Given a successful stripe webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
 - Given an invalid webhook signature, When received, Then 400 is returned and no payment is recorded.
 **Priority:** P0
 **Story Points:** 13

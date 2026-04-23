@@ -17,7 +17,9 @@
     { "key": "tenantId", "value": "", "type": "string" },
     { "key": "dealId", "value": "", "type": "string" },
     { "key": "stageId", "value": "", "type": "string" },
-    { "key": "wonStageId", "value": "", "type": "string" }
+    { "key": "wonStageId", "value": "", "type": "string" },
+    { "key": "paymentId", "value": "", "type": "string" },
+    { "key": "stripeSignature", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -1107,7 +1109,91 @@
         }
       ]
     },
-    { "name": "EPIC 8 — Payments", "item": [] },
+    {
+      "name": "EPIC 8 — Payments",
+      "description": "Single recordPayment pipeline. Manual entries (cash/cheque/UPI/bank) + Stripe webhook (HMAC-verified) both write to the same `payments` table and bump `invoices.paid_cents` atomically. Status flips to PAID when paid covers total. Webhook idempotency via partial unique index on (external_provider, external_id) so Stripe retries no-op at the DB level.\n\nVars: `{{paymentId}}` filled after recording; `{{stripeSignature}}` for the signed-event scenarios (use the Stripe CLI: `stripe listen --forward-to localhost:4000/webhooks/stripe`).",
+      "item": [
+        {
+          "name": "Record manual payment (8.1)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payments", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payments"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amountCents\": 118000,\n  \"method\": \"UPI\",\n  \"paidAt\": \"2026-04-23T12:00:00.000Z\",\n  \"reference\": \"UPI-TXN-001\",\n  \"note\": \"Customer paid via Google Pay\"\n}"
+            },
+            "description": "Records a manual payment against an invoice in status SENT/OVERDUE/PAID. Auto-flips status to PAID when paid_cents reaches total_cents.\n\nAC (8.1.AC1, 8.1.AC2):\n- 201 { payment, invoiceStatus, alreadyApplied:false }\n- invoiceStatus='PAID' on full coverage; stays 'SENT' on partial\n- 400 VALIDATION_ERROR on missing/zero amount or invalid method\n- 400 if method='STRIPE' (must come via webhook)\n- 409 INVOICE_NOT_PAYABLE for DRAFT/CANCELLED\n- 404 NOT_FOUND on cross-tenant"
+          },
+          "response": []
+        },
+        {
+          "name": "List payments for invoice (8.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payments", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payments"] },
+            "description": "Returns payments for an invoice, paid_at desc.\n\nAC:\n- 200 [{ id, amountCents (string), currency, method, status, externalProvider, externalId, reference, note, paidAt, recordedByUserId, createdAt }]\n- 404 NOT_FOUND on cross-tenant invoice"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate Stripe payment link (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payment-link", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payment-link"] },
+            "description": "Creates a Stripe Checkout Session for the outstanding balance. metadata.invoiceId + metadata.tenantId flow back through the webhook event.\n\nAC (8.2.AC):\n- 200 { url } — opens Stripe-hosted checkout\n- 409 INVOICE_NOT_PAYABLE for DRAFT/CANCELLED\n- 409 INVOICE_FULLY_PAID when balance=0\n- 503 STRIPE_NOT_CONFIGURED if STRIPE_SECRET_KEY isn't set on the server"
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — valid signed event (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "{{stripeSignature}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "<RAW JSON event payload — use Stripe CLI: stripe trigger checkout.session.completed>" },
+            "description": "Public, HMAC-verified webhook. Mounted with express.raw() BEFORE express.json() so signature verification sees the original bytes.\n\nAC (8.2.AC4):\n- 200 { paymentId, alreadyApplied:false, invoiceStatus }\n- 200 with alreadyApplied:true on retry (DB-level idempotency)\n- 200 { ignored:true } for unknown invoiceId or non-checkout events (don't make Stripe retry)\n\nLocal smoke: install Stripe CLI, run `stripe listen --forward-to localhost:4000/webhooks/stripe`, trigger via `stripe trigger checkout.session.completed`."
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — invalid signature (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "t=123,v1=deadbeef" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "{\"id\":\"evt_test\",\"object\":\"event\",\"type\":\"checkout.session.completed\",\"data\":{\"object\":{}}}" },
+            "description": "Sends a forged event with a bogus signature.\n\nAC (8.2.AC5):\n- 400 INVALID_SIGNATURE\n- Zero rows written; invoice status unchanged"
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — duplicate event (idempotency)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "{{stripeSignature}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "<Same RAW JSON + signature as the first 'valid' call — re-send to verify idempotency>" },
+            "description": "Re-fires the same checkout.session.completed event (same payment_intent id). Partial unique index on (external_provider, external_id) catches the dupe.\n\nAC:\n- 200 { alreadyApplied:true }\n- No second payment row\n- Invoice paid_cents unchanged from the first call"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 9 — Notifications", "item": [] },
     { "name": "EPIC 10 — System Refinements", "item": [] },
     { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },

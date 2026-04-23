@@ -62,6 +62,7 @@ function toDto(row: Row): Invoice {
     subtotalCents: Number(row.subtotalCents),
     taxCents: Number(row.taxCents),
     totalCents: Number(row.totalCents),
+    paidCents: Number(row.paidCents),
     taxType: row.taxType,
     tenantStateCode: row.tenantStateCode,
     customerStateCode: row.customerStateCode,

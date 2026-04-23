@@ -65,6 +65,7 @@ beforeEach(async () => {
     db.dealStageHistory.deleteMany(),
     db.deal.deleteMany(),
     db.dealStage.deleteMany(),
+    db.payment.deleteMany(),
     db.invoiceAuditLog.deleteMany(),
     db.invoiceLineItem.deleteMany(),
     db.invoice.deleteMany(),
