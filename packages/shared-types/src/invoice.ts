@@ -140,6 +140,8 @@ export type Invoice = {
   subtotalCents: number;
   taxCents: number;
   totalCents: number;
+  /** Story 8.1+8.2 — running total of payments. `balance = totalCents - paidCents`. */
+  paidCents: number;
   /** GST snapshot (Story 4.2) — frozen at issue time. */
   taxType: TaxType;
   tenantStateCode: string;

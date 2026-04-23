@@ -14,7 +14,12 @@
     { "key": "activityId", "value": "", "type": "string" },
     { "key": "invoiceId", "value": "", "type": "string" },
     { "key": "adminToken", "value": "", "type": "string" },
-    { "key": "tenantId", "value": "", "type": "string" }
+    { "key": "tenantId", "value": "", "type": "string" },
+    { "key": "dealId", "value": "", "type": "string" },
+    { "key": "stageId", "value": "", "type": "string" },
+    { "key": "wonStageId", "value": "", "type": "string" },
+    { "key": "paymentId", "value": "", "type": "string" },
+    { "key": "stripeSignature", "value": "", "type": "string" }
   ],
   "auth": { "type": "noauth" },
   "item": [
@@ -969,8 +974,246 @@
         }
       ]
     },
-    { "name": "EPIC 7 — CRM (Deals)", "item": [] },
-    { "name": "EPIC 8 — Payments", "item": [] },
+    {
+      "name": "EPIC 7 — CRM (Deals)",
+      "description": "Deal CRUD with per-tenant configurable stages + append-only stage history. weightedValueCents = valueCents × stage.probability / 100 (BigInt math; both fields on the wire as STRINGS to preserve precision).\n\nDefault pipeline (seeded at signup): Lead In (10%) → Qualified (25%) → Proposal (50%) → Negotiation (70%) → Won (100%, terminal) / Lost (0%, terminal). Setting a Won/Lost stage flips status + sets actualCloseDate.",
+      "item": [
+        {
+          "name": "List stages (7.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deal-stages", "host": ["{{baseUrl}}"], "path": ["deal-stages"] },
+            "description": "Returns the tenant's active stages ordered by position. Copy a non-terminal stage id into `{{stageId}}` and the Won stage id into `{{wonStageId}}` for the rest of EPIC 7.\n\nAC:\n- 200 [{ id, name, position, probability, isWon, isLost, isActive }]\n- 6 rows for fresh tenants (Lead In/Qualified/Proposal/Negotiation/Won/Lost)\n- Cross-tenant isolation: each token only sees its own tenant's stages"
+          },
+          "response": []
+        },
+        {
+          "name": "List deals (7.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/deals?page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["deals"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" },
+                { "key": "stageId", "value": "{{stageId}}", "disabled": true },
+                { "key": "status", "value": "OPEN", "disabled": true },
+                { "key": "q", "value": "", "disabled": true }
+              ]
+            },
+            "description": "Server-paginated list. Each row carries stage+probability+contact+owner so the FE can render a table without a second fetch.\n\nAC (7.1.AC2):\n- 200 { data: [{ id, title, stageId, stageName, valueCents, weightedValueCents, ownerName, contactName, ... }], meta: { page, limit, total } }\n- valueCents and weightedValueCents are STRINGS"
+          },
+          "response": []
+        },
+        {
+          "name": "Create deal (7.1)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/deals", "host": ["{{baseUrl}}"], "path": ["deals"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Annual contract — Acme\",\n  \"valueCents\": 1000000,\n  \"currency\": \"INR\",\n  \"stageId\": \"{{stageId}}\",\n  \"contactId\": \"{{contactId}}\",\n  \"expectedCloseDate\": \"2026-06-30\"\n}"
+            },
+            "description": "Creates the deal + writes the initial stage_history row in one tx. Owner defaults to the caller; pass `ownerUserId` to assign someone else (must be in the same tenant).\n\nAC (7.1.AC1, 7.3.AC):\n- 201 { id, title, valueCents:'1000000', stageName, stageProbability, weightedValueCents (e.g. 250000 for Qualified=25%), status:'OPEN', contactId, ownerUserId, history:[{ fromStageId:null, toStageId:<stage> }] }\n- 404 CONTACT_NOT_FOUND for cross-tenant contactId\n- 404 STAGE_NOT_FOUND for cross-tenant stageId\n- 422 OWNER_NOT_IN_TENANT if ownerUserId belongs to a different tenant\n\nCopy `data.id` into `{{dealId}}` for the rest of EPIC 7."
+          },
+          "response": []
+        },
+        {
+          "name": "Get deal (7.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}"] },
+            "description": "Full detail incl. `history` (newest-first) — every stage transition that ever happened on this deal.\n\nAC:\n- 200 { ...DealListItem, leadId, createdByUserId, createdAt, history: [{ id, fromStageId, fromStageName, toStageId, toStageName, movedByUserId, movedByName, note, createdAt }] }\n- 404 NOT_FOUND for cross-tenant id\n- 400 VALIDATION_ERROR for malformed UUID"
+          },
+          "response": []
+        },
+        {
+          "name": "Update deal — STAGE change (7.1, 7.3)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stageId\": \"{{stageId}}\",\n  \"note\": \"Customer asked for revised terms\"\n}"
+            },
+            "description": "Stage transition path — appends a `deal_stage_history` row with `fromStageId / toStageId / movedByUserId / note`. The deal's `weightedValueCents` recalculates against the new stage's probability.\n\nAC (7.1.AC3, 7.3.AC):\n- 200 { ...updated DealDetail with new stage + history[0] is the new transition }\n- Setting stageId === existing stage is a no-op (no duplicate history row)\n- 404 STAGE_NOT_FOUND for cross-tenant stageId"
+          },
+          "response": []
+        },
+        {
+          "name": "Update deal — non-stage (7.1)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Annual contract — Acme (v2)\",\n  \"valueCents\": 1500000\n}"
+            },
+            "description": "Non-stage updates DO NOT write history rows — only stage transitions do.\n\nAC:\n- 200 with the updated fields\n- history[] length unchanged"
+          },
+          "response": []
+        },
+        {
+          "name": "Close as WON (7.3)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stageId\": \"{{wonStageId}}\",\n  \"note\": \"Signed!\"\n}"
+            },
+            "description": "Transitioning into a stage flagged `isWon=true` flips `status='WON'` and sets `actualCloseDate=today`. Same shape for Lost (`isLost=true` → status='LOST').\n\nAC:\n- 200 { status:'WON', actualCloseDate:'YYYY-MM-DD', stageProbability:100, weightedValueCents == valueCents }"
+          },
+          "response": []
+        },
+        {
+          "name": "Convert WON deal → invoice (7.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}/convert-to-invoice", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}", "convert-to-invoice"] },
+            "description": "Creates a DRAFT invoice prefilled from the deal: customerSnapshot from the contact (name + email), one line item with deal title + valueCents as `unitPriceCents` (pre-tax) + default 18% GST, dueDate = today + 30 days, notes='Created from deal: <title>'. Delegates to invoiceService.create so numbering / GST split / audit log all flow through the proven path.\n\nAC (7.4):\n- 201 { invoiceId } when deal.status === 'WON'\n- 409 DEAL_NOT_WON for OPEN/LOST deals\n- 422 TENANT_STATE_REQUIRED if the tenant has no GSTIN (proves delegation — same guard as POST /invoices)\n- 404 NOT_FOUND on cross-tenant id\n\nNote: no back-link column (Deal.invoice_id / Invoice.deal_id) by design — wrong as soon as milestone billing arrives. The breadcrumb lives in the invoice's `notes` field."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete deal (7.1)",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}"] },
+            "description": "Hard delete. Stage history rows cascade. ADMIN+ only — MEMBER gets 403.\n\nAC:\n- 204 No Content on success\n- 403 FORBIDDEN for MEMBER\n- 404 NOT_FOUND on cross-tenant id"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "EPIC 8 — Payments",
+      "description": "Single recordPayment pipeline. Manual entries (cash/cheque/UPI/bank) + Stripe webhook (HMAC-verified) both write to the same `payments` table and bump `invoices.paid_cents` atomically. Status flips to PAID when paid covers total. Webhook idempotency via partial unique index on (external_provider, external_id) so Stripe retries no-op at the DB level.\n\nVars: `{{paymentId}}` filled after recording; `{{stripeSignature}}` for the signed-event scenarios (use the Stripe CLI: `stripe listen --forward-to localhost:4000/webhooks/stripe`).",
+      "item": [
+        {
+          "name": "Record manual payment (8.1)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payments", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payments"] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amountCents\": 118000,\n  \"method\": \"UPI\",\n  \"paidAt\": \"2026-04-23T12:00:00.000Z\",\n  \"reference\": \"UPI-TXN-001\",\n  \"note\": \"Customer paid via Google Pay\"\n}"
+            },
+            "description": "Records a manual payment against an invoice in status SENT/OVERDUE/PAID. Auto-flips status to PAID when paid_cents reaches total_cents.\n\nAC (8.1.AC1, 8.1.AC2):\n- 201 { payment, invoiceStatus, alreadyApplied:false }\n- invoiceStatus='PAID' on full coverage; stays 'SENT' on partial\n- 400 VALIDATION_ERROR on missing/zero amount or invalid method\n- 400 if method='STRIPE' (must come via webhook)\n- 409 INVOICE_NOT_PAYABLE for DRAFT/CANCELLED\n- 404 NOT_FOUND on cross-tenant"
+          },
+          "response": []
+        },
+        {
+          "name": "List payments for invoice (8.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payments", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payments"] },
+            "description": "Returns payments for an invoice, paid_at desc.\n\nAC:\n- 200 [{ id, amountCents (string), currency, method, status, externalProvider, externalId, reference, note, paidAt, recordedByUserId, createdAt }]\n- 404 NOT_FOUND on cross-tenant invoice"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate Stripe payment link (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payment-link", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payment-link"] },
+            "description": "Creates a Stripe Checkout Session for the outstanding balance. metadata.invoiceId + metadata.tenantId flow back through the webhook event.\n\nAC (8.2.AC):\n- 200 { url } — opens Stripe-hosted checkout\n- 409 INVOICE_NOT_PAYABLE for DRAFT/CANCELLED\n- 409 INVOICE_FULLY_PAID when balance=0\n- 503 STRIPE_NOT_CONFIGURED if STRIPE_SECRET_KEY isn't set on the server"
+          },
+          "response": []
+        },
+        {
+          "name": "Send payment reminder email (8.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/payment-reminder", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "payment-reminder"] },
+            "description": "Generates a fresh Stripe Checkout link (reusing 8.2's helper) and enqueues a `payment-reminder` email through the existing transactional outbox. The outbox worker delivers within ~2s; we respond 202 because nothing is sent yet at response time.\n\nAC (8.4):\n- 202 { queued: true } when invoice is SENT/OVERDUE, balance > 0, customer email present, Stripe configured\n- 409 INVOICE_NOT_PAYABLE when DRAFT or CANCELLED\n- 409 INVOICE_FULLY_PAID when paid_cents >= total_cents\n- 422 NO_CUSTOMER_EMAIL when customerSnapshot.email is missing\n- 503 STRIPE_NOT_CONFIGURED when STRIPE_SECRET_KEY isn't set on the server\n- 404 cross-tenant invoice id\n\nNo per-invoice cooldown server-side — sales workflows occasionally need to resend (\"didn't get the first one\"). FE applies a 5s 'Sent ✓' UX cooldown locally."
+          },
+          "response": []
+        },
+        {
+          "name": "Download payment receipt PDF (8.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/payments/{{paymentId}}/receipt", "host": ["{{baseUrl}}"], "path": ["payments", "{{paymentId}}", "receipt"] },
+            "description": "Returns a per-payment PDF receipt. Mirrors the invoice PDF surface (React-PDF + bundled NotoSans for ₹). Tenant-scoped via Payment.findFirst — cross-tenant id 404s.\n\nReceipt id = `RCPT-<first-8-of-payment-id>` (uppercase hex). In Postman: use the Send-and-Download dropdown beside Send to save the response as a file.\n\nAC (8.3.AC2):\n- 200 application/pdf\n- content-disposition: attachment; filename=\"RCPT-XXXXXXXX.pdf\"\n- Body starts with %PDF magic bytes\n- 404 on cross-tenant or unknown id\n- 400 VALIDATION_ERROR on non-UUID :id"
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — valid signed event (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "{{stripeSignature}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "<RAW JSON event payload — use Stripe CLI: stripe trigger checkout.session.completed>" },
+            "description": "Public, HMAC-verified webhook. Mounted with express.raw() BEFORE express.json() so signature verification sees the original bytes.\n\nAC (8.2.AC4):\n- 200 { paymentId, alreadyApplied:false, invoiceStatus }\n- 200 with alreadyApplied:true on retry (DB-level idempotency)\n- 200 { ignored:true } for unknown invoiceId or non-checkout events (don't make Stripe retry)\n\nLocal smoke: install Stripe CLI, run `stripe listen --forward-to localhost:4000/webhooks/stripe`, trigger via `stripe trigger checkout.session.completed`."
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — invalid signature (8.2)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "t=123,v1=deadbeef" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "{\"id\":\"evt_test\",\"object\":\"event\",\"type\":\"checkout.session.completed\",\"data\":{\"object\":{}}}" },
+            "description": "Sends a forged event with a bogus signature.\n\nAC (8.2.AC5):\n- 400 INVALID_SIGNATURE\n- Zero rows written; invoice status unchanged"
+          },
+          "response": []
+        },
+        {
+          "name": "Stripe webhook — duplicate event (idempotency)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "stripe-signature", "value": "{{stripeSignature}}" }
+            ],
+            "url": { "raw": "{{baseUrl}}/webhooks/stripe", "host": ["{{baseUrl}}"], "path": ["webhooks", "stripe"] },
+            "body": { "mode": "raw", "raw": "<Same RAW JSON + signature as the first 'valid' call — re-send to verify idempotency>" },
+            "description": "Re-fires the same checkout.session.completed event (same payment_intent id). Partial unique index on (external_provider, external_id) catches the dupe.\n\nAC:\n- 200 { alreadyApplied:true }\n- No second payment row\n- Invoice paid_cents unchanged from the first call"
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 9 — Notifications", "item": [] },
     { "name": "EPIC 10 — System Refinements", "item": [] },
     { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },

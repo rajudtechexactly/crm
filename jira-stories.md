@@ -266,7 +266,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 7: CRM — Deals Pipeline
 
-### Story 7.1 + 7.3 — Deal CRUD with Stage History & Win Probability
+### Story 7.1 + 7.3 — Deal CRUD with Stage History & Win Probability (✅ Done!)
 **Description:** Deals linked to contact/lead with stage, value, expected close date. Every stage transition is recorded in a history table; each stage has a configurable probability that drives weighted forecast.
 **Acceptance Criteria:**
 - Given a contact, When creating a deal, Then deal is linked.
@@ -278,7 +278,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 7.2 — Kanban Board UI
+### Story 7.2 — Kanban Board UI (✅ Done!)
 **Description:** Drag-and-drop deals across stages (`PROSPECT`, `QUALIFIED`, `PROPOSAL`, `NEGOTIATION`, `WON`, `LOST`).
 **Acceptance Criteria:**
 - Given a deal in `PROSPECT`, When dragged to `QUALIFIED`, Then stage updates and persists.
@@ -288,7 +288,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 7.4 — Convert Deal → Invoice
+### Story 7.4 — Convert Deal → Invoice (✅ Done!)
 **Description:** From a `WON` deal, create a draft invoice prefilled with deal value/contact.
 **Acceptance Criteria:**
 - Given a `WON` deal, When user clicks "Create Invoice", Then a draft invoice opens prefilled.
@@ -299,20 +299,20 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 8: Payments
 
-### Story 8.1 + 8.2 — Payment Recording (Manual + Razorpay Online)
-**Description:** Single payment-recording pipeline. Manual entry covers cash/cheque/UPI/bank; Razorpay covers online — its webhook (HMAC-verified) feeds into the same pipeline. Both update `payments` rows and auto-flip invoice status to `PAID` when balance reaches zero.
+### Story 8.1 + 8.2 — Payment Recording (Manual + stripe Online) (✅ Done!)
+**Description:** Single payment-recording pipeline. Manual entry covers cash/cheque/UPI/bank; stripe covers online — its webhook (HMAC-verified) feeds into the same pipeline. Both update `payments` rows and auto-flip invoice status to `PAID` when balance reaches zero.
 **Acceptance Criteria:**
 - Given an invoice, When manual payment is recorded, Then `amount_paid` updates and status flips to `PAID` if fully paid.
 - Given a partial payment, When recorded, Then status remains `SENT` with the balance shown.
-- Given an invoice, When the customer clicks the Razorpay payment link, Then the Razorpay checkout opens.
-- Given a successful Razorpay webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
+- Given an invoice, When the customer clicks the stripe payment link, Then the stripe checkout opens.
+- Given a successful stripe webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
 - Given an invalid webhook signature, When received, Then 400 is returned and no payment is recorded.
 **Priority:** P0
 **Story Points:** 13
 
 ---
 
-### Story 8.3 — Payment History & Receipts
+### Story 8.3 — Payment History & Receipts (✅ Done!)
 **Description:** List all payments per invoice; downloadable receipt PDF.
 **Acceptance Criteria:**
 - Given an invoice with 2 payments, When viewed, Then both shown with date/amount/method.
@@ -322,7 +322,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 8.4 — Payment Reminders (Manual Trigger)
+### Story 8.4 — Payment Reminders (Manual Trigger) (✅ Done!)
 **Description:** "Send Reminder" button emails customer for unpaid invoice.
 **Acceptance Criteria:**
 - Given an unpaid invoice, When user clicks "Send Reminder", Then email is sent with a payment link.

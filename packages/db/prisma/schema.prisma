@@ -49,6 +49,25 @@ enum TaxType {
   INTER_STATE
 }
 
+enum DealStatus {
+  OPEN
+  WON
+  LOST
+}
+
+enum PaymentMethod {
+  CASH
+  CHEQUE
+  UPI
+  BANK_TRANSFER
+  STRIPE
+}
+
+enum PaymentStatus {
+  SUCCEEDED
+  REFUNDED
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -70,6 +89,10 @@ model Tenant {
   invoices        Invoice[]
   invoiceCounters InvoiceCounter[]
   invoiceAuditLog InvoiceAuditLog[]
+  dealStages      DealStage[]
+  deals           Deal[]
+  dealStageHistory DealStageHistory[]
+  payments        Payment[]
 
   @@map("tenants")
 }
@@ -96,6 +119,10 @@ model User {
   activitiesDeleted     LeadActivity[]            @relation("activityDeletedBy")
   invoicesCreated       Invoice[]                 @relation("invoiceCreatedBy")
   invoiceAudits         InvoiceAuditLog[]         @relation("invoiceAuditActor")
+  dealsOwned            Deal[]                    @relation("dealOwner")
+  dealsCreated          Deal[]                    @relation("dealCreatedBy")
+  dealStageHistory      DealStageHistory[]        @relation("dealStageMovedBy")
+  paymentsRecorded      Payment[]                 @relation("paymentRecordedBy")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -157,6 +184,7 @@ model Lead {
   createdBy         User     @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   convertedContact  Contact? @relation("convertedFromLead", fields: [convertedContactId], references: [id], onDelete: SetNull)
   activities        LeadActivity[]
+  deals             Deal[]
 
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@index([tenantId, assigneeId])
@@ -182,6 +210,7 @@ model Contact {
   createdBy      User   @relation("contactCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   // Reverse side of `Lead.convertedContact` — unique 1:1 link.
   convertedLead  Lead?  @relation("convertedFromLead")
+  deals          Deal[]
 
   @@index([tenantId, name])
   @@index([tenantId, email])
@@ -266,6 +295,11 @@ model Invoice {
   cgstCents          BigInt        @default(0) @map("cgst_cents")
   sgstCents          BigInt        @default(0) @map("sgst_cents")
   igstCents          BigInt        @default(0) @map("igst_cents")
+  /// Story 8.1+8.2 — denormalised running total of payments for this invoice.
+  /// Bumped atomically inside `payments/service.recordPayment` along with any
+  /// `status='PAID'` flip when paidCents covers totalCents. Kept on the row
+  /// to avoid SUM-on-read in invoice list queries.
+  paidCents          BigInt        @default(0) @map("paid_cents")
   createdByUserId    String        @map("created_by_user_id") @db.Uuid
   sentAt             DateTime?     @map("sent_at") @db.Timestamptz(6)
   createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -275,6 +309,7 @@ model Invoice {
   createdBy  User              @relation("invoiceCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   lines      InvoiceLineItem[]
   auditLog   InvoiceAuditLog[]
+  payments   Payment[]
 
   @@unique([tenantId, number])
   @@index([tenantId, status, issueDate(sort: Desc)])
@@ -339,6 +374,126 @@ model InvoiceAuditLog {
 
   @@index([tenantId, invoiceId, createdAt(sort: Desc)])
   @@map("invoice_audit_log")
+}
+
+/// Per-tenant pipeline configuration. Seeded with a default 6-stage pipeline
+/// at signup (see tenants/repo.ts::seedDefaultDealStages). `probability`
+/// drives weighted forecast: weighted = value_cents * probability / 100.
+/// `is_won` / `is_lost` flag terminal stages — flipping into one closes the
+/// deal (status WON/LOST + actualCloseDate=today).
+model DealStage {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  name        String
+  position    Int
+  probability Int
+  isWon       Boolean  @default(false) @map("is_won")
+  isLost      Boolean  @default(false) @map("is_lost")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant  Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deals   Deal[]
+  /// Both sides of the history table reference DealStage; named relations
+  /// distinguish the two FKs.
+  movedFrom DealStageHistory[] @relation("dealHistoryFromStage")
+  movedTo   DealStageHistory[] @relation("dealHistoryToStage")
+
+  @@unique([tenantId, position])
+  @@index([tenantId, isActive])
+  @@map("deal_stages")
+}
+
+model Deal {
+  id                 String     @id @default(uuid()) @db.Uuid
+  tenantId           String     @map("tenant_id") @db.Uuid
+  title              String
+  /// All money in BigInt cents/paise. Consistent with invoices.
+  valueCents         BigInt     @map("value_cents")
+  currency           String     @default("INR")
+  stageId            String     @map("stage_id") @db.Uuid
+  contactId          String     @map("contact_id") @db.Uuid
+  /// Optional link back to the originating lead (kept after conversion so
+  /// pre-deal history stays discoverable). SetNull on lead delete.
+  leadId             String?    @map("lead_id") @db.Uuid
+  ownerUserId        String     @map("owner_user_id") @db.Uuid
+  expectedCloseDate  DateTime?  @map("expected_close_date") @db.Date
+  actualCloseDate    DateTime?  @map("actual_close_date") @db.Date
+  /// Denormalised onto the row so list queries can `WHERE status='OPEN'`
+  /// without a JOIN to the latest history row. Source of truth is still the
+  /// stage's `is_won`/`is_lost` flag at the moment of transition.
+  status             DealStatus @default(OPEN)
+  createdByUserId    String     @map("created_by_user_id") @db.Uuid
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stage      DealStage          @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  contact    Contact            @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  lead       Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  owner      User               @relation("dealOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  createdBy  User               @relation("dealCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  history    DealStageHistory[]
+
+  @@index([tenantId, status, stageId])
+  @@index([tenantId, contactId])
+  @@index([tenantId, ownerUserId])
+  @@map("deals")
+}
+
+/// Append-only audit trail of every stage transition (including the initial
+/// one on create). Powers future stage-velocity analytics; never mutated.
+model DealStageHistory {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  dealId          String   @map("deal_id") @db.Uuid
+  fromStageId     String?  @map("from_stage_id") @db.Uuid
+  toStageId       String   @map("to_stage_id") @db.Uuid
+  movedByUserId   String   @map("moved_by_user_id") @db.Uuid
+  note            String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deal       Deal       @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  fromStage  DealStage? @relation("dealHistoryFromStage", fields: [fromStageId], references: [id], onDelete: SetNull)
+  toStage    DealStage  @relation("dealHistoryToStage", fields: [toStageId], references: [id], onDelete: Restrict)
+  movedBy    User       @relation("dealStageMovedBy", fields: [movedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, dealId, createdAt(sort: Desc)])
+  @@map("deal_stage_history")
+}
+
+/// Story 8.1+8.2 — single source of truth for every payment, regardless of
+/// channel. Manual entries (cash/cheque/UPI/bank) carry no external_*; Stripe
+/// rows carry `external_provider='stripe'` + `external_id=<payment_intent>`,
+/// and the partial unique index `(external_provider, external_id) WHERE
+/// external_id IS NOT NULL` makes webhook retries idempotent at the DB level.
+model Payment {
+  id               String        @id @default(uuid()) @db.Uuid
+  tenantId         String        @map("tenant_id") @db.Uuid
+  invoiceId        String        @map("invoice_id") @db.Uuid
+  amountCents      BigInt        @map("amount_cents")
+  currency         String        @default("INR")
+  method           PaymentMethod
+  status           PaymentStatus @default(SUCCEEDED)
+  externalProvider String?       @map("external_provider")
+  externalId       String?       @map("external_id")
+  reference        String?
+  note             String?
+  paidAt           DateTime      @map("paid_at") @db.Timestamptz(6)
+  /// NULL for Stripe webhooks (no human in the loop). UI shows "via Stripe"
+  /// when null, "by <user>" otherwise.
+  recordedByUserId String?       @map("recorded_by_user_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  recordedBy User?    @relation("paymentRecordedBy", fields: [recordedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, invoiceId, paidAt(sort: Desc)])
+  @@map("payments")
 }
 
 /// Platform-level super admins. Separate realm from tenant `User` rows —

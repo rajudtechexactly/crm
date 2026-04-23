@@ -18,6 +18,7 @@ import { nextInvoiceNumber } from "./numbering.js";
 import { renderInvoicePdf } from "./pdf/renderer.js";
 import type { TenantBranding } from "./pdf/template.js";
 import { computeTotals } from "./totals.js";
+import { createForInvoice as createCheckoutForInvoice } from "../payments/stripe/checkout.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -62,6 +63,7 @@ function toDto(row: Row): Invoice {
     subtotalCents: Number(row.subtotalCents),
     taxCents: Number(row.taxCents),
     totalCents: Number(row.totalCents),
+    paidCents: Number(row.paidCents),
     taxType: row.taxType,
     tenantStateCode: row.tenantStateCode,
     customerStateCode: row.customerStateCode,
@@ -546,6 +548,61 @@ export async function send(ctx: Ctx, id: string): Promise<Invoice> {
   });
 
   return toDto(updated);
+}
+
+/// Story 8.4 — manually-triggered reminder email with a Stripe payment link.
+/// Reuses the same `createForInvoice` helper as the in-app payment-link button
+/// so reminders + interactive payments produce identical webhook events on
+/// the success side. Returns immediately after enqueueing (the outbox worker
+/// delivers within ~2s); the controller responds 202 Accepted.
+export async function sendPaymentReminder(
+  ctx: Ctx,
+  id: string,
+): Promise<{ queued: true }> {
+  const invoice = await byId(ctx, id);
+
+  if (invoice.status === "DRAFT" || invoice.status === "CANCELLED") {
+    throw new AppError(
+      "INVOICE_NOT_PAYABLE",
+      409,
+      `Invoice ${invoice.number} is ${invoice.status} — only SENT/OVERDUE invoices can be reminded`,
+    );
+  }
+  const balance = invoice.totalCents - invoice.paidCents;
+  if (balance <= 0) {
+    throw new AppError(
+      "INVOICE_FULLY_PAID",
+      409,
+      `Invoice ${invoice.number} is already fully paid`,
+    );
+  }
+
+  const customerEmail = invoice.customerSnapshot.email;
+  if (!customerEmail) {
+    throw new AppError(
+      "NO_CUSTOMER_EMAIL",
+      422,
+      "Set a customer email on the invoice before sending a reminder",
+    );
+  }
+
+  // Stripe link generation can throw STRIPE_NOT_CONFIGURED (503) — surfaces
+  // through the global error handler unchanged. Keeps the reminder flow honest
+  // about its dependency.
+  const paymentUrl = await createCheckoutForInvoice(ctx, id);
+
+  const tenant = await loadTenantBranding(ctx.tenantId);
+
+  await emailService().enqueue("payment-reminder", customerEmail, {
+    customerName: invoice.customerSnapshot.name,
+    invoiceNumber: invoice.number,
+    formattedAmount: formatRupees(balance, invoice.currency),
+    dueDate: invoice.dueDate ?? null,
+    paymentUrl,
+    tenantName: tenant.name,
+  });
+
+  return { queued: true };
 }
 
 /**

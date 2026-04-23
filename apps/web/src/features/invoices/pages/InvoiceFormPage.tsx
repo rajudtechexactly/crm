@@ -26,6 +26,7 @@ import { useUpdateInvoice } from "../api/useUpdateInvoice";
 import { useSendInvoice } from "../api/useSendInvoice";
 import { useDownloadInvoicePdf } from "../api/useDownloadInvoicePdf";
 import { useCancelInvoice } from "../api/useCancelInvoice";
+import { PaymentsSection } from "../components/PaymentsSection";
 import { LineItemsEditor } from "../components/LineItemsEditor";
 import { EditSentInvoiceWarningDialog } from "../components/EditSentInvoiceWarningDialog";
 import { SendInvoiceDialog } from "../components/SendInvoiceDialog";
@@ -223,8 +224,15 @@ export function InvoiceFormPage() {
 
   const pending = create.isPending || update.isPending;
 
+  // PaymentsSection contains its own <form> (RecordPaymentDialog), which would
+  // be HTML-invalid nested inside the main invoice form. Render the whole page
+  // inside a wrapper div and keep the main form as a sibling of PaymentsSection.
+  const showPayments =
+    !!existing && existing.status !== "DRAFT" && existing.status !== "CANCELLED";
+
   return (
-    <form onSubmit={onSubmit} noValidate className="mx-auto max-w-6xl space-y-6 px-6 py-8 pb-28">
+    <div className="mx-auto max-w-6xl space-y-6 px-6 py-8 pb-28">
+    <form onSubmit={onSubmit} noValidate className="space-y-6">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <button
@@ -558,5 +566,7 @@ export function InvoiceFormPage() {
         </>
       )}
     </form>
+    {showPayments && existing && <PaymentsSection invoice={existing} />}
+    </div>
   );
 }

@@ -67,6 +67,13 @@ export const config = {
     apiSecret: process.env.CLOUDINARY_API_SECRET ?? "",
     folder: process.env.CLOUDINARY_FOLDER ?? "crm-saas/logos",
   },
+  // Story 8.1+8.2 — Stripe (hosted Checkout). Empty values mean Stripe routes
+  // throw STRIPE_NOT_CONFIGURED but the rest of the API still boots — devs
+  // can pull main without keys and manual payments still work.
+  stripe: {
+    secretKey: process.env.STRIPE_SECRET_KEY ?? "",
+    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? "",
+  },
 } as const;
 
 export const isTest = config.env === "test";

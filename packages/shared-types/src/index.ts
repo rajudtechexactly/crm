@@ -8,3 +8,5 @@ export * from "./leadImport.js";
 export * from "./invoice.js";
 export * from "./gst.js";
 export * from "./admin.js";
+export * from "./deal.js";
+export * from "./payment.js";
