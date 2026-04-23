@@ -205,7 +205,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 5: Admin Panel (Basic)
 
-### Story 5.1 + 5.2 + 5.3 — Admin Panel: Login + Tenant List/Detail + Suspend/Reactivate
+### Story 5.1 + 5.2 + 5.3 — Admin Panel: Login + Tenant List/Detail + Suspend/Reactivate (✅ Done!)
 **Description:** Platform super-admin realm separate from tenant users. Admins log in at `/admin`, see a paginated list of all tenants with plan + user count + last activity, open tenant detail (users, invoice count, lead count), and suspend/reactivate tenants. Ships as one panel — login alone has no user value, and suspend needs the list to be useful.
 **Acceptance Criteria:**
 - Given a platform admin, When logging in at `/admin`, Then they access the admin dashboard.
