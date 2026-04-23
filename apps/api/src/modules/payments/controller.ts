@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { created, ok } from "../../shared/response.js";
 import * as service from "./service.js";
 import * as checkout from "./stripe/checkout.js";
+import { renderReceiptPdf, receiptIdFor } from "./pdf/renderer.js";
 
 function ctx(req: Request) {
   const c = req.context!;
@@ -29,4 +30,17 @@ export async function list(req: Request, res: Response): Promise<void> {
 export async function paymentLink(req: Request, res: Response): Promise<void> {
   const url = await checkout.createForInvoice(ctx(req), req.params.id!);
   ok(res, { url });
+}
+
+export async function receipt(req: Request, res: Response): Promise<void> {
+  const data = await service.getReceiptData(ctx(req), req.params.id!);
+  const buf = await renderReceiptPdf(data);
+  const rcpt = receiptIdFor(data.payment.id);
+  res.setHeader("content-type", "application/pdf");
+  res.setHeader(
+    "content-disposition",
+    `attachment; filename="${rcpt}.pdf"`,
+  );
+  res.setHeader("content-length", String(buf.length));
+  res.end(buf);
 }

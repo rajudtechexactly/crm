@@ -312,7 +312,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 8.3 — Payment History & Receipts
+### Story 8.3 — Payment History & Receipts (✅ Done!)
 **Description:** List all payments per invoice; downloadable receipt PDF.
 **Acceptance Criteria:**
 - Given an invoice with 2 payments, When viewed, Then both shown with date/amount/method.

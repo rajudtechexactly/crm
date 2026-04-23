@@ -2,6 +2,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import {
   CreditCard,
+  Download,
   ExternalLink,
   IndianRupee,
   Plus,
@@ -14,6 +15,7 @@ import { ApiClientError } from "@/shared/api/client";
 import type { Invoice, PaymentMethod } from "@crm/shared-types";
 import { usePayments } from "../api/usePayments";
 import { usePaymentLink } from "../api/usePaymentLink";
+import { useDownloadReceipt } from "../api/useDownloadReceipt";
 import { RecordPaymentDialog } from "./RecordPaymentDialog";
 import { formatRupees } from "../utils/totals";
 
@@ -41,6 +43,7 @@ export function PaymentsSection({ invoice }: Props) {
   const [recordOpen, setRecordOpen] = useState(false);
   const { data: payments = [], isLoading } = usePayments(invoice.id);
   const linkMut = usePaymentLink();
+  const receiptMut = useDownloadReceipt();
 
   // Invoice's totalCents/paidCents are numbers in the existing DTO; balance is
   // the simple subtraction. Negative balance (overpayment) clamps to 0 for the
@@ -162,6 +165,7 @@ export function PaymentsSection({ invoice }: Props) {
                     <th className="px-3 py-2 font-medium">Amount</th>
                     <th className="px-3 py-2 font-medium">Reference</th>
                     <th className="px-3 py-2 font-medium">Recorded by</th>
+                    <th className="px-3 py-2 font-medium text-right">Receipt</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -196,6 +200,27 @@ export function PaymentsSection({ invoice }: Props) {
                             via Stripe
                           </span>
                         )}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={
+                            receiptMut.isPending && receiptMut.variables?.paymentId === p.id
+                          }
+                          onClick={async () => {
+                            try {
+                              await receiptMut.mutateAsync({ paymentId: p.id });
+                            } catch (err) {
+                              if (err instanceof ApiClientError) toast.error(err.message);
+                              else toast.error("Couldn't download receipt.");
+                            }
+                          }}
+                        >
+                          <Download className="mr-1 h-3.5 w-3.5" />
+                          PDF
+                        </Button>
                       </td>
                     </tr>
                   ))}

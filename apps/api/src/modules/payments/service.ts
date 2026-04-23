@@ -223,6 +223,69 @@ export async function recordManual(
   });
 }
 
+/// Story 8.3 — bundle the data the receipt PDF needs in one tenant-scoped
+/// load. Includes the invoice's frozen `customerSnapshot` so the receipt
+/// matches what was billed at issue time, even if the live contact has
+/// since been renamed.
+export type ReceiptData = {
+  payment: PaymentDTO;
+  invoice: {
+    id: string;
+    number: string;
+    currency: string;
+    customerSnapshot: unknown;
+    totalCents: string;
+  };
+  tenant: {
+    name: string;
+    gstin: string | null;
+    address: string | null;
+    logoUrl: string | null;
+  };
+};
+
+export async function getReceiptData(
+  ctx: Ctx,
+  paymentId: string,
+): Promise<ReceiptData> {
+  const payment = await prisma().payment.findFirst({
+    where: { id: paymentId },
+    select: {
+      ...PAYMENT_SELECT,
+      invoice: {
+        select: {
+          id: true,
+          number: true,
+          currency: true,
+          customerSnapshot: true,
+          totalCents: true,
+        },
+      },
+    },
+  });
+  if (!payment) throw Errors.notFound("Payment not found");
+
+  // Tenant lookup is non-scoped (Tenant isn't in TENANT_SCOPED_MODELS); we
+  // already proved tenancy via the scoped Payment.findFirst above.
+  const tenant = await prisma().tenant.findUnique({
+    where: { id: ctx.tenantId },
+    select: { name: true, gstin: true, address: true, logoUrl: true },
+  });
+  if (!tenant) throw Errors.notFound("Tenant not found");
+
+  return {
+    payment: toDto(payment),
+    invoice: {
+      id: payment.invoice.id,
+      number: payment.invoice.number,
+      currency: payment.invoice.currency,
+      customerSnapshot: payment.invoice.customerSnapshot,
+      totalCents: payment.invoice.totalCents.toString(),
+    },
+    tenant,
+  };
+}
+
 /// Cross-tenant by design — used by the Stripe webhook to look up an invoice
 /// before establishing tenant context. Returns the invoice's tenantId so the
 /// caller can `runInTenantContext` and call `recordPayment`.

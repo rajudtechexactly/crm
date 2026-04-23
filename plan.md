@@ -26,96 +26,72 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `8.1 + 8.2` · **Epic:** Payments · **Priority / Points:** `P0 | 13`
-**Title:** Payment Recording — single pipeline for Manual + Stripe (HMAC-verified webhook)
-**Description:** One write path for every payment, regardless of source. Tenant users record cash/cheque/UPI/bank manually via the invoice detail page; Stripe online payments flow in via a webhook whose signature is HMAC-verified before it touches the same `recordPayment(ctx, payload)` service. The service writes a `payments` row, bumps `invoices.paid_cents`, and atomically flips invoice status to `PAID` when the running total covers `total_cents`. Webhook idempotency via a unique `(external_provider, external_id)` index — Stripe retries are no-ops.
+**Jira ID:** `8.3` · **Epic:** Payments · **Priority / Points:** `P1 | 5`
+**Title:** Payment History & Receipts — per-payment downloadable PDF
+**Description:** AC1 ("2 payments shown with date/amount/method") was already satisfied in Story 8.1+8.2 by `<PaymentsSection>` on the invoice detail page (table with date/method/amount/reference/recordedBy). This story ships AC2 — a per-payment **receipt PDF** mirroring the existing invoice PDF surface (React-PDF + bundled NotoSans font for ₹). New `GET /payments/:id/receipt` returns `application/pdf`; FE adds a "Receipt" button on each row in `PaymentsSection`.
 **Acceptance Criteria:**
-- Given an invoice, When manual payment is recorded, Then `amount_paid` updates and status flips to `PAID` if fully paid.
-- Given a partial payment, When recorded, Then status remains `SENT` with the balance shown.
-- Given an invoice, When the customer clicks the Stripe payment link, Then the Stripe checkout opens.
-- Given a successful Stripe webhook (signature verified), When received, Then a payment row is created via the same pipeline and the invoice status is updated.
-- Given an invalid webhook signature, When received, Then 400 is returned and no payment is recorded.
+- Given an invoice with 2 payments, When viewed, Then both shown with date/amount/method.
+- Given a payment, When user clicks "Receipt", Then PDF downloads.
 
 ---
 
 ## 2. Context Check
-- **Deps:** 4.x (Invoice CRUD + status lifecycle + tenant-scoped numbering). 6.1+ (envelope + UUID-param schemas). 6.5 (Helmet/CORS — webhook will need to bypass CORS).
-- **Migrations:** `add_payments` —
-  - `payments` table: `id, tenant_id, invoice_id, amount_cents bigint, currency char(3), method enum('CASH','CHEQUE','UPI','BANK_TRANSFER','STRIPE'), status enum('SUCCEEDED','REFUNDED') default SUCCEEDED, external_provider text NULL, external_id text NULL, reference text NULL, note text NULL, paid_at timestamptz NOT NULL, recorded_by_user_id uuid NULL, created_at, updated_at`. Index `(tenant_id, invoice_id, paid_at DESC)`. **Partial unique index** `(external_provider, external_id) WHERE external_id IS NOT NULL` — webhook idempotency at the DB level.
-  - `ALTER TABLE invoices ADD COLUMN paid_cents bigint NOT NULL DEFAULT 0` — denorm running total. Faster list queries (`WHERE paid_cents < total_cents` for unpaid filter) AND the auto-status-flip needs the post-write total inside the same tx anyway.
-- **Env:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. FE uses Stripe-hosted Checkout — no publishable key needed.
-- **Stripe SDK:** add `stripe@^17` (TS-typed). Signature verification via `stripe.webhooks.constructEvent(rawBody, sig, secret)` — needs **raw bytes**, not parsed JSON.
-- **Webhook route:** `POST /webhooks/stripe`, mounted with `express.raw({ type: 'application/json' })` BEFORE `express.json()`. PUBLIC — no `requireTenant`. Cross-tenant — handler reads `metadata.invoiceId` + `metadata.tenantId` from the event, looks up via `rawPrisma()`, then runs `recordPayment` inside `runInTenantContext({ tenantId, ... })` so the scoped extension fires correctly.
-- **`recordPayment(ctx, input)` — single pipeline, both surfaces dispatch here:**
-  1. Load invoice (scoped). Reject if `status ∉ {SENT, OVERDUE, PAID}` → `409 INVOICE_NOT_PAYABLE` (DRAFT/CANCELLED can't take payments).
-  2. Insert payment. If `externalId` set: `INSERT … ON CONFLICT (external_provider, external_id) DO NOTHING RETURNING id` — second arrival no-ops. Skipped insert → return `{ alreadyApplied: true }`.
-  3. `newPaid = invoice.paidCents + amountCents`. Update invoice: `paidCents = newPaid`, `status = newPaid >= totalCents ? 'PAID' : invoice.status`.
-- **Payment-link:** `POST /invoices/:id/payment-link` (tenant-auth) → `stripe.checkout.sessions.create({ mode:'payment', line_items:[{ price_data:{ currency, unit_amount: balanceCents, product_data:{ name: invoice.number }}, quantity:1 }], metadata:{ invoiceId, tenantId }, success_url, cancel_url })`. Returns `{ url }`. Reject if `balance ≤ 0` → `409 INVOICE_FULLY_PAID`.
-- **FE:** `<PaymentsSection>` block on `InvoiceFormPage` (only when status ∈ {SENT, OVERDUE, PAID}) showing balance + payments list + "Record payment" + "Generate payment link" CTAs. Existing status pill auto-reflects the flip.
-- **Out of scope:** refunds (P2 — enum has REFUNDED for forward-compat, no writer), reconciliation CSV (P2), Razorpay/multi-provider (P3 — `external_provider` column is generic).
+- **Deps:** 8.1+8.2 (payments service + DTO + PaymentsSection FE). 4.4+4.6 (React-PDF stack — fonts, renderer pattern, authenticated-blob download via `useDownloadInvoicePdf` we mirror).
+- **AC1 already shipped** — `<PaymentsSection>` lists every payment with `Date | Method | Amount | Reference | Recorded by`. No code change for AC1; the test file just adds a 2-payment assertion to lock the contract.
+- **Receipt PDF surface mirrors invoice PDF:**
+  - `modules/payments/pdf/{template,renderer}.tsx` — React-PDF doc with the bundled NotoSans regular/bold (already on disk under `invoices/pdf/fonts`; we reuse via direct relative import — no second copy).
+  - Header: tenant logo (data-URL pre-fetched same way invoice PDF does) + tenant name + GSTIN; right side "PAYMENT RECEIPT" + receipt id.
+  - Body: linked invoice number, customer snapshot (frozen on the invoice — guarantees the receipt matches what was billed), payment date, payment method, amount in ₹, reference (cheque #/UPI txn/Stripe payment_intent), recorded-by line ("via Stripe" when null).
+  - Footer: short "This receipt acknowledges payment received against the above invoice. For accounting questions contact <tenant>." line.
+- **Receipt id** — use the payment row's UUID prefixed `RCPT-`. Sequential per-tenant numbering would need another counter table; deferred to P2 alongside invoice number policy work.
+- **Endpoint design:** `GET /payments/:id/receipt` (NOT under `/invoices/:id/payments/:pid` — flat is simpler and the FE already has the payment id in the row). Auth-gated via `requireTenant` + `validate(uuidIdParamSchema, "params")`. Reuses the existing payments service's tenant-scoped `Payment.findFirst` for 404 isolation.
+- **FE download** mirrors `useDownloadInvoicePdf` exactly: axios `responseType:'blob'`, build a `Blob`, `URL.createObjectURL` + `<a download>` click + revoke. NOT `<a href>` direct — that loses the Authorization header.
+- **Out of scope:** receipt numbering (sequential), email-receipt-on-Stripe-success (P2 — reuse the email-outbox once the receipt PDF exists), refund receipts (P2 — entire refund flow is P2).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ `Payment`, `PaymentMethod`, `PaymentStatus`; `Invoice.paidCents`) · `packages/db/prisma/migrations/<ts>_add_payments/migration.sql` |
-| Shared | `packages/shared-types/src/payment.ts` (new) + `index.ts` re-export |
-| API (new) | `apps/api/src/modules/payments/{service,controller,routes,schema}.ts` · `apps/api/src/modules/payments/stripe/{client,checkout,webhook}.ts` (Stripe-specific surface kept isolated) |
-| API (modify) | `apps/api/src/shared/config.ts` (+ `stripe` keys + `successUrl`/`cancelUrl`) · `apps/api/src/shared/db.ts` (add `Payment` to `TENANT_SCOPED_MODELS`) · `apps/api/src/test/setup.ts` (truncate payments) · `apps/api/src/app.ts` (mount `/webhooks/stripe` raw BEFORE json; mount `/payments` + nested `/invoices/:id/payments` + `/invoices/:id/payment-link`) |
-| Tests | `apps/api/src/modules/payments/{payment-record-manual,payment-list,payment-link-create,payment-stripe-webhook}.test.ts` (4 files, all 5 ACs) |
-| FE (new) | `apps/web/src/features/invoices/api/{usePayments,useRecordPayment,usePaymentLink}.ts` · `apps/web/src/features/invoices/components/{PaymentsSection,RecordPaymentDialog}.tsx` |
-| FE (modify) | `apps/web/src/features/invoices/pages/InvoiceFormPage.tsx` (+ `<PaymentsSection>` below the form when status ∈ {SENT, OVERDUE, PAID}) |
-| Postman | EPIC 8 folder: 6 requests — `Record payment`, `List payments`, `Generate payment link`, `Stripe webhook (valid)`, `Stripe webhook (invalid sig)`, `Stripe webhook (duplicate event)` |
+| API (new) | `apps/api/src/modules/payments/pdf/{template,renderer}.tsx` |
+| API (modify) | `apps/api/src/modules/payments/{service,controller,routes}.ts` (+ `getReceiptData(ctx, paymentId)`, `receipt` controller, `GET /payments/:id/receipt` on a NEW `paymentsRouter` mounted at `/payments` in app.ts) · `apps/api/src/app.ts` (mount the new router) |
+| Tests | `apps/api/src/modules/payments/payment-receipt.test.ts` (covers AC1 contract for 2 payments + AC2 PDF download + cross-tenant 404) |
+| FE (new) | `apps/web/src/features/invoices/api/useDownloadReceipt.ts` |
+| FE (modify) | `apps/web/src/features/invoices/components/PaymentsSection.tsx` (+ "Receipt" button per row → fires the download hook) |
+| Postman | EPIC 8: `Download payment receipt PDF` |
 
 ## 4. Implementation Steps
 **BE:**
-1. **Migration** — hand-write SQL: enums, `payments` table + indexes, partial unique index `(external_provider, external_id) WHERE external_id IS NOT NULL`, `ALTER TABLE invoices ADD COLUMN paid_cents bigint NOT NULL DEFAULT 0`. Apply to dev + `crm_test`. Update Prisma schema; `prisma generate`. Add `Payment` to `TENANT_SCOPED_MODELS` and to test-setup truncate list (BEFORE `invoice.deleteMany` because of FK).
-2. **`shared-types/payment.ts`** — Zod `paymentRecordSchema { amountCents:int>0, method:enum, paidAt:isoDate, reference?, note? }`. DTOs: `PaymentDTO { id, invoiceId, amountCents (string), currency, method, status, externalProvider, externalId, reference, note, paidAt, recordedByUserId, createdAt }`. `amountCents` as STRING on the wire (BigInt-safety, matches deals).
-3. **`payments/service.ts::recordPayment(ctx, input)`** — implements the §2 tx. Returns `{ payment: PaymentDTO, invoiceStatus, alreadyApplied: boolean }`.
-4. **`payments/controller.ts` + `routes.ts`** — `POST /invoices/:id/payments` (manual), `GET /invoices/:id/payments` (list). Validate body/params via shared schemas + `uuidIdParamSchema`. Manual create defaults `status='SUCCEEDED'`, `recordedByUserId=ctx.userId`, `externalProvider/Id=null`.
-5. **`payments/stripe/client.ts`** — lazy-init `Stripe(config.stripe.secretKey)`. If `STRIPE_SECRET_KEY` is empty, throw `STRIPE_NOT_CONFIGURED` from any caller — keeps tests hermetic and lets local dev work without Stripe keys.
-6. **`payments/stripe/checkout.ts::createCheckoutSession(invoice, balanceCents)`** — calls Stripe SDK with `metadata:{ invoiceId, tenantId }`. Returns `session.url`. Wired by `POST /invoices/:id/payment-link` in routes.
-7. **`payments/stripe/webhook.ts`**:
-   - Read `stripe-signature` header. `event = stripe.webhooks.constructEvent(req.body /* Buffer from express.raw */, sig, config.stripe.webhookSecret)` — throws on bad sig → catch → 400 `INVALID_SIGNATURE`. **Zero rows written.**
-   - `event.type === 'checkout.session.completed'`: pull `metadata.invoiceId/tenantId`, `payment_intent` (external id), `amount_total`. `rawPrisma().invoice.findUnique` to confirm. `runInTenantContext({ tenantId, userId: SYSTEM, role: 'OWNER' }, () => recordPayment({ ..., externalProvider:'stripe', externalId:payment_intent, recordedByUserId:null }))`.
-   - Other event types: log + 200 (Stripe expects 2xx else retries forever).
-8. **`app.ts`** wiring order — `requestId → accessLog → helmet → cors → POST /webhooks/stripe (express.raw) → express.json → routers → notFoundHandler → errorHandler`. Raw mount MUST come before json or signature verification fails on every request.
-9. **`config.ts`** — `stripe: { secretKey, webhookSecret, successUrl: ${appUrl}/invoices/${id}?paid=1, cancelUrl: ${appUrl}/invoices/${id} }`.
-10. **Tests** (4 files):
-    - `payment-record-manual.test.ts`: full payment → status PAID, paidCents == totalCents (AC1); two partials sum to total → flip after 2nd, balance shown via `total - paid` (AC2); zero/negative amount → 400; DRAFT → 409 INVOICE_NOT_PAYABLE; CANCELLED → 409; cross-tenant → 404.
-    - `payment-list.test.ts`: returns payments paidAt desc; cross-tenant invoice → 404.
-    - `payment-link-create.test.ts`: `vi.mock('stripe')` returning `{ checkout:{ sessions:{ create: () => ({ url:'https://stripe.test/cs_xxx' }) }}}`; SENT invoice → 200 + url; DRAFT → 409; PAID (balance=0) → 409 INVOICE_FULLY_PAID.
-    - `payment-stripe-webhook.test.ts`: build a `checkout.session.completed` event, sign with a known test secret via `stripe.webhooks.generateTestHeaderString` → POST raw body + sig → 200 + payment row exists + invoice flipped to PAID (AC3+AC4). Invalid sig → 400 INVALID_SIGNATURE + zero payment rows (AC5). Duplicate event (same `payment_intent`) → second POST 200, no second payment row (idempotency at DB level).
+1. **`payments/service.ts::getReceiptData(ctx, paymentId)`** — load payment with `include: { invoice: { select: { number, customerSnapshot, currency, totalCents } } }`. 404 if not found (the scoped extension auto-filters tenantId so cross-tenant naturally 404s). Also load tenant (name, gstin, address, logoUrl) via `prisma().tenant.findUnique({ where: { id: ctx.tenantId } })` — non-scoped (Tenant isn't in `TENANT_SCOPED_MODELS`). Returns the raw bag the renderer needs.
+2. **`payments/pdf/template.tsx`** — React-PDF `<Document><Page>...`. Font.register("Noto Sans") pointing at `../../invoices/pdf/fonts/NotoSans-{Regular,Bold}.ttf` (relative path; no font copy — renderInvoicePdf already proves these resolve at runtime via the bundler's asset-url path). Layout: header row (logo + tenant block on left; "PAYMENT RECEIPT" eyebrow + `RCPT-<short-id>` on right), then a 2-column meta grid (Invoice#, Date, Method, Reference), then a single "Amount paid" callout row in 18pt bold, then the customer snapshot block, then the footer note.
+3. **`payments/pdf/renderer.tsx`** — `renderReceiptPdf(data): Promise<Buffer>` mirrors `renderInvoicePdf` (same `pdf().toBuffer()` flow + same logo data-URL prefetch helper — extract to `shared/pdf/fetchLogoDataUrl.ts` if duplication bothers; for P1 just copy-paste the 8-line helper to keep modules independent).
+4. **`payments/controller.ts::receipt`** — `const data = await service.getReceiptData(ctx(req), req.params.id!); const buf = await renderReceiptPdf(data); res.setHeader('content-type','application/pdf'); res.setHeader('content-disposition', \`attachment; filename="Receipt-\${rcpt}.pdf"\`); res.send(buf);`.
+5. **`payments/routes.ts`** — export a new `paymentsRouter` (separate from the existing `invoicePaymentsRouter`); mount `GET /:id/receipt` with `requireTenant` + UUID param validate.
+6. **`app.ts`** — `app.use("/payments", paymentsRouter)`.
+7. **Test** `payment-receipt.test.ts`:
+   - **AC1**: seed an invoice + 2 payments → `GET /invoices/:id/payments` returns 2 rows each with `paidAt`/`amountCents`/`method`. (Locks the existing PaymentsSection contract.)
+   - **AC2**: seed a payment → `GET /payments/:id/receipt` → 200, `content-type: application/pdf`, body length > 1000 bytes, first 4 bytes are `%PDF`, `content-disposition` filename includes the short rcpt id.
+   - cross-tenant `GET /payments/:id/receipt` → 404.
+   - unknown id → 404.
 
 **FE:**
-1. **`api/usePayments(invoiceId)`** — `GET /invoices/:id/payments`, 30s staleTime.
-2. **`api/useRecordPayment(invoiceId)`** — `POST`, invalidates `['payments', invoiceId]` + `['invoices','detail',invoiceId]` + `['invoices','list']`.
-3. **`api/usePaymentLink(invoiceId)`** — POST mutation; on success `window.open(url, '_blank')`.
-4. **`PaymentsSection.tsx`** — balance card (`total - paid` formatted via existing `formatRupees`) + payments table (date, method, amount, reference) + two CTAs ("Record payment" outline; "Generate payment link" primary when balance > 0). Hidden for DRAFT/CANCELLED.
-5. **`RecordPaymentDialog.tsx`** — form with amount (₹ → cents conversion), method select, paid-at date (default today), reference, note. Sonner toast on success + dialog close + cache invalidate.
-6. **`InvoiceFormPage.tsx`** — render `<PaymentsSection invoice={existing} />` when `existing && existing.status !== 'DRAFT' && existing.status !== 'CANCELLED'`.
+1. **`useDownloadReceipt.ts`** — copy `useDownloadInvoicePdf.ts` shape: axios GET `/payments/:id/receipt` with `responseType:'blob'`, build a Blob URL, `<a>` click + revoke. Filename = `Receipt-<rcpt>.pdf` from the response's `content-disposition` (parse) or fallback to `Receipt-<short-id>.pdf`.
+2. **`PaymentsSection.tsx`** — add a `Receipt` column at the end of the payments table; per-row outline button with `Download` icon → fires the download hook. Sonner toast on error; no toast on success (the file save is the visible feedback). Disable while pending.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `payment-record-manual.test.ts::full payment → invoice.status='PAID', paidCents=totalCents`. |
-| 2 | `payment-record-manual.test.ts::partial → status stays SENT; balance = totalCents - paidCents > 0`. Manual: FE shows balance in PaymentsSection. |
-| 3 | `payment-link-create.test.ts::SENT invoice → 200 + checkout url returned`. Manual: clicking the FE button opens Stripe-hosted page (test card `4242…`). |
-| 4 | `payment-stripe-webhook.test.ts::valid checkout.session.completed → 200 + payment row + invoice status flipped`. |
-| 5 | `payment-stripe-webhook.test.ts::invalid signature → 400 INVALID_SIGNATURE; zero payment rows`. |
+| 1 | `payment-receipt.test.ts::2 payments → GET /invoices/:id/payments returns both with date/amount/method`. Manual: PaymentsSection table from 8.1+8.2 already renders this. |
+| 2 | `payment-receipt.test.ts::GET /payments/:id/receipt → application/pdf, %PDF magic bytes, attachment disposition`. Manual: click "Receipt" button → file saves. |
 
 ## 6. Definition of Done
-**BE:** payments table migrated to dev + `crm_test` · `paid_cents` denorm on invoices · `recordPayment` is the only write path · Stripe webhook signature-verified + DB-level idempotent · 4 new test files + 5 ACs green · 240+ existing tests still green · ESLint + typecheck clean.
-**FE:** PaymentsSection + RecordPaymentDialog + payment-link button ship on invoice detail when status ∈ {SENT, OVERDUE, PAID} · sonner toasts on every async action · web typecheck clean.
-**Ship:** Postman EPIC 8 folder (6 requests) · `.env.example` updated with the 2 Stripe keys (real keys NOT committed) · PR linked to Jira `8.1 + 8.2`.
+**BE:** `GET /payments/:id/receipt` returns a tenant-scoped PDF · React-PDF template re-uses the bundled NotoSans · 4 new tests + 2 ACs green · 258+ existing tests still green · ESLint + typecheck clean.
+**FE:** "Receipt" button per payment row · auth-respecting blob download (no raw `<a href>`) · web typecheck clean.
+**Ship:** Postman EPIC 8 + `Download payment receipt PDF` · PR linked to Jira `8.3`.
 
 ## 7. Notes / Decisions
-- **Single `recordPayment` pipeline, dispatched from two surfaces** — manual controller + webhook handler call the SAME service. Lets us add new providers (Razorpay P3) without duplicating status-flip / paidCents bump / idempotency logic.
-- **Denormalised `invoices.paid_cents` over SUM-on-read** — list pages need `WHERE paid_cents < total_cents` cheaply. The status flip needs the post-write running total inside the same tx anyway. Drift is impossible because every payment write goes through `recordPayment`.
-- **DB-level idempotency via partial unique index** — Stripe retries the webhook on any non-2xx (including transient timeouts). `ON CONFLICT DO NOTHING` makes the second arrival a no-op WITHOUT a race between concurrent retries. App-level dedup (check-then-insert) would race.
-- **Stripe-hosted Checkout, not Stripe Elements** — Elements requires shipping the publishable key + handling 3DS / errors client-side. Hosted Checkout is one BE roundtrip + a redirect; one fewer thing to debug. Trade-off: less control over the payment-page styling.
-- **Webhook bypasses CORS + auth + json parsing** — three separate gotchas. CORS doesn't apply (server-to-server). Auth: Stripe doesn't carry our bearer; the signature IS the auth. JSON parsing: `stripe.webhooks.constructEvent` needs raw bytes — any whitespace re-stringify breaks the HMAC.
-- **`recordPayment` accepts `recordedByUserId: null`** — payments table column is nullable. UI shows "via Stripe" when null, "by &lt;user&gt;" otherwise. Avoids inventing a fake "Stripe System" user row.
-- **Overpayment is allowed without error** — recording ₹110 against a ₹100 invoice (forex / fee adjustment) flips status to PAID and `paidCents > totalCents`. Refund flow (P2) handles the difference; rejecting would lose the money trail.
-- **Refunds out of scope** — enum has `REFUNDED` for forward-compat; no endpoint writes it. Reversing the paidCents bump + recomputing status from scratch is its own story.
-- **Stripe SDK lazy-init** — config gates so booting without `STRIPE_SECRET_KEY` doesn't crash. Manual payments still work; only Stripe routes throw `STRIPE_NOT_CONFIGURED`. Lets devs pull main without keys.
-
+- **AC1 is documentation, not code** — Story 8.1+8.2 already shipped the payments table on invoice detail. Adding a focused test here makes the contract explicit so a future PaymentsSection refactor can't quietly drop a column.
+- **`GET /payments/:id/receipt` over `/invoices/:id/payments/:pid/receipt`** — flat URL is shorter, the FE already has `payment.id` in hand, and tenant scoping via `Payment.findFirst` is just as strict (the row carries `tenantId`). The nested path adds zero security; it's just verbose.
+- **Receipt id = `RCPT-<first-8-of-payment-id>`** — payment.id is a UUID, ugly on a printed receipt. Truncating gives a 8-char hex token that's globally unique enough for a P1 audit trail. P2 swap: per-tenant sequential `RCPT-2026-NNNN` with a counter table mirroring `invoice_counters`.
+- **Reuse the bundled NotoSans, don't copy** — `payments/pdf/template.tsx` imports the TTFs via relative path from `../../invoices/pdf/fonts/...`. Two copies = drift risk if we ever update the font (e.g., for ₹ glyph fixes). One source of truth.
+- **`customerSnapshot` from the invoice, not the contact** — the invoice's snapshot is FROZEN at issue time (Story 4.x compliance choice). The receipt must show the same name/email/GSTIN that was on the invoice when paid; fetching the live contact would risk drift if the customer renamed their company between issue and payment.
+- **No success toast on download** — the file save itself is the feedback. A toast would be noise. Failure toast only.
+- **Receipt PDF is independent of invoice PDF** — different layouts, different audiences (an invoice is a bill; a receipt is a record of payment). Sharing one template would force conditional branches and bloat both. Two short files beat one long one.

@@ -33,3 +33,14 @@ invoicePaymentsRouter.post(
   validate(uuidIdParamSchema, "params"),
   asyncHandler(controller.paymentLink),
 );
+
+/// Story 8.3 — flat /payments/:id surface for per-payment endpoints (receipt
+/// PDF today, refunds + email-receipt later). Mounted at /payments in app.ts.
+export const paymentsRouter = Router();
+
+paymentsRouter.get(
+  "/:id/receipt",
+  ...requireTenant,
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.receipt),
+);

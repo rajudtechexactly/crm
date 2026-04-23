@@ -15,7 +15,7 @@ import { leadsRouter } from "./modules/leads/routes.js";
 import { contactsRouter } from "./modules/contacts/routes.js";
 import { invoicesRouter } from "./modules/invoices/routes.js";
 import { dealsRouter, dealStagesRouter } from "./modules/deals/routes.js";
-import { invoicePaymentsRouter } from "./modules/payments/routes.js";
+import { invoicePaymentsRouter, paymentsRouter } from "./modules/payments/routes.js";
 import { handleStripeWebhook } from "./modules/payments/stripe/webhook.js";
 import { asyncHandler } from "./shared/middleware/asyncHandler.js";
 import { platformAuthRouter } from "./modules/platform/auth/routes.js";
@@ -80,6 +80,7 @@ export function createApp(): Application {
   // Mounted BEFORE invoicesRouter so the more-specific :id/payments path wins.
   app.use("/invoices", invoicePaymentsRouter);
   app.use("/invoices", invoicesRouter);
+  app.use("/payments", paymentsRouter);
   app.use("/deals", dealsRouter);
   app.use("/deal-stages", dealStagesRouter);
 

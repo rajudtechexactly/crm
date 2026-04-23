@@ -1151,6 +1151,16 @@
           "response": []
         },
         {
+          "name": "Download payment receipt PDF (8.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/payments/{{paymentId}}/receipt", "host": ["{{baseUrl}}"], "path": ["payments", "{{paymentId}}", "receipt"] },
+            "description": "Returns a per-payment PDF receipt. Mirrors the invoice PDF surface (React-PDF + bundled NotoSans for ₹). Tenant-scoped via Payment.findFirst — cross-tenant id 404s.\n\nReceipt id = `RCPT-<first-8-of-payment-id>` (uppercase hex). In Postman: use the Send-and-Download dropdown beside Send to save the response as a file.\n\nAC (8.3.AC2):\n- 200 application/pdf\n- content-disposition: attachment; filename=\"RCPT-XXXXXXXX.pdf\"\n- Body starts with %PDF magic bytes\n- 404 on cross-tenant or unknown id\n- 400 VALIDATION_ERROR on non-UUID :id"
+          },
+          "response": []
+        },
+        {
           "name": "Stripe webhook — valid signed event (8.2)",
           "request": {
             "method": "POST",
