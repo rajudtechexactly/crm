@@ -85,6 +85,7 @@ describe("GET /auth/me", () => {
     expect(res.body.data.user).toEqual({
       id: userId,
       email: seed.email,
+      name: null,
       role: "OWNER",
       tenantId: expect.any(String),
     });

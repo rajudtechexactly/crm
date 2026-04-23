@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Building2, Eye, EyeOff, Mail, Lock } from "lucide-react";
+import { Building2, Eye, EyeOff, Mail, Lock, User } from "lucide-react";
 import { Button } from "@/shared/ui/Button";
 import { FieldInput } from "@/shared/ui/FieldInput";
 import { Label } from "@/shared/ui/Label";
@@ -35,7 +35,7 @@ export function SignupPage() {
     watch,
   } = useForm<SignupInput>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { email: "", password: "", orgName: "" },
+    defaultValues: { name: "", email: "", password: "", orgName: "" },
     mode: "onBlur",
   });
 
@@ -86,6 +86,21 @@ export function SignupPage() {
       }
     >
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
+        <div className="space-y-1.5">
+          <Label htmlFor="name">Your name</Label>
+          <FieldInput
+            id="name"
+            autoComplete="name"
+            placeholder="Raju Debnath"
+            leadingIcon={<User className="h-4 w-4" />}
+            invalid={!!errors.name}
+            {...register("name")}
+          />
+          {errors.name && (
+            <p className="text-xs text-red-600">{errors.name.message}</p>
+          )}
+        </div>
+
         <div className="space-y-1.5">
           <Label htmlFor="orgName">Organization name</Label>
           <FieldInput

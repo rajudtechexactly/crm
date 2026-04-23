@@ -2,12 +2,14 @@ import { describe, it, expect } from "vitest";
 import request from "supertest";
 import { createApp } from "../../app.js";
 import { prisma } from "../../shared/db.js";
-import { memoryEmail } from "../../test/setup.js";
+import { rawPrisma } from "../../shared/db-escape.js";
+import { drainEmailOutbox, memoryTransport } from "../../test/setup.js";
 import { hasRole } from "../../shared/rbac.js";
 
 const app = createApp();
 
 const validBody = {
+  name: "Acme Owner",
   email: "owner@example.com",
   password: "Aa1bcdefghij",
   orgName: "Acme Co",
@@ -33,20 +35,52 @@ describe("POST /auth/signup", () => {
     expect(users[0]!.isVerified).toBe(false);
     expect(users[0]!.tenantId).toBe(tenants[0]!.id);
 
-    expect(memoryEmail.sent).toHaveLength(1);
-    expect(memoryEmail.sent[0]!.template).toBe("verify-email");
-    expect(memoryEmail.sent[0]!.to).toBe(validBody.email);
+    // Outbox row enqueued in the same tx as user creation; worker drain delivers.
+    const outbox = await rawPrisma().emailOutbox.findMany();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]!.template).toBe("verify-email");
+    expect(outbox[0]!.toAddress).toBe(validBody.email);
+    expect(outbox[0]!.status).toBe("PENDING");
+
+    await drainEmailOutbox();
+    expect(memoryTransport.sent).toHaveLength(1);
+    expect(memoryTransport.sent[0]!.template).toBe("verify-email");
+    expect(memoryTransport.sent[0]!.to).toBe(validBody.email);
+
+    const sentRow = await rawPrisma().emailOutbox.findFirst();
+    expect(sentRow!.status).toBe("SENT");
+    expect(sentRow!.sentAt).not.toBeNull();
   });
 
-  it("rolls back the transaction when email sending fails", async () => {
-    memoryEmail.shouldFail = true;
+  it("signup succeeds even when SMTP is down — outbox retries the email later", async () => {
+    // Transient transport failure must NOT roll back the user. The outbox row
+    // is what guarantees eventual delivery.
+    memoryTransport.shouldFail = true;
     const res = await request(app).post("/auth/signup").send(validBody);
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(201);
 
     const db = prisma();
-    expect(await db.tenant.count()).toBe(0);
-    expect(await db.user.count()).toBe(0);
-    expect(await db.emailVerificationToken.count()).toBe(0);
+    expect(await db.tenant.count()).toBe(1);
+    expect(await db.user.count()).toBe(1);
+    expect(await db.emailVerificationToken.count()).toBe(1);
+
+    await drainEmailOutbox(); // first attempt fails
+    let row = await rawPrisma().emailOutbox.findFirst();
+    expect(row!.status).toBe("PENDING");
+    expect(row!.attempts).toBe(1);
+    expect(row!.lastError).toContain("transport-failed");
+    expect(row!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+
+    // SMTP comes back online — fast-forward by clearing nextAttemptAt and draining.
+    memoryTransport.shouldFail = false;
+    await rawPrisma().emailOutbox.update({
+      where: { id: row!.id },
+      data: { nextAttemptAt: new Date() },
+    });
+    await drainEmailOutbox();
+    row = await rawPrisma().emailOutbox.findFirst();
+    expect(row!.status).toBe("SENT");
+    expect(memoryTransport.sent).toHaveLength(1);
   });
 
   it("rejects duplicate email with 409 EMAIL_IN_USE", async () => {

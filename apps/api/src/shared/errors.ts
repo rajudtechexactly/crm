@@ -6,6 +6,8 @@ export class AppError extends Error {
     public readonly statusCode: number,
     message: string,
     public readonly details?: ErrorDetail[],
+    /** Opaque error-specific payload — surfaced as `error.meta` in the JSON envelope. */
+    public readonly meta?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "AppError";

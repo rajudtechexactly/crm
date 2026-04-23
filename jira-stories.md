@@ -97,7 +97,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 2.4 — Tenant Settings (Profile, Logo, GSTIN)
+### Story 2.4 — Tenant Settings (Profile, Logo, GSTIN) (✅ Done!)
 **Description:** OWNER edits tenant-level settings (org name, GSTIN, address, logo).
 **Acceptance Criteria:**
 - Given an OWNER, When they update GSTIN, Then format is validated (15 chars, regex).
@@ -107,7 +107,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-## EPIC 3: CRM — Leads & Contacts
+## EPIC 3: CRM — Leads & Contacts (✅ Done!)
 
 ### Story 3.1 + 3.2 + 3.4 — Lead Management: CRUD + Search/Filter + Assignment
 **Description:** Full lead management in one story — create/list/view/update/delete leads with status (`NEW`, `CONTACTED`, `QUALIFIED`, `LOST`), search by name/email/phone, filter by status/owner/date, and assign leads to team members. A usable lead module needs all three capabilities together.
@@ -124,7 +124,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.3 — Contact CRUD
+### Story 3.3 — Contact CRUD (✅ Done!)
 **Description:** Manage contacts (people attached to a company / lead). Optionally linked to leads.
 **Acceptance Criteria:**
 - Given a lead, When converted, Then a contact is auto-created.
@@ -135,7 +135,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.5 — Lead Activity Timeline
+### Story 3.5 — Lead Activity Timeline (✅ Done!)
 **Description:** Log notes/activities (calls, meetings, notes) on a lead.
 **Acceptance Criteria:**
 - Given a lead, When user adds a note, Then it appears chronologically in the timeline.
@@ -145,7 +145,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 3.6 — CSV Import for Leads
+### Story 3.6 — CSV Import for Leads (✅ Done!)
 **Description:** Bulk import leads from CSV (max 1000 rows).
 **Acceptance Criteria:**
 - Given a valid CSV, When uploaded, Then rows are inserted; invalid rows are reported.
@@ -157,7 +157,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 4: Invoice (Basic)
 
-### Story 4.1 + 4.3 — Invoice CRUD with Tenant-Scoped Numbering
+### Story 4.1 + 4.3 — Invoice CRUD with Tenant-Scoped Numbering (✅ Done!)
 **Description:** Create/list/view/edit/delete invoices with line items, taxes, totals. Each invoice gets a sequential, tenant-scoped number `INV-YYYY-NNNN` generated atomically (DB sequence per tenant) so no duplicates can occur even under concurrent requests.
 **Acceptance Criteria:**
 - Given an invoice with 3 line items, When created, Then subtotal/tax/total are server-calculated and the invoice number is assigned.
@@ -170,7 +170,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.2 — GST Calculation (CGST/SGST/IGST)
+### Story 4.2 — GST Calculation (CGST/SGST/IGST) (✅ Done!)
 **Description:** Auto-calculate CGST+SGST (intra-state) or IGST (inter-state) based on tenant + customer GSTIN state codes.
 **Acceptance Criteria:**
 - Given tenant in MH and customer in MH, When invoice generated, Then CGST 9% + SGST 9% applied.
@@ -181,7 +181,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.4 + 4.6 — Invoice PDF Generation & Email Sending
+### Story 4.4 + 4.6 — Invoice PDF Generation & Email Sending (✅ Done!)
 **Description:** Generate a downloadable invoice PDF (tenant logo, GSTIN, line items) and send it to the customer via email from a "Send" button. Sending flips the invoice from `DRAFT` to `SENT`.
 **Acceptance Criteria:**
 - Given an invoice, When user clicks "Download PDF", Then PDF is generated and streamed.
@@ -193,7 +193,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 4.5 — Invoice Status Lifecycle
+### Story 4.5 — Invoice Status Lifecycle (✅ Done!)
 **Description:** Statuses: `DRAFT`, `SENT`, `PAID`, `OVERDUE`, `CANCELLED`. Cron marks overdue daily.
 **Acceptance Criteria:**
 - Given an invoice past due date and not paid, When the daily job runs, Then status → `OVERDUE`.
@@ -205,7 +205,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 5: Admin Panel (Basic)
 
-### Story 5.1 + 5.2 + 5.3 — Admin Panel: Login + Tenant List/Detail + Suspend/Reactivate
+### Story 5.1 + 5.2 + 5.3 — Admin Panel: Login + Tenant List/Detail + Suspend/Reactivate (✅ Done!)
 **Description:** Platform super-admin realm separate from tenant users. Admins log in at `/admin`, see a paginated list of all tenants with plan + user count + last activity, open tenant detail (users, invoice count, lead count), and suspend/reactivate tenants. Ships as one panel — login alone has no user value, and suspend needs the list to be useful.
 **Acceptance Criteria:**
 - Given a platform admin, When logging in at `/admin`, Then they access the admin dashboard.
@@ -221,7 +221,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ## EPIC 6: System (Validation & Error Handling)
 
-### Story 6.1 + 6.2 + 6.3 — API Foundation: Response Envelope + Global Error Handler + Input Validation
+### Story 6.1 + 6.2 + 6.3 — API Foundation: Response Envelope + Global Error Handler + Input Validation (✅ Done!)
 **Description:** The single foundational story that establishes how every endpoint shapes responses, surfaces errors, and validates input. Every other API story builds on this.
 - **Envelope:** all responses follow `{ success, data, error, meta }`.
 - **Error handler:** centralized middleware translates thrown `AppError` (and unknowns) into the envelope.
@@ -238,7 +238,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 6.4 — Structured Logging (Pino)
+### Story 6.4 — Structured Logging (Pino) (✅ Done!)
 **Description:** JSON logs with request id, tenant id, user id; log levels by env.
 **Acceptance Criteria:**
 - Given any request, When processed, Then a log line includes `requestId, tenantId, userId, route, durationMs`.
@@ -248,7 +248,7 @@ Scope: Auth · Multi-tenancy (basic) · CRM (Leads + Contacts) · Invoice (basic
 
 ---
 
-### Story 6.5 — Rate Limiting & Basic Security Headers
+### Story 6.5 — Rate Limiting & Basic Security Headers (✅ Done!)
 **Description:** Rate-limit auth endpoints (5/min), apply Helmet, CORS allowlist.
 **Acceptance Criteria:**
 - Given >5 login attempts/min from same IP, When attempted, Then 429 returned.

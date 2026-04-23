@@ -26,10 +26,17 @@ import { createWithOwner, sha256 } from "../tenants/repo.js";
 function toCurrentUser(u: {
   id: string;
   email: string;
+  name: string | null;
   role: string;
   tenantId: string;
 }): CurrentUser {
-  return { id: u.id, email: u.email, role: u.role as Role, tenantId: u.tenantId };
+  return {
+    id: u.id,
+    email: u.email,
+    name: u.name,
+    role: u.role as Role,
+    tenantId: u.tenantId,
+  };
 }
 
 export async function signup(input: SignupInput): Promise<SignupResponse> {
@@ -40,17 +47,20 @@ export async function signup(input: SignupInput): Promise<SignupResponse> {
     throw Errors.conflict("EMAIL_IN_USE", "An account with this email already exists");
   }
 
-  const { tenantId, userId, rawToken } = await db.$transaction(async (tx) => {
+  const { tenantId, userId } = await db.$transaction(async (tx) => {
     const created = await createWithOwner(tx, input);
     const verifyUrl = `${config.appUrl}/verify-email?token=${created.rawToken}`;
-    await emailService().send("verify-email", input.email, {
-      orgName: input.orgName,
-      verifyUrl,
-    });
+    // Enqueue inside the same tx — outbox row appears iff the tenant + user
+    // commit. Worker delivers it asynchronously.
+    await emailService().enqueue(
+      "verify-email",
+      input.email,
+      { orgName: input.orgName, verifyUrl },
+      { client: tx as never },
+    );
     return created;
   });
 
-  void rawToken;
   return { tenantId, userId };
 }
 
@@ -90,19 +100,23 @@ export async function requestPasswordReset(input: ForgotPasswordInput): Promise<
   const expiresAt = new Date(
     Date.now() + config.resetTokenTtlHours * 60 * 60 * 1000,
   );
-
-  await db.passwordResetToken.create({
-    data: {
-      userId: user.id,
-      tokenHash: sha256(rawToken),
-      expiresAt,
-    },
-  });
-
   const resetUrl = `${config.appUrl}/reset-password?token=${rawToken}`;
-  await emailService().send("reset-password", input.email, {
-    resetUrl,
-    ttlHours: config.resetTokenTtlHours,
+
+  // Token + outbox row in one tx — both land or neither does.
+  await db.$transaction(async (tx) => {
+    await tx.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: sha256(rawToken),
+        expiresAt,
+      },
+    });
+    await emailService().enqueue(
+      "reset-password",
+      input.email,
+      { resetUrl, ttlHours: config.resetTokenTtlHours },
+      { client: tx as never },
+    );
   });
 }
 
@@ -158,6 +172,7 @@ export async function getInviteInfo(rawToken: string): Promise<InviteInfo> {
   }
   return {
     email: row.email,
+    name: row.name,
     role: row.role as Role,
     tenantName: row.tenant.name,
     invitedBy: row.invitedBy.email,
@@ -199,6 +214,7 @@ export async function acceptInvite(
       data: {
         tenantId: row.tenantId,
         email: row.email,
+        name: row.name,
         passwordHash,
         role: row.role,
         isVerified: true,
@@ -245,6 +261,22 @@ export async function login(input: LoginInput): Promise<LoginResponse> {
   if (!user || !isValid) {
     throw new AppError("INVALID_CREDENTIALS", 401, "Invalid credentials");
   }
+
+  // Story 5.3 — suspended-tenant gate. Block login BEFORE the verify check
+  // so suspended users don't get a misleading "verify your email" prompt.
+  // rawPrisma — tenants table is parent-scoped, no tenant_id col.
+  const tenant = await rawPrisma().tenant.findUnique({
+    where: { id: user.tenantId },
+    select: { suspendedAt: true },
+  });
+  if (tenant?.suspendedAt) {
+    throw new AppError(
+      "ACCOUNT_SUSPENDED",
+      403,
+      "Your account has been suspended. Contact support.",
+    );
+  }
+
   if (!user.isVerified) {
     throw new AppError(
       "EMAIL_NOT_VERIFIED",

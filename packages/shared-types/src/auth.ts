@@ -1,6 +1,13 @@
 import { z } from "zod";
 
+const nameRule = z
+  .string()
+  .trim()
+  .min(2, "At least 2 characters")
+  .max(80, "At most 80 characters");
+
 export const signupSchema = z.object({
+  name: nameRule,
   email: z.string().trim().toLowerCase().email("Invalid email"),
   password: z
     .string()
@@ -50,9 +57,16 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export type CurrentUser = {
   id: string;
   email: string;
+  name: string | null;
   role: Role;
   tenantId: string;
 };
+
+export const profileUpdateSchema = z.object({
+  name: nameRule,
+});
+
+export type ProfileUpdateInput = z.infer<typeof profileUpdateSchema>;
 
 export type LoginResponse = {
   accessToken: string;
@@ -80,6 +94,7 @@ export const resetPasswordSchema = z.object({
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 
 export const inviteSchema = z.object({
+  name: nameRule,
   email: z.string().trim().toLowerCase().email("Invalid email"),
   role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
 });
@@ -95,6 +110,7 @@ export type AcceptInviteInput = z.infer<typeof acceptInviteSchema>;
 
 export type InviteInfo = {
   email: string;
+  name: string | null;
   role: Role;
   tenantName: string;
   invitedBy: string;

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { InviteInput, Role } from "@crm/shared-types";
+import type { InviteInput, MemberDTO, Role } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
 import { config } from "../../shared/config.js";
 import { AppError, Errors } from "../../shared/errors.js";
@@ -55,27 +55,67 @@ export async function invite(ctx: Ctx, input: InviteInput): Promise<{ inviteId: 
   const tokenHash = sha256(rawToken);
   const expiresAt = inviteExpiresAt();
 
-  // `tenantId` is auto-injected by the Prisma extension from the ALS context
-  // (set by the tenantContext middleware). Cast to `never` bypasses Prisma's
-  // strict input-type requirement for `tenantId`.
-  const row = await db.invite.create({
-    data: {
-      email: input.email,
-      role: input.role,
-      tokenHash,
-      invitedByUserId: ctx.userId,
-      expiresAt,
-    } as never,
-  });
-
   const acceptUrl = `${config.appUrl}/accept-invite?token=${rawToken}`;
-  await emailService().send("invite", input.email, {
-    tenantName: tenant.name,
-    invitedBy: inviter.email,
-    role: input.role,
-    acceptUrl,
-    ttlDays: config.inviteTtlDays,
+
+  // Invite row + outbox enqueue in one tx — neither happens partially.
+  // `tenantId` is auto-injected on the invite row by the Prisma extension
+  // (which the tx client also runs through).
+  const row = await db.$transaction(async (tx) => {
+    const invite = await tx.invite.create({
+      data: {
+        email: input.email,
+        name: input.name,
+        role: input.role,
+        tokenHash,
+        invitedByUserId: ctx.userId,
+        expiresAt,
+      } as never,
+    });
+    await emailService().enqueue(
+      "invite",
+      input.email,
+      {
+        tenantName: tenant.name,
+        invitedBy: inviter.email,
+        role: input.role,
+        acceptUrl,
+        ttlDays: config.inviteTtlDays,
+      },
+      { client: tx as never },
+    );
+    return invite;
   });
 
   return { inviteId: row.id };
+}
+
+/**
+ * Tenant member directory — used by the leads assignee picker (and any future
+ * surface that needs to enumerate teammates). ADMIN+ sees everyone in the
+ * tenant; MEMBER sees only themselves so we don't accidentally leak an admin
+ * directory to non-privileged users.
+ */
+export async function listMembers(ctx: Ctx): Promise<MemberDTO[]> {
+  const where = hasRole(ctx.role, "ADMIN")
+    ? { tenantId: ctx.tenantId }
+    : { tenantId: ctx.tenantId, id: ctx.userId };
+
+  const rows = await prisma().user.findMany({
+    where,
+    select: { id: true, email: true, name: true, role: true },
+    orderBy: { email: "asc" },
+  });
+  return rows;
+}
+
+export async function updateProfile(
+  ctx: Ctx,
+  input: { name: string },
+): Promise<{ id: string; email: string; name: string | null; role: Role }> {
+  const updated = await prisma().user.update({
+    where: { id: ctx.userId },
+    data: { name: input.name },
+    select: { id: true, email: true, name: true, role: true },
+  });
+  return { ...updated, role: updated.role as Role };
 }

@@ -10,6 +10,8 @@ export type ApiError = {
     code: string;
     message: string;
     details?: Array<{ field: string; message: string }>;
+    /** Opaque error-specific payload (e.g., DUPLICATE_CONTACT_EMAIL → { existingContactId, existingName }). */
+    meta?: Record<string, unknown>;
   };
 };
 

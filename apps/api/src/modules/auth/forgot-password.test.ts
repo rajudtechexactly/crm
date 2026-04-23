@@ -3,7 +3,7 @@ import request from "supertest";
 import { createApp } from "../../app.js";
 import { prisma } from "../../shared/db.js";
 import { createWithOwner } from "../tenants/repo.js";
-import { memoryEmail } from "../../test/setup.js";
+import { drainEmailOutbox, memoryTransport } from "../../test/setup.js";
 
 const app = createApp();
 
@@ -33,9 +33,11 @@ describe("POST /auth/forgot-password", () => {
     expect(tokens).toHaveLength(1);
     expect(tokens[0]!.usedAt).toBeNull();
 
-    expect(memoryEmail.sent).toHaveLength(1);
-    expect(memoryEmail.sent[0]!.template).toBe("reset-password");
-    expect(memoryEmail.sent[0]!.to).toBe(seed.email);
+    // Outbox row exists; worker drain delivers it.
+    await drainEmailOutbox();
+    expect(memoryTransport.sent).toHaveLength(1);
+    expect(memoryTransport.sent[0]!.template).toBe("reset-password");
+    expect(memoryTransport.sent[0]!.to).toBe(seed.email);
   });
 
   it("returns 204 silently for unknown email (anti-enumeration)", async () => {
@@ -45,7 +47,8 @@ describe("POST /auth/forgot-password", () => {
 
     expect(res.status).toBe(204);
     expect(await prisma().passwordResetToken.count()).toBe(0);
-    expect(memoryEmail.sent).toHaveLength(0);
+    await drainEmailOutbox();
+    expect(memoryTransport.sent).toHaveLength(0);
   });
 
   it("rejects invalid email payload with VALIDATION_ERROR", async () => {

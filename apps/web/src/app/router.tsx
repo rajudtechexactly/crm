@@ -6,9 +6,19 @@ import { ForgotPasswordPage } from "@/features/auth/pages/ForgotPasswordPage";
 import { ResetPasswordPage } from "@/features/auth/pages/ResetPasswordPage";
 import { AcceptInvitePage } from "@/features/auth/pages/AcceptInvitePage";
 import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
+import { TenantSettings } from "@/features/settings/pages/TenantSettings";
+import { LeadsListPage } from "@/features/leads/pages/LeadsListPage";
+import { ContactsListPage } from "@/features/contacts/pages/ContactsListPage";
+import { InvoicesListPage } from "@/features/invoices/pages/InvoicesListPage";
+import { InvoiceFormPage } from "@/features/invoices/pages/InvoiceFormPage";
 import { AppShell } from "./AppShell";
 import { RequireAuth } from "./RequireAuth";
 import { RedirectIfAuthed } from "./RedirectIfAuthed";
+import { AdminLoginPage } from "@/features/admin/pages/AdminLoginPage";
+import { TenantsListPage } from "@/features/admin/pages/TenantsListPage";
+import { TenantDetailPage } from "@/features/admin/pages/TenantDetailPage";
+import { AdminShell } from "@/features/admin/components/AdminShell";
+import { RequireAdminAuth } from "@/features/admin/components/RequireAdminAuth";
 
 function Placeholder({ title }: { title: string }) {
   return (
@@ -79,10 +89,28 @@ export const router = createBrowserRouter([
     ),
     children: [
       { path: "/", element: <DashboardPage /> },
-      { path: "/leads", element: <Placeholder title="Leads (Story 3.1+3.2+3.4)" /> },
-      { path: "/contacts", element: <Placeholder title="Contacts (Story 3.3)" /> },
-      { path: "/invoices", element: <Placeholder title="Invoices (Story 4.x)" /> },
-      { path: "/settings/tenant", element: <Placeholder title="Tenant settings (Story 2.4)" /> },
+      { path: "/leads", element: <LeadsListPage /> },
+      { path: "/contacts", element: <ContactsListPage /> },
+      { path: "/invoices", element: <InvoicesListPage /> },
+      { path: "/invoices/new", element: <InvoiceFormPage /> },
+      { path: "/invoices/:id", element: <InvoiceFormPage /> },
+      { path: "/settings/tenant", element: <TenantSettings /> },
+    ],
+  },
+  // Platform admin realm — separate auth store + shell. Tenant tokens cannot
+  // access these routes (server-side 403); FE bounces to /admin/login on 401.
+  { path: "/admin/login", element: <AdminLoginPage /> },
+  {
+    path: "/admin",
+    element: (
+      <RequireAdminAuth>
+        <AdminShell />
+      </RequireAdminAuth>
+    ),
+    children: [
+      { index: true, element: <Navigate to="/admin/tenants" replace /> },
+      { path: "tenants", element: <TenantsListPage /> },
+      { path: "tenants/:id", element: <TenantDetailPage /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },

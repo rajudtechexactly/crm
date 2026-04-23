@@ -8,6 +8,7 @@ import { useAuthStore } from "@/shared/auth/store";
 import { useRole } from "@/shared/auth/useRole";
 import { InviteMemberDialog } from "@/features/team/components/InviteMemberDialog";
 import { RoleGate } from "@/shared/ui/RoleGate";
+import { useBranding } from "@/shared/branding/useBranding";
 
 type QuickAction = {
   to: string;
@@ -19,15 +20,21 @@ type QuickAction = {
 };
 
 const quickActions: QuickAction[] = [
-  { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: true },
-  { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: true },
-  { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: true },
-  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: true, minRole: "ADMIN" },
+  { to: "/leads", label: "Leads", icon: Users, desc: "Pipeline & assignment", disabled: false },
+  { to: "/contacts", label: "Contacts", icon: Inbox, desc: "People & companies", disabled: false },
+  { to: "/invoices", label: "Invoices", icon: Receipt, desc: "Draft, send, track", disabled: false },
+  { to: "/settings/tenant", label: "Organization", icon: Building2, desc: "GSTIN, logo, team", disabled: false, minRole: "ADMIN" },
 ];
 
 export function DashboardPage() {
+  useBranding("Dashboard");
   const user = useAuthStore((s) => s.user);
-  const firstName = user?.email.split("@")[0] ?? "there";
+  // Prefer the display name; fall back to the email's local part so legacy
+  // accounts (created before the name field landed) still get a friendly greeting.
+  const firstName =
+    user?.name?.trim().split(/\s+/)[0] ??
+    user?.email.split("@")[0] ??
+    "there";
   const isAdmin = useRole("ADMIN");
   const [inviteOpen, setInviteOpen] = useState(false);
   const visibleActions = quickActions.filter(

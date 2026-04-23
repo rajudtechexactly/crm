@@ -19,10 +19,17 @@ const owner = {
 async function seedInvite(opts?: {
   role?: Role;
   email?: string;
+  name?: string | null;
   expiresAt?: Date;
   usedAt?: Date;
   raw?: string;
-}): Promise<{ tenantId: string; inviteId: string; raw: string; email: string }> {
+}): Promise<{
+  tenantId: string;
+  inviteId: string;
+  raw: string;
+  email: string;
+  name: string | null;
+}> {
   const db = rawPrisma();
   const { userId, tenantId } = await db.$transaction((tx) =>
     createWithOwner(tx, owner),
@@ -31,10 +38,12 @@ async function seedInvite(opts?: {
 
   const raw = opts?.raw ?? crypto.randomBytes(32).toString("hex");
   const email = opts?.email ?? "teammate@example.com";
+  const name = opts?.name ?? "Team Mate";
   const created = await db.invite.create({
     data: {
       tenantId,
       email,
+      name,
       role: (opts?.role ?? "MEMBER") as Role,
       tokenHash: sha256(raw),
       invitedByUserId: userId,
@@ -42,16 +51,17 @@ async function seedInvite(opts?: {
       usedAt: opts?.usedAt ?? null,
     },
   });
-  return { tenantId, inviteId: created.id, raw, email };
+  return { tenantId, inviteId: created.id, raw, email, name };
 }
 
 describe("GET /auth/invite-info", () => {
   it("returns tenant + role + email + inviter for a valid token", async () => {
-    const { raw, email } = await seedInvite({ role: "ADMIN" });
+    const { raw, email, name } = await seedInvite({ role: "ADMIN" });
     const res = await request(app).get("/auth/invite-info").query({ token: raw });
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({
       email,
+      name,
       role: "ADMIN",
       tenantName: owner.orgName,
       invitedBy: owner.email,
@@ -68,7 +78,7 @@ describe("GET /auth/invite-info", () => {
 
 describe("POST /auth/accept-invite", () => {
   it("valid token creates user in existing tenant with invited role, no new tenant", async () => {
-    const { tenantId, raw, email } = await seedInvite({ role: "ADMIN" });
+    const { tenantId, raw, email, name } = await seedInvite({ role: "ADMIN" });
     const password = "JoinPass1abcdef";
 
     const tenantsBefore = await rawPrisma().tenant.count();
@@ -82,6 +92,7 @@ describe("POST /auth/accept-invite", () => {
     expect(res.body.data.user).toEqual({
       id: expect.any(String),
       email,
+      name,
       role: "ADMIN",
       tenantId,
     });

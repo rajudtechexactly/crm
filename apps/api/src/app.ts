@@ -1,28 +1,72 @@
+import path from "node:path";
 import express, { type Application } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { config } from "./shared/config.js";
+import { requestId } from "./shared/middleware/requestId.js";
+import { accessLog } from "./shared/middleware/accessLog.js";
 import { errorHandler } from "./shared/middleware/errorHandler.js";
+import { notFoundHandler } from "./shared/middleware/notFoundHandler.js";
 import { authRouter } from "./modules/auth/routes.js";
 import { adminRouter } from "./modules/admin/routes.js";
 import { usersRouter } from "./modules/users/routes.js";
+import { tenantsRouter } from "./modules/tenants/routes.js";
+import { leadsRouter } from "./modules/leads/routes.js";
+import { contactsRouter } from "./modules/contacts/routes.js";
+import { invoicesRouter } from "./modules/invoices/routes.js";
+import { platformAuthRouter } from "./modules/platform/auth/routes.js";
+import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
 
 export function createApp(): Application {
   const app = express();
 
   app.set("trust proxy", 1);
-  app.use(helmet());
-  app.use(cors({ origin: config.corsOrigin, credentials: true }));
+  // requestId is mounted FIRST so even body-parser errors carry a correlation id.
+  app.use(requestId);
+  // accessLog hooks res.on('finish') — mounted right after requestId so it
+  // covers every request (body-parser errors, 404s, the lot).
+  app.use(accessLog);
+  // CORP relaxed so the SPA can load logo images served from /uploads.
+  app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+  // CORS allowlist — null Origin (curl, Postman, same-origin) passes through;
+  // any Origin not in the allowlist gets cb(null, false) → no ACAO header →
+  // browser blocks the response. Echoing the request Origin only when it
+  // matches keeps `credentials: true` safe.
+  app.use(
+    cors({
+      origin: (origin, cb) => {
+        if (!origin) return cb(null, true);
+        if (config.corsOrigins.includes(origin)) return cb(null, true);
+        return cb(null, false);
+      },
+      credentials: true,
+    }),
+  );
   app.use(express.json({ limit: "1mb" }));
+
+  app.use(
+    config.uploadsPublicBase,
+    express.static(path.resolve(config.uploadsDir), { maxAge: "1d" }),
+  );
 
   app.get("/health", (_req, res) => {
     res.json({ success: true, data: { status: "ok" } });
   });
 
   app.use("/auth", authRouter);
+  // Platform admin realm — separate JWT actor, mounted under /admin/* alongside
+  // the existing tenant-scoped /admin/ping placeholder.
+  app.use("/admin/auth", platformAuthRouter);
+  app.use("/admin/tenants", platformTenantsRouter);
   app.use("/admin", adminRouter);
   app.use("/users", usersRouter);
+  app.use("/tenants", tenantsRouter);
+  app.use("/leads", leadsRouter);
+  app.use("/contacts", contactsRouter);
+  app.use("/invoices", invoicesRouter);
 
+  // Tail-mount: anything not matched above lands here as a JSON 404 envelope.
+  app.use(notFoundHandler);
   app.use(errorHandler);
   return app;
 }

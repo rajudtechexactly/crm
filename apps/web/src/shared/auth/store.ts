@@ -38,17 +38,30 @@ type AuthState = {
   accessToken: string | null;
   user: CurrentUser | null;
   setSession: (accessToken: string, user: CurrentUser, remember: boolean) => void;
+  patchUser: (patch: Partial<CurrentUser>) => void;
   clear: () => void;
 };
 
 const initial = readStored();
 
-export const useAuthStore = create<AuthState>((set) => ({
+function rememberFromStorage(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.localStorage.getItem(KEY) !== null;
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
   accessToken: initial?.accessToken ?? null,
   user: initial?.user ?? null,
   setSession: (accessToken, user, remember) => {
     writeStored({ accessToken, user }, remember);
     set({ accessToken, user });
+  },
+  patchUser: (patch) => {
+    const { accessToken, user } = get();
+    if (!accessToken || !user) return;
+    const next = { ...user, ...patch };
+    writeStored({ accessToken, user: next }, rememberFromStorage());
+    set({ user: next });
   },
   clear: () => {
     clearStored();
