@@ -30,6 +30,12 @@ enum EmailOutboxStatus {
   FAILED
 }
 
+enum SmsOutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 enum LeadActivityType {
   NOTE
   CALL
@@ -240,6 +246,30 @@ model EmailOutbox {
 
   @@index([status, nextAttemptAt])
   @@map("email_outbox")
+}
+
+/// Story 9.3 — transactional outbox for SMS delivery. Mirror of EmailOutbox
+/// against `sms_outbox`. Same poll/claim/backoff semantics; SmsWorker handles
+/// provider routing (`+91` → MSG91, else → Twilio with a warning log) inside
+/// the transport. Separate table, not a discriminator on email_outbox, because
+/// content shape differs (no attachments, no HTML) and the worker code paths
+/// are clearer kept apart.
+model SmsOutbox {
+  id            String          @id @default(uuid()) @db.Uuid
+  template      String
+  toAddress     String          @map("to_address")
+  payload       Json
+  status        SmsOutboxStatus @default(PENDING)
+  attempts      Int             @default(0)
+  maxAttempts   Int             @default(5) @map("max_attempts")
+  lastError     String?         @map("last_error")
+  nextAttemptAt DateTime        @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  sentAt        DateTime?       @map("sent_at") @db.Timestamptz(6)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@map("sms_outbox")
 }
 
 model LeadActivity {

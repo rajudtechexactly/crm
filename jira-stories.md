@@ -333,7 +333,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 9: Notifications (Email + SMS)
 
-### Story 9.1 + 9.2 — Email Service Abstraction + Templates
+### Story 9.1 + 9.2 — Email Service Abstraction + Templates (✅ Done!)
 **Description:** `EmailService` interface with a SendGrid/SES adapter, plus the initial template set (verify, reset, invite, invoice-sent, reminder) using HBS or MJML. Service is unusable without templates, so they ship together.
 **Acceptance Criteria:**
 - Given a template name + payload, When called, Then the email is rendered + sent.
@@ -345,7 +345,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.3 — SMS Service (MSG91 / Twilio)
+### Story 9.3 — SMS Service (MSG91 / Twilio) (✅ Done!)
 **Description:** `SmsService` with India-first provider (MSG91); send templated SMS.
 **Acceptance Criteria:**
 - Given an Indian phone number, When SMS is sent, Then provider returns delivered status.

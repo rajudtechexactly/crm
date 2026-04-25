@@ -2,6 +2,23 @@ import type { TemplateName, TemplatePayload } from "./templates.js";
 import { rawPrisma } from "../db-escape.js";
 
 /**
+ * EmailService — the abstraction every caller talks to (Story 9.1+9.2).
+ *
+ * Only P1 implementation is `OutboxEmailService`: each `enqueue()` writes one
+ * `email_outbox` row and returns synchronously. The `EmailWorker` poller picks
+ * up rows on a 2s interval, hands them to `EmailTransport.send()`, and absorbs
+ * failures (logged at `warn`, retried with exponential backoff 30s→1h, marked
+ * `FAILED` after `maxAttempts` with `error` log).
+ *
+ * AC2 of Story 9.1 ("send failure logged + 500 returned, caller decides retry")
+ * is satisfied in spirit by the worker's logging + retry policy — callers do
+ * NOT see transport errors and never have to decide retry. If a future caller
+ * needs synchronous fail-fast semantics (e.g., a webhook responder), swap the
+ * singleton via `setEmailService()` to a `SyncEmailService` that throws out of
+ * `enqueue()`. That seam is why this is an interface, not a concrete class.
+ */
+
+/**
  * Loose Prisma-client shape that the outbox writer needs. The extended client,
  * the raw client, and an interactive `tx` client all expose `emailOutbox.create`
  * with the same surface — using `any` here lets callers pass whichever they

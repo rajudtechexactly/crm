@@ -9,6 +9,11 @@ import {
 } from "../shared/email/EmailTransport.js";
 import { processOutboxBatch } from "../shared/email/EmailWorker.js";
 import {
+  MemorySmsTransport,
+  setSmsTransport,
+} from "../shared/sms/SmsTransport.js";
+import { processSmsOutboxBatch } from "../shared/sms/SmsWorker.js";
+import {
   MemoryFileStorage,
   setFileStorage,
 } from "../shared/storage/FileStorage.js";
@@ -36,6 +41,7 @@ function assertTestDb(): void {
 assertTestDb();
 
 export let memoryTransport: MemoryEmailTransport;
+export let memorySmsTransport: MemorySmsTransport;
 export let memoryFileStorage: MemoryFileStorage;
 
 /**
@@ -49,9 +55,16 @@ export async function drainEmailOutbox(): ReturnType<typeof processOutboxBatch> 
   return processOutboxBatch();
 }
 
+/** SMS counterpart of `drainEmailOutbox`. */
+export async function drainSmsOutbox(): ReturnType<typeof processSmsOutboxBatch> {
+  return processSmsOutboxBatch();
+}
+
 beforeAll(async () => {
   memoryTransport = new MemoryEmailTransport();
   setEmailTransport(memoryTransport);
+  memorySmsTransport = new MemorySmsTransport();
+  setSmsTransport(memorySmsTransport);
   memoryFileStorage = new MemoryFileStorage();
   setFileStorage(memoryFileStorage);
 });
@@ -77,12 +90,15 @@ beforeEach(async () => {
     db.passwordResetToken.deleteMany(),
     db.emailVerificationToken.deleteMany(),
     db.emailOutbox.deleteMany(),
+    db.smsOutbox.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),
     db.platformAdmin.deleteMany(),
   ]);
   memoryTransport.sent.length = 0;
   memoryTransport.shouldFail = false;
+  memorySmsTransport.sent.length = 0;
+  memorySmsTransport.shouldFail = false;
   memoryFileStorage.uploaded.length = 0;
   memoryFileStorage.destroyed.length = 0;
   memoryFileStorage.shouldFail = false;

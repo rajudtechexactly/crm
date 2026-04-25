@@ -26,78 +26,123 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `8.4` · **Epic:** Payments · **Priority / Points:** `P1 | 3`
-**Title:** Payment Reminders (Manual Trigger) — "Send Reminder" emails the customer with a Stripe payment link
-**Description:** A "Send reminder" CTA on `<PaymentsSection>` (visible only when the invoice is unpaid: `status ∈ {SENT, OVERDUE}` and `balance > 0`) that calls a new `POST /invoices/:id/payment-reminder` endpoint. The endpoint generates a fresh Stripe Checkout Session (reusing the Story 8.2 helper), then enqueues a `payment-reminder` email via the existing transactional outbox — same delivery path as verify-email / reset-password / send-invoice. Each click sends a fresh email with a fresh Stripe link.
+**Jira ID:** `9.3` · **Epic:** Notifications (Email + SMS) · **Priority / Points:** `P1 | 5`
+**Title:** SMS Service (MSG91 / Twilio) — `SmsService` abstraction with India-first routing (MSG91 primary, Twilio fallback)
+**Description:** `SmsService` with India-first provider (MSG91); send templated SMS.
 **Acceptance Criteria:**
-- Given an unpaid invoice, When user clicks "Send Reminder", Then email is sent with a payment link.
+- Given an Indian phone number, When SMS is sent, Then provider returns delivered status.
+- Given a non-Indian number, When sent, Then a warning is logged but allowed (Twilio fallback).
 
 ---
 
 ## 2. Context Check
-- **Deps:** 8.2 (Stripe checkout helper — reuse `createForInvoice` exactly). 4.4+4.6 (email outbox + templates registry — add one entry). 8.3 (`PaymentsSection` — add the button). 6.5 (existing IP-keyed limiter is the only spam guard in P1).
-- **No new model or migration.** The reminder is just `Stripe checkout link generated → email outbox row inserted`. The outbox already exists.
-- **Email template** `payment-reminder` (new): subject `Reminder: Invoice <number> — <formatted amount> due`. HTML mirrors the existing `send-invoice` shell — greeting with `customer.name`, line "This is a friendly reminder that invoice <number> for <formatted amount> is outstanding.", optional due-date line, primary button → `paymentUrl`, footer with tenant name. Plain-text fallback inline.
-- **Endpoint behaviour:** `POST /invoices/:id/payment-reminder` (tenant-auth) →
-  1. Load invoice scoped (404 cross-tenant). Pull `customerSnapshot.email`.
-  2. If `customerSnapshot.email` missing → `422 NO_CUSTOMER_EMAIL` ("Set a customer email on the invoice before sending a reminder").
-  3. If status is `DRAFT` or `CANCELLED` → `409 INVOICE_NOT_PAYABLE`. If balance ≤ 0 → `409 INVOICE_FULLY_PAID`.
-  4. Delegate to `payments/stripe/checkout.createForInvoice(ctx, id)` — same code path as the in-app "Stripe payment link" button so reminders + interactive payments share one flow.
-  5. `emailService().enqueue('payment-reminder', email, { customerName, invoiceNumber, formattedAmount, dueDate?, paymentUrl, tenantName })`. The outbox worker delivers within ~2s.
-  6. Return `202 { queued: true }` — email isn't sent yet when we respond. 200-with-`sent:true` would lie.
-- **No per-invoice cooldown server-side in P1** — sales workflows occasionally need to send two reminders in quick succession (customer says "didn't get the first one"). The IP-keyed limiter from 6.5 is the spam guard. FE adds a 5s "Sent ✓" UX cooldown to prevent fat-finger triple-clicks.
-- **RBAC:** any authenticated user (matches the rest of the invoice surface).
-- **FE:** add `<Send reminder>` outline button to `PaymentsSection`'s CTA row, gated on `(status==='SENT' || status==='OVERDUE') && balance > 0`. Sonner toast on success/error.
-- **Out of scope:** automated reminder schedule (P3 cron), reminder history denorm (P2), in-app notifications (P3).
+- **No SMS code today.** `phone` columns exist on Lead and Contact (`schema.prisma:171, 201`); the `customerSnapshot` JSONB on Invoice may carry one but no consumer reads it. Goal of this story = ship the abstraction + provider routing + tests, NOT wire any business flow into SMS. Consumers (e.g., "send SMS reminder when invoice is sent") are separate stories.
+- **Mirror the email architecture, don't reinvent it.** Story 9.1+9.2 established the pattern: `EmailService` (outbox writer) + `EmailTransport` (adapters, factory-selected) + `EmailWorker` (FOR UPDATE SKIP LOCKED poller, exponential backoff) + templates registry. SMS gets the same shape with one new wrinkle — provider routing inside the transport. Same pattern means callers eventually have one mental model: `xxxService().enqueue(template, to, payload)`.
+- **Provider routing — `+91` prefix → MSG91, otherwise → Twilio with a warning log.** That's the AC2 behavior. Lives in a `RoutingSmsTransport` that holds a `Msg91Transport` + `TwilioTransport` and dispatches per-call. Routing is testable in isolation by injecting two stub transports — that's how AC1 + AC2 get pinned without hitting real provider HTTP.
+- **Phone format = E.164.** Strict `^\+\d{6,15}$` regex at the service layer (throws `INVALID_PHONE` 400-equivalent — really an `AppError` since the only caller is internal in this story). No libphonenumber-js dep — a regex covers our needs and `+91` prefix routing is unambiguous. If we later need real validation for user-entered numbers, that's a separate dep decision tied to the form input.
+- **Outbox: new `sms_outbox` table mirroring `email_outbox`.** Same columns (template, to, payload JSONB, attempts, max_attempts, status, last_error, next_attempt_at, sent_at, timestamps). Separate table — different content shape (no HTML, no attachments, max ~160 chars × N segments) and the worker logic differs slightly (no attachment handling). One migration `add_sms_outbox`.
+- **Templates start with two: `invoice-sent`, `payment-reminder`.** The email side has 5 (verify, reset, invite, invoice-sent, payment-reminder); for SMS we ship just the two that map to "the customer needs to act on a thing" — verify/reset/invite are auth-flow emails where SMS doesn't add value (no MFA in P1 scope). Templates render to a single short string (subject/html/attachments don't apply). Variables interpolated via JS template literals, no special chars to escape.
+- **MSG91 transport — Flow API via `fetch()`, no SDK.** MSG91's modern API is the Flow API (`https://control.msg91.com/api/v5/flow/`) — POST with `authkey` header, `template_id` body, and a `recipients[]` array of `{ mobiles: '91…', VAR1: 'value', VAR2: 'value' }`. Each of our two templates maps to a MSG91 `template_id` supplied via env var (DLT-registered template, see §7 for production note). Body construction is straightforward; tests stub `globalThis.fetch`.
+- **Twilio transport — REST API via `fetch()`, no SDK.** `POST https://api.twilio.com/2010-04-01/Accounts/{Sid}/Messages.json` with HTTP Basic auth (`accountSid:authToken`), form-encoded body (`To`, `From`, `Body`). Twilio is OK with arbitrary text — no template registration required outside India. Tests stub `globalThis.fetch`.
+- **Dev / test fallbacks.** `MemorySmsTransport` (test, captures every send for assertions) and `ConsoleSmsTransport` (dev fallback when MSG91/Twilio creds are absent — log the SMS instead of sending). The factory `smsTransport()` mirrors the email side: in test → memory, in dev with no creds → console, otherwise → `RoutingSmsTransport(msg91, twilio)`.
+- **Worker bootstrapping.** `startSmsWorker()` mounted in `server.ts` next to the email worker, same 2s interval, same overlap guard. Process exit hooks the worker, same pattern.
+- **AC1 "delivered status" interpretation.** The MSG91 + Twilio APIs are async — both return "queued" or "accepted" synchronously and post the actual delivery status via DLR webhooks. We don't wire DLR in this story (deferred to P3 with the email bounce/complaint webhooks). For AC1 we satisfy: `Msg91Transport.send()` resolves on a 2xx response and propagates the provider's message id. The `sms_outbox` row flips to `SENT`. End-to-end "delivered to handset" is a P3 webhook concern; documented in §7.
+- **Out of scope:** consumer wiring (no business flow triggers SMS yet) · DLR webhooks · inbound SMS / replies · per-user SMS preferences · MFA-via-SMS · SMS rate limiting per-tenant (the existing IP limiter from 6.5 covers the abstraction's HTTP surface; there is none in this story).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| API (modify) | `apps/api/src/shared/email/templates.ts` (+ `payment-reminder`) · `apps/api/src/modules/invoices/{service,controller,routes}.ts` (+ `sendPaymentReminder` method, `POST /:id/payment-reminder` route) |
-| Tests | `apps/api/src/modules/invoices/invoice-payment-reminder.test.ts` (1 file, 6 cases) |
-| FE (new) | `apps/web/src/features/invoices/api/useSendPaymentReminder.ts` |
-| FE (modify) | `apps/web/src/features/invoices/components/PaymentsSection.tsx` (+ `Send reminder` button with 5s cooldown) |
-| Postman | EPIC 8: `Send payment reminder email` |
+| DB | `packages/db/prisma/schema.prisma` (+ `SmsOutbox` model) · `packages/db/prisma/migrations/<ts>_add_sms_outbox/migration.sql` |
+| API (new) | `apps/api/src/shared/sms/SmsService.ts` (interface + `OutboxSmsService` impl + factory) |
+| API (new) | `apps/api/src/shared/sms/SmsTransport.ts` (`SmsTransport` interface + `Msg91Transport` + `TwilioTransport` + `RoutingSmsTransport` + `MemorySmsTransport` + `ConsoleSmsTransport` + factory) |
+| API (new) | `apps/api/src/shared/sms/SmsWorker.ts` (mirror of `EmailWorker.ts` minus attachments) |
+| API (new) | `apps/api/src/shared/sms/templates.ts` (registry: `invoice-sent`, `payment-reminder`) |
+| API (new) | `apps/api/src/shared/sms/sms-routing.test.ts` (AC1 + AC2 — routing assertions on `RoutingSmsTransport` with stub providers) |
+| API (new) | `apps/api/src/shared/sms/templates.test.ts` (snapshot tests — 2 templates) |
+| API (new) | `apps/api/src/shared/sms/sms-worker.test.ts` (mirror of `email-worker.test.ts` — outbox→SENT, retry on failure, FAILED on exhausted attempts) |
+| API (new) | `apps/api/src/shared/sms/msg91-transport.test.ts` (fetch stubbed; verify URL, auth header, body shape) |
+| API (new) | `apps/api/src/shared/sms/twilio-transport.test.ts` (fetch stubbed; verify URL, basic-auth header, form body) |
+| API (modify) | `apps/api/src/shared/config.ts` (+ `sms.msg91.{authKey,templates}` and `sms.twilio.{accountSid,authToken,fromNumber}`) |
+| API (modify) | `apps/api/src/server.ts` (start `SmsWorker` next to `EmailWorker`) |
+| API (modify) | `apps/api/src/test/setup.ts` (+ `memorySmsTransport`, `drainSmsOutbox`, `sms_outbox` truncation) |
+| Env | `.env.example` (add commented MSG91 + Twilio blocks) |
+| Postman | (none — no HTTP surface in this story) |
+| FE | (none — no FE surface in this story) |
 
 ## 4. Implementation Steps
-**BE:**
-1. **`shared/email/templates.ts`** — add `payment-reminder` entry. Subject: `Reminder: Invoice ${number} — ${formattedAmount} due`. HTML uses the same branded shell as `send-invoice`. Plain-text fallback contains the URL inline so any client renders it.
-2. **`invoices/service.ts::sendPaymentReminder(ctx, id)`**:
-   - Scoped `findFirst` (404 cross-tenant). Pull `customerSnapshot`, `currency`, `totalCents`, `paidCents`, `dueDate`, `status`, `number`.
-   - Status guards: DRAFT/CANCELLED → 409 `INVOICE_NOT_PAYABLE`; balance ≤ 0 → 409 `INVOICE_FULLY_PAID`.
-   - `email = (customerSnapshot as CustomerSnapshot).email`; missing → 422 `NO_CUSTOMER_EMAIL`.
-   - `paymentUrl = await createForInvoice(ctx, id)` (`payments/stripe/checkout`). Inherits `STRIPE_NOT_CONFIGURED` (503) when keys are absent.
-   - Non-scoped `tenant.findUnique({ where: { id: ctx.tenantId }, select: { name: true } })` for `tenantName`.
-   - `emailService().enqueue('payment-reminder', email, { customerName: customerSnapshot.name, invoiceNumber: number, formattedAmount: formatRupees(balanceCents, currency), dueDate, paymentUrl, tenantName })`.
-   - Return `{ queued: true as const }`.
-3. **`invoices/controller.ts::sendPaymentReminder`** + **`routes.ts`**: `POST /:id/payment-reminder` with `requireTenant` + `validate(uuidIdParamSchema, "params")`. Respond `202` (not `200` — see §7).
-4. **Tests** `invoice-payment-reminder.test.ts` (6 cases):
-   - **AC**: SENT + balance>0 + customer.email + Stripe configured (mocked) → 202; one `email_outbox` row exists with `template='payment-reminder'`, `to=customer.email`, payload includes `paymentUrl` + `formattedAmount`.
-   - DRAFT → 409 `INVOICE_NOT_PAYABLE`; outbox count unchanged.
-   - CANCELLED → 409 `INVOICE_NOT_PAYABLE`.
-   - PAID (balance=0) → 409 `INVOICE_FULLY_PAID`.
-   - Missing customer.email → 422 `NO_CUSTOMER_EMAIL`.
-   - Cross-tenant invoice id → 404.
-   - Mock the Stripe SDK same way `payment-link-create.test.ts` does (`vi.mock('stripe')` returning a stub `checkout.sessions.create` + `_resetStripeForTest()` between tests).
+**DB:**
+1. **Schema** — add `SmsOutbox` model. Same shape as `EmailOutbox`: `id` uuid pk, `template` text, `toAddress` text (E.164 phone), `payload` jsonb, `attempts` int default 0, `maxAttempts` int default 5, `status` enum (`PENDING|SENT|FAILED`), `lastError` text?, `nextAttemptAt` timestamptz default `now()`, `sentAt` timestamptz?, `createdAt`/`updatedAt`. Reuse `EmailOutboxStatus` enum if Prisma/Postgres permits, else add `SmsOutboxStatus` (cheaper to copy than to refactor email).
+2. **Migration** `<ts>_add_sms_outbox` — `CREATE TYPE sms_outbox_status AS ENUM (…)` (mirrors email enum) + `CREATE TABLE sms_outbox (…)` + index on `(status, next_attempt_at)` for the worker's polling query.
 
-**FE:**
-1. **`useSendPaymentReminder(invoiceId)`** — `useMutation<{ queued: true }, ApiClientError, void>` POST. No cache invalidation (nothing changed; the email lands asynchronously via the outbox worker).
-2. **`PaymentsSection.tsx`** — when `(status==='SENT' || status==='OVERDUE') && balance > 0`: render a `<Mail>`-icon outline `Send reminder` button alongside Record + Stripe-link. Local `useState` flips to "Sent ✓" for 5s after success. Sonner toast `Reminder sent to ${customerEmail}` on success. `NO_CUSTOMER_EMAIL` → friendly toast "Set a customer email on the invoice before sending a reminder."
+**BE:**
+1. **`shared/sms/templates.ts`** — registry with two entries:
+   - `invoice-sent`: `{ tenantName, invoiceNumber, totalFormatted, paymentUrl }` → `"${tenantName}: Invoice ${invoiceNumber} for ${totalFormatted}. Pay: ${paymentUrl}"` (~120 chars).
+   - `payment-reminder`: `{ tenantName, invoiceNumber, formattedAmount, paymentUrl }` → `"Reminder from ${tenantName}: Invoice ${invoiceNumber} for ${formattedAmount} is due. Pay: ${paymentUrl}"`.
+   - Each template is a `(payload) => string` function. Type-safe via `TemplateName` + `TemplatePayload<T>` exports (same shape as email).
+2. **`shared/sms/SmsTransport.ts`**:
+   - `interface SmsTransport { send(template, to, payload): Promise<{ providerId: string }> }`
+   - `class Msg91Transport` — POST to `https://control.msg91.com/api/v5/flow/`, headers `{ authkey: env.sms.msg91.authKey, 'Content-Type': 'application/json' }`, body `{ template_id: env.sms.msg91.templates[template], short_url: '0', recipients: [{ mobiles: stripPlus(to), VAR1: ..., ... }] }`. Throws on non-2xx. Returns `{ providerId: response.request_id }`.
+   - `class TwilioTransport` — POST to `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, basic auth `${sid}:${token}` base64, form-encoded body `To=${to}&From=${from}&Body=${rendered}`. Throws on non-2xx. Returns `{ providerId: response.sid }`.
+   - `class RoutingSmsTransport(msg91, twilio)` — `to.startsWith('+91')` → msg91; else log `warn { to, length: to.length } "sms: non-Indian number, falling back to Twilio"` + twilio. Throws `INVALID_PHONE` if `!/^\+\d{6,15}$/.test(to)`.
+   - `class MemorySmsTransport` — array of `{ template, to, payload, providerId }`. `shouldFail = false` flip for retry tests.
+   - `class ConsoleSmsTransport` — `logger.info({ template, to, text }, '[DEV SMS] skipping provider — MSG91/Twilio creds not set')`.
+   - `smsTransport()` factory: in test → memory · dev with no creds → console · otherwise → `RoutingSmsTransport`. `setSmsTransport(t)` swap point.
+3. **`shared/sms/SmsService.ts`** — copy of `EmailService.ts` minus attachments. Top-of-file JSDoc explains "outbox absorbs retries" same way email does. `OutboxSmsService.enqueue(template, to, payload, opts?)` writes one `sms_outbox` row, returns `{ id }`. `setSmsService` swap point.
+4. **`shared/sms/SmsWorker.ts`** — copy of `EmailWorker.ts` against `sms_outbox`. Same FOR UPDATE SKIP LOCKED claim, same 30s→1h backoff, same FAILED-on-exhausted. `processSmsOutboxBatch()` exported for tests. `startSmsWorker()` mounted in `server.ts`.
+5. **`shared/config.ts`** — add `sms: { msg91: { authKey, templates: { invoiceSent, paymentReminder } }, twilio: { accountSid, authToken, fromNumber } }`. All optional strings (empty → console fallback).
+6. **`server.ts`** — `if (!isTest) startSmsWorker()` next to the email worker line.
+7. **`test/setup.ts`** — instantiate `memorySmsTransport`, `setSmsTransport(memorySmsTransport)` in `beforeAll`. Add `drainSmsOutbox()` exported helper. Add `db.smsOutbox.deleteMany()` to the truncation list. Reset `memorySmsTransport.sent.length = 0` + `shouldFail = false` in `beforeEach`.
+8. **`.env.example`** — add block:
+   ```
+   # SMS — MSG91 (India primary). DLT-registered template IDs required in production.
+   MSG91_AUTH_KEY=
+   MSG91_TEMPLATE_INVOICE_SENT=
+   MSG91_TEMPLATE_PAYMENT_REMINDER=
+   # SMS — Twilio (international fallback for non-+91 numbers).
+   TWILIO_ACCOUNT_SID=
+   TWILIO_AUTH_TOKEN=
+   TWILIO_FROM_NUMBER=
+   ```
+
+**Tests (5 new files, ~14 cases):**
+1. **`sms-routing.test.ts`** (4 cases — covers AC1 + AC2):
+   - **AC1**: `+91…` number → `Msg91Transport.send` called once, Twilio not called, returns provider id.
+   - **AC2**: `+1415…` number → warning log captured (`logger.warn` spy or memory log), `TwilioTransport.send` called once, MSG91 not called, message still sent.
+   - Invalid phone (`'+12'`, `'9876543210'`, `''`) → throws `INVALID_PHONE`, neither provider called.
+   - Both providers stubbed with `{ send: vi.fn().mockResolvedValue({ providerId: 'x' }) }`.
+2. **`templates.test.ts`** (2 cases) — inline snapshots for both templates with `<` `&` `"` in `tenantName` (defensive even though plain text — proves we don't accidentally inject HTML escaping later).
+3. **`sms-worker.test.ts`** (4 cases) — mirror `email-worker.test.ts`:
+   - Delivers PENDING rows and marks SENT.
+   - Retry with backoff on transport failure (`shouldFail = true`).
+   - Marks FAILED on exhausted attempts.
+   - Ignores rows with future `nextAttemptAt`.
+4. **`msg91-transport.test.ts`** (2 cases) — stub `globalThis.fetch`, assert:
+   - URL = `https://control.msg91.com/api/v5/flow/`, `authkey` header set, body has `template_id` + `recipients[0].mobiles` (without `+`) + variables flattened from payload.
+   - Non-2xx response → throws with status + body in message.
+5. **`twilio-transport.test.ts`** (2 cases) — stub `globalThis.fetch`, assert:
+   - URL contains the account sid, `Authorization: Basic <base64>` header, form body has `To` + `From` + `Body` (rendered text).
+   - Non-2xx → throws.
+
+**FE / Postman:** none.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 | `invoice-payment-reminder.test.ts::SENT + balance>0 + email + Stripe configured → 202; email_outbox row written with template='payment-reminder', payload.paymentUrl set`. Manual: open SENT invoice → click "Send reminder" → check Mailtrap inbox for the reminder email containing the Stripe link. |
+| 1 — Indian number → MSG91 delivers | `sms-routing.test.ts::+91 → MSG91 only` proves the dispatch. `msg91-transport.test.ts::happy path` proves the actual HTTP call shape. End-to-end via worker: `sms-worker.test.ts::delivers PENDING rows and marks them SENT` chains outbox → transport → SENT. Manual: with real MSG91 creds in `.env`, hand-enqueue an outbox row for `+91XXXXX` and watch it land. |
+| 2 — non-Indian → warning logged + Twilio fallback | `sms-routing.test.ts::+1415 → Twilio + warning` asserts the warn log + the Twilio call. `twilio-transport.test.ts::happy path` proves the HTTP call shape. |
 
 ## 6. Definition of Done
-**BE:** `POST /invoices/:id/payment-reminder` ships, delegates to the Stripe checkout helper (no duplicated Stripe code) · email outbox row written via existing emailService · `payment-reminder` template added to the registry · 6 new tests + AC green · 263+ existing tests still green · ESLint + typecheck clean.
-**FE:** `Send reminder` button on PaymentsSection (gated on unpaid+balance>0) · 5s "Sent" cooldown · sonner toasts on success/error · web typecheck clean.
-**Ship:** Postman EPIC 8 + `Send payment reminder email` · PR linked to Jira `8.4`.
+**DB:** `sms_outbox` table created via migration · enum + index in place.
+**BE:** `SmsService` + `SmsTransport` + `SmsWorker` + templates ship · routing logic correct (`+91` → MSG91, else → Twilio with warning log) · worker mounted in `server.ts` · 14 new tests green · existing 275 still green; total 289 · ESLint + typecheck clean.
+**FE:** unchanged.
+**Ship:** `.env.example` documents all 6 SMS env vars · PR linked to Jira `9.3` · PR body lists which test pins which AC.
 
 ## 7. Notes / Decisions
-- **Reuse `createForInvoice`, don't generate a separate URL** — the reminder email's "Pay now" link is the SAME Stripe checkout the in-app button creates. One code path means reminder + in-app conversion produce identical `payments` rows on the webhook side. Less surface to test.
-- **No per-invoice cooldown server-side in P1** — sales workflows occasionally need to send 2 reminders in quick succession. The IP-keyed limiter from 6.5 already protects against scripted abuse. Per-invoice throttle deserves real reminder-history data first; that's a P2 enhancement.
-- **5-second FE cooldown is UX, not policy** — prevents the fat-finger triple-click; doesn't pretend to enforce a rule.
-- **202 Accepted, not 200** — the email isn't sent yet when we respond; the outbox worker delivers within ~2s. 200-with-`sent:true` would lie. Existing send-invoice flow returns 200 because it's older; tightening that is a separate cleanup.
-- **`NO_CUSTOMER_EMAIL` = 422, not 409** — semantically a missing required field on the invoice's snapshot, equivalent to a Zod validation failure. 409 would imply "state conflict on the resource" which isn't quite right.
-- **Reminder history out of scope** — would need a `last_reminded_at` denorm OR a `reminders` table. Either is a real schema decision deserving its own story when the P3 automated-reminder cron needs to read it.
+- **Why mirror email exactly, not generalize.** A shared `OutboxService` could host both, but the content shapes diverge (HTML+attachments vs. plain text + provider-specific routing) and the worker logic for SMS adds the routing dispatch. Two parallel modules with the same shape is cheaper to read and modify than one abstraction with two if-branches everywhere.
+- **Routing belongs in the transport, not the service.** `SmsService` shouldn't know there are two providers — that lets us swap in a provider-aware service later without rewriting all callers. `RoutingSmsTransport` is the seam.
+- **No SDK for either provider.** Both expose simple HTTP APIs that `fetch()` handles in 30 lines. SDKs would double our dep weight (`twilio` is ~MB of generated code, MSG91 has no official Node SDK). Trade: we don't get retry/jitter helpers, but the worker already does that. We don't get DLR webhook registration helpers — but DLR is deferred to P3.
+- **MSG91 needs DLT-registered templates in production.** TRAI requires every transactional SMS template to be pre-registered with the customer's DLT (Distributed Ledger Tech) entity. Each template gets an ID. We pass that ID via env var (`MSG91_TEMPLATE_INVOICE_SENT`, etc.) so dev/prod can use different IDs (or empty in dev → console fallback). This is a deployment / operations concern, not a code concern; document in the env block + README.
+- **AC1 "delivered status" is provider-acknowledged delivery, not handset delivery.** True end-to-end "delivered to handset" requires DLR webhooks (deferred to P3, same as email bounce/complaint). For now, transport → SENT means "provider returned 2xx and a message id". Documented in the SmsTransport JSDoc.
+- **Phone validation = strict E.164 regex.** `^\+\d{6,15}$`. Rejecting at the service layer (not the transport) keeps the error type consistent regardless of which provider would have been chosen. If we ever expose an HTTP endpoint that accepts user-entered phones, that endpoint adds Zod validation that calls into the same regex (or upgrades to libphonenumber-js if we need country-specific normalization).
+- **Two templates only for now** — `invoice-sent` and `payment-reminder`. The email side has 5 because verify/reset/invite are email-flow-only (no SMS MFA in P1). Adding SMS templates is cheap when a consumer needs one; we don't pre-build.
+- **No consumer wiring in this story.** The story acceptance is "send templated SMS"; it doesn't require any business flow to call `smsService().enqueue()`. Hooking SMS into invoice send / payment reminder happens in follow-up stories (likely "9.x — Send SMS alongside email when invoice is sent / reminder is triggered").
