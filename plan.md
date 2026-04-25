@@ -26,123 +26,152 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `9.3` · **Epic:** Notifications (Email + SMS) · **Priority / Points:** `P1 | 5`
-**Title:** SMS Service (MSG91 / Twilio) — `SmsService` abstraction with India-first routing (MSG91 primary, Twilio fallback)
-**Description:** `SmsService` with India-first provider (MSG91); send templated SMS.
+**Jira ID:** `9.4` · **Epic:** Notifications (Email + SMS) · **Priority / Points:** `P1 | 5`
+**Title:** In-App Notification Center — bell icon in topbar polls unread count every 30s; click marks read
+**Description:** Bell icon in UI shows unread notifications (polling every 30s in Phase 2; WS in Phase 3).
 **Acceptance Criteria:**
-- Given an Indian phone number, When SMS is sent, Then provider returns delivered status.
-- Given a non-Indian number, When sent, Then a warning is logged but allowed (Twilio fallback).
+- Given a new notification, When created server-side, Then it appears in the user's bell within 30s.
+- Given a user clicks a notification, When opened, Then it is marked as read.
 
 ---
 
 ## 2. Context Check
-- **No SMS code today.** `phone` columns exist on Lead and Contact (`schema.prisma:171, 201`); the `customerSnapshot` JSONB on Invoice may carry one but no consumer reads it. Goal of this story = ship the abstraction + provider routing + tests, NOT wire any business flow into SMS. Consumers (e.g., "send SMS reminder when invoice is sent") are separate stories.
-- **Mirror the email architecture, don't reinvent it.** Story 9.1+9.2 established the pattern: `EmailService` (outbox writer) + `EmailTransport` (adapters, factory-selected) + `EmailWorker` (FOR UPDATE SKIP LOCKED poller, exponential backoff) + templates registry. SMS gets the same shape with one new wrinkle — provider routing inside the transport. Same pattern means callers eventually have one mental model: `xxxService().enqueue(template, to, payload)`.
-- **Provider routing — `+91` prefix → MSG91, otherwise → Twilio with a warning log.** That's the AC2 behavior. Lives in a `RoutingSmsTransport` that holds a `Msg91Transport` + `TwilioTransport` and dispatches per-call. Routing is testable in isolation by injecting two stub transports — that's how AC1 + AC2 get pinned without hitting real provider HTTP.
-- **Phone format = E.164.** Strict `^\+\d{6,15}$` regex at the service layer (throws `INVALID_PHONE` 400-equivalent — really an `AppError` since the only caller is internal in this story). No libphonenumber-js dep — a regex covers our needs and `+91` prefix routing is unambiguous. If we later need real validation for user-entered numbers, that's a separate dep decision tied to the form input.
-- **Outbox: new `sms_outbox` table mirroring `email_outbox`.** Same columns (template, to, payload JSONB, attempts, max_attempts, status, last_error, next_attempt_at, sent_at, timestamps). Separate table — different content shape (no HTML, no attachments, max ~160 chars × N segments) and the worker logic differs slightly (no attachment handling). One migration `add_sms_outbox`.
-- **Templates start with two: `invoice-sent`, `payment-reminder`.** The email side has 5 (verify, reset, invite, invoice-sent, payment-reminder); for SMS we ship just the two that map to "the customer needs to act on a thing" — verify/reset/invite are auth-flow emails where SMS doesn't add value (no MFA in P1 scope). Templates render to a single short string (subject/html/attachments don't apply). Variables interpolated via JS template literals, no special chars to escape.
-- **MSG91 transport — Flow API via `fetch()`, no SDK.** MSG91's modern API is the Flow API (`https://control.msg91.com/api/v5/flow/`) — POST with `authkey` header, `template_id` body, and a `recipients[]` array of `{ mobiles: '91…', VAR1: 'value', VAR2: 'value' }`. Each of our two templates maps to a MSG91 `template_id` supplied via env var (DLT-registered template, see §7 for production note). Body construction is straightforward; tests stub `globalThis.fetch`.
-- **Twilio transport — REST API via `fetch()`, no SDK.** `POST https://api.twilio.com/2010-04-01/Accounts/{Sid}/Messages.json` with HTTP Basic auth (`accountSid:authToken`), form-encoded body (`To`, `From`, `Body`). Twilio is OK with arbitrary text — no template registration required outside India. Tests stub `globalThis.fetch`.
-- **Dev / test fallbacks.** `MemorySmsTransport` (test, captures every send for assertions) and `ConsoleSmsTransport` (dev fallback when MSG91/Twilio creds are absent — log the SMS instead of sending). The factory `smsTransport()` mirrors the email side: in test → memory, in dev with no creds → console, otherwise → `RoutingSmsTransport(msg91, twilio)`.
-- **Worker bootstrapping.** `startSmsWorker()` mounted in `server.ts` next to the email worker, same 2s interval, same overlap guard. Process exit hooks the worker, same pattern.
-- **AC1 "delivered status" interpretation.** The MSG91 + Twilio APIs are async — both return "queued" or "accepted" synchronously and post the actual delivery status via DLR webhooks. We don't wire DLR in this story (deferred to P3 with the email bounce/complaint webhooks). For AC1 we satisfy: `Msg91Transport.send()` resolves on a 2xx response and propagates the provider's message id. The `sms_outbox` row flips to `SENT`. End-to-end "delivered to handset" is a P3 webhook concern; documented in §7.
-- **Out of scope:** consumer wiring (no business flow triggers SMS yet) · DLR webhooks · inbound SMS / replies · per-user SMS preferences · MFA-via-SMS · SMS rate limiting per-tenant (the existing IP limiter from 6.5 covers the abstraction's HTTP surface; there is none in this story).
+- **No notification scaffolding today.** No `notifications` table, no bell, no consumer that emits "something happened in the app" events. This story builds the whole vertical: schema → service → HTTP → React Query hooks → bell UI → wire ONE producer so the bell has something visible to show end-to-end.
+- **Schema — one row per (tenant, user, type, link).** Storing a single notification with a `notification_recipients` join would be cleaner for "broadcast to all admins" but adds a join + read-state-per-row complexity that P1 doesn't need. With one row per recipient, fetching "my unread count" is a flat indexed `SELECT count(*) WHERE userId = $1 AND readAt IS NULL` and "mark mine read" is a `UPDATE WHERE id = $1 AND userId = $2`. Fan-out to 5 admins = 5 rows. We pay this cost only when a producer fans out; the read path is the hot path and stays trivial.
+- **Polling, not WebSockets.** Story explicitly defers WS to Phase 3. Bell badge polls `GET /notifications/unread-count` every 30s via React Query `refetchInterval`. List inside the dropdown loads on open (not polled while open) — keeps the polling traffic to one tiny query per session.
+- **Two endpoints, not one.** `GET /notifications/unread-count` returns `{ count: number }` — cheapest possible query, runs every 30s for every logged-in user. `GET /notifications?unreadOnly=&limit=` returns the list — runs only when the dropdown opens. Splitting them keeps the 30s background poll from pulling row data the user usually doesn't look at.
+- **API surface (4 endpoints):**
+  1. `GET /notifications?unreadOnly=true|false&limit=20` (`requireTenant`) — list, ordered by `createdAt DESC`. Default `limit=20`, max 50. Tenant-scoped; user-scoped to caller (`userId = ctx.userId`) — never see other users' notifications even within the same tenant.
+  2. `GET /notifications/unread-count` (`requireTenant`) — `{ count: number }`. Same scoping.
+  3. `POST /notifications/:id/read` (`requireTenant`) — flip `readAt = now()` if currently null; idempotent (re-reading is a no-op, returns 200). 404 if not found OR not owned by caller (treat "owned by another user in same tenant" as not-found to avoid leaking existence).
+  4. `POST /notifications/read-all` (`requireTenant`) — `UPDATE notifications SET readAt = now() WHERE userId = $1 AND readAt IS NULL`. Returns `{ marked: <count> }`. UX-critical — without it, a user with 50 stale notifications can't clear the badge.
+  - **No public POST /notifications.** Notifications are produced by other modules calling the internal `notifications.create()` service, never by the UI.
+- **Producer wired in this story: invoice → PAID transition.** When `paymentsService.recordPayment()` (or the Stripe webhook handler — same code path) flips an invoice to `PAID`, fan out an `INVOICE_PAID` notification to every `OWNER` + `ADMIN` of the tenant (one row per recipient). Title `Invoice <number> paid`, body `<formattedTotal> received from <customerName>`, link `/invoices/<id>`. This is the single producer in scope; future stories can add more (e.g., overdue notifications when the daily sweep flips `OVERDUE`).
+- **Why fan out to OWNER + ADMIN, not all members.** The money side of the app is owners-and-admins territory in the existing RBAC model (admin panel, payments, invoice cancel are all OWNER/ADMIN-gated). Sales reps (MEMBER) creating leads don't need to know when their org's payments land; that's accounting's signal. If a tenant wants every member to see payment events, that's a "notification preferences" story (P3).
+- **FE shape.** `<NotificationBell />` in the topbar (next to user menu). Renders `<Bell />` icon; if `unreadCount > 0` overlays a small red badge with the count (or `9+` if >9). Click toggles a Radix `<Popover>` containing the list. Each item: 3-line max — title (semibold), one-line body (truncated with `text-ellipsis`), relative time ("2m ago" via `Intl.RelativeTimeFormat` — no `date-fns` dep, the formatter is built in). Unread items have a small dot indicator + slightly darker bg. Click an item → call `useMarkRead` mutation, then if `link` present `navigate(link)`. Footer of dropdown has "Mark all as read" button (only visible if `unreadCount > 0`). Empty state: `<BellOff />` icon + "No notifications yet."
+- **Polling cadence — 30s for unread-count only.** `useUnreadCount` uses React Query `refetchInterval: 30_000, refetchIntervalInBackground: false` (don't burn battery on background tabs). The list hook (`useNotifications`) has no `refetchInterval`; React Query refetches on `window focus` by default which covers "I switched tabs and want to see what's new". When the bell opens, list hook fires; when an item is read or "mark all" runs, both hooks invalidate so the badge updates without waiting for the next 30s tick.
+- **Idempotency + concurrency.** Two browser tabs both clicking the same notification within ms of each other → second `POST /:id/read` is a harmless no-op (the `UPDATE … WHERE readAt IS NULL` on a now-read row affects 0 rows; we still return 200). Same logic for `read-all` — the `UPDATE` is naturally idempotent. No optimistic locking needed.
+- **Tenant + user isolation.** All 4 endpoints filter by both `tenantId` (from `ctx`) AND `userId` (also from `ctx`). Adding `Notification` to `TENANT_SCOPED_MODELS` in `db.ts` handles `tenantId` auto-injection; the `userId` filter we add explicitly in the repo. Tests cover both axes (cross-tenant 404, cross-user 404).
+- **Out of scope:** WebSocket push (P3) · per-user notification preferences (P3) · notification categories with filters · "mark as unread" · notification deletion · email-as-notification (separate channel) · notifications for non-payment events (overdue, lead reassignment, etc. — future stories).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ `SmsOutbox` model) · `packages/db/prisma/migrations/<ts>_add_sms_outbox/migration.sql` |
-| API (new) | `apps/api/src/shared/sms/SmsService.ts` (interface + `OutboxSmsService` impl + factory) |
-| API (new) | `apps/api/src/shared/sms/SmsTransport.ts` (`SmsTransport` interface + `Msg91Transport` + `TwilioTransport` + `RoutingSmsTransport` + `MemorySmsTransport` + `ConsoleSmsTransport` + factory) |
-| API (new) | `apps/api/src/shared/sms/SmsWorker.ts` (mirror of `EmailWorker.ts` minus attachments) |
-| API (new) | `apps/api/src/shared/sms/templates.ts` (registry: `invoice-sent`, `payment-reminder`) |
-| API (new) | `apps/api/src/shared/sms/sms-routing.test.ts` (AC1 + AC2 — routing assertions on `RoutingSmsTransport` with stub providers) |
-| API (new) | `apps/api/src/shared/sms/templates.test.ts` (snapshot tests — 2 templates) |
-| API (new) | `apps/api/src/shared/sms/sms-worker.test.ts` (mirror of `email-worker.test.ts` — outbox→SENT, retry on failure, FAILED on exhausted attempts) |
-| API (new) | `apps/api/src/shared/sms/msg91-transport.test.ts` (fetch stubbed; verify URL, auth header, body shape) |
-| API (new) | `apps/api/src/shared/sms/twilio-transport.test.ts` (fetch stubbed; verify URL, basic-auth header, form body) |
-| API (modify) | `apps/api/src/shared/config.ts` (+ `sms.msg91.{authKey,templates}` and `sms.twilio.{accountSid,authToken,fromNumber}`) |
-| API (modify) | `apps/api/src/server.ts` (start `SmsWorker` next to `EmailWorker`) |
-| API (modify) | `apps/api/src/test/setup.ts` (+ `memorySmsTransport`, `drainSmsOutbox`, `sms_outbox` truncation) |
-| Env | `.env.example` (add commented MSG91 + Twilio blocks) |
-| Postman | (none — no HTTP surface in this story) |
-| FE | (none — no FE surface in this story) |
+| DB | `packages/db/prisma/schema.prisma` (+ `Notification` model + `NotificationType` enum) · `packages/db/prisma/migrations/<ts>_add_notifications/migration.sql` |
+| API (modify) | `apps/api/src/shared/db.ts` (+ `Notification` in `TENANT_SCOPED_MODELS`) |
+| API (new) | `apps/api/src/modules/notifications/{repo,service,controller,routes,schema}.ts` |
+| API (modify) | `apps/api/src/app.ts` (mount `/notifications` router) |
+| API (modify, producer wiring) | `apps/api/src/modules/payments/service.ts` — when `recordPayment` flips invoice to PAID, call `notificationsService.createInvoicePaid(ctx, invoice)`. Must include the Stripe webhook path too (same service — `webhooks/stripe/handler.ts` already calls into `paymentsService.recordPayment`, so wiring once at the service layer covers both flows). |
+| API (modify) | `apps/api/src/modules/users/repo.ts` (or wherever) — add `findOwnersAndAdmins(tenantId)` helper if not already present |
+| API tests | `apps/api/src/modules/notifications/notifications-list.test.ts` · `notifications-mark-read.test.ts` · `notifications-unread-count.test.ts` · `notifications-fanout-on-payment.test.ts` |
+| FE (new) | `apps/web/src/features/notifications/api/{useNotifications,useUnreadCount,useMarkRead,useMarkAllRead}.ts` |
+| FE (new) | `apps/web/src/features/notifications/components/NotificationBell.tsx` |
+| FE (new) | `apps/web/src/features/notifications/utils/relativeTime.ts` (Intl.RelativeTimeFormat helper) |
+| FE (modify) | `apps/web/src/shared/layout/Topbar.tsx` (or equivalent) — render `<NotificationBell />` |
+| FE (modify) | `packages/shared-types/src/index.ts` — add `Notification` + `NotificationType` types |
+| Postman | New `EPIC 9` folder entries: list / unread-count / mark read / mark all read |
 
 ## 4. Implementation Steps
 **DB:**
-1. **Schema** — add `SmsOutbox` model. Same shape as `EmailOutbox`: `id` uuid pk, `template` text, `toAddress` text (E.164 phone), `payload` jsonb, `attempts` int default 0, `maxAttempts` int default 5, `status` enum (`PENDING|SENT|FAILED`), `lastError` text?, `nextAttemptAt` timestamptz default `now()`, `sentAt` timestamptz?, `createdAt`/`updatedAt`. Reuse `EmailOutboxStatus` enum if Prisma/Postgres permits, else add `SmsOutboxStatus` (cheaper to copy than to refactor email).
-2. **Migration** `<ts>_add_sms_outbox` — `CREATE TYPE sms_outbox_status AS ENUM (…)` (mirrors email enum) + `CREATE TABLE sms_outbox (…)` + index on `(status, next_attempt_at)` for the worker's polling query.
+1. **Schema** —
+   ```prisma
+   enum NotificationType {
+     INVOICE_PAID
+     // future: INVOICE_OVERDUE, PAYMENT_RECEIVED, LEAD_ASSIGNED, ...
+   }
+
+   model Notification {
+     id        String           @id @default(uuid()) @db.Uuid
+     tenantId  String           @map("tenant_id") @db.Uuid
+     userId    String           @map("user_id") @db.Uuid
+     type      NotificationType
+     title     String
+     body      String?
+     link      String?
+     readAt    DateTime?        @map("read_at") @db.Timestamptz(6)
+     createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+     tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+     user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+     @@index([tenantId, userId, createdAt(sort: Desc)])
+     @@index([tenantId, userId, readAt])
+     @@map("notifications")
+   }
+   ```
+2. **Migration** `<ts>_add_notifications` — `CREATE TYPE notification_type` + `CREATE TABLE notifications` + both indexes. FK to `tenants(id)` ON DELETE CASCADE; FK to `users(id)` ON DELETE CASCADE (tenant deletion or user deletion takes the user's notifications with it).
 
 **BE:**
-1. **`shared/sms/templates.ts`** — registry with two entries:
-   - `invoice-sent`: `{ tenantName, invoiceNumber, totalFormatted, paymentUrl }` → `"${tenantName}: Invoice ${invoiceNumber} for ${totalFormatted}. Pay: ${paymentUrl}"` (~120 chars).
-   - `payment-reminder`: `{ tenantName, invoiceNumber, formattedAmount, paymentUrl }` → `"Reminder from ${tenantName}: Invoice ${invoiceNumber} for ${formattedAmount} is due. Pay: ${paymentUrl}"`.
-   - Each template is a `(payload) => string` function. Type-safe via `TemplateName` + `TemplatePayload<T>` exports (same shape as email).
-2. **`shared/sms/SmsTransport.ts`**:
-   - `interface SmsTransport { send(template, to, payload): Promise<{ providerId: string }> }`
-   - `class Msg91Transport` — POST to `https://control.msg91.com/api/v5/flow/`, headers `{ authkey: env.sms.msg91.authKey, 'Content-Type': 'application/json' }`, body `{ template_id: env.sms.msg91.templates[template], short_url: '0', recipients: [{ mobiles: stripPlus(to), VAR1: ..., ... }] }`. Throws on non-2xx. Returns `{ providerId: response.request_id }`.
-   - `class TwilioTransport` — POST to `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, basic auth `${sid}:${token}` base64, form-encoded body `To=${to}&From=${from}&Body=${rendered}`. Throws on non-2xx. Returns `{ providerId: response.sid }`.
-   - `class RoutingSmsTransport(msg91, twilio)` — `to.startsWith('+91')` → msg91; else log `warn { to, length: to.length } "sms: non-Indian number, falling back to Twilio"` + twilio. Throws `INVALID_PHONE` if `!/^\+\d{6,15}$/.test(to)`.
-   - `class MemorySmsTransport` — array of `{ template, to, payload, providerId }`. `shouldFail = false` flip for retry tests.
-   - `class ConsoleSmsTransport` — `logger.info({ template, to, text }, '[DEV SMS] skipping provider — MSG91/Twilio creds not set')`.
-   - `smsTransport()` factory: in test → memory · dev with no creds → console · otherwise → `RoutingSmsTransport`. `setSmsTransport(t)` swap point.
-3. **`shared/sms/SmsService.ts`** — copy of `EmailService.ts` minus attachments. Top-of-file JSDoc explains "outbox absorbs retries" same way email does. `OutboxSmsService.enqueue(template, to, payload, opts?)` writes one `sms_outbox` row, returns `{ id }`. `setSmsService` swap point.
-4. **`shared/sms/SmsWorker.ts`** — copy of `EmailWorker.ts` against `sms_outbox`. Same FOR UPDATE SKIP LOCKED claim, same 30s→1h backoff, same FAILED-on-exhausted. `processSmsOutboxBatch()` exported for tests. `startSmsWorker()` mounted in `server.ts`.
-5. **`shared/config.ts`** — add `sms: { msg91: { authKey, templates: { invoiceSent, paymentReminder } }, twilio: { accountSid, authToken, fromNumber } }`. All optional strings (empty → console fallback).
-6. **`server.ts`** — `if (!isTest) startSmsWorker()` next to the email worker line.
-7. **`test/setup.ts`** — instantiate `memorySmsTransport`, `setSmsTransport(memorySmsTransport)` in `beforeAll`. Add `drainSmsOutbox()` exported helper. Add `db.smsOutbox.deleteMany()` to the truncation list. Reset `memorySmsTransport.sent.length = 0` + `shouldFail = false` in `beforeEach`.
-8. **`.env.example`** — add block:
-   ```
-   # SMS — MSG91 (India primary). DLT-registered template IDs required in production.
-   MSG91_AUTH_KEY=
-   MSG91_TEMPLATE_INVOICE_SENT=
-   MSG91_TEMPLATE_PAYMENT_REMINDER=
-   # SMS — Twilio (international fallback for non-+91 numbers).
-   TWILIO_ACCOUNT_SID=
-   TWILIO_AUTH_TOKEN=
-   TWILIO_FROM_NUMBER=
-   ```
+1. **`shared/db.ts`** — add `'Notification'` to `TENANT_SCOPED_MODELS` so the Prisma extension auto-injects `tenantId` on all Notification queries.
+2. **`modules/notifications/repo.ts`** — Prisma calls only:
+   - `list(userId, { unreadOnly, limit })` → `findMany`, ordered `createdAt desc`, where `{ userId, ...(unreadOnly ? { readAt: null } : {}) }`.
+   - `unreadCount(userId)` → `count({ where: { userId, readAt: null } })`.
+   - `markRead(id, userId)` → `updateMany({ where: { id, userId, readAt: null }, data: { readAt: new Date() } })` — returns the `count` (0 if already read or not owned).
+   - `markAllRead(userId)` → `updateMany({ where: { userId, readAt: null }, data: { readAt: new Date() } })`.
+   - `findById(id, userId)` → for the post-mark fetch (so controller can return the updated row).
+   - `create({ tenantId, userId, type, title, body?, link? }, tx?)` — accepts an optional `tx` so producers can chain into their existing transaction.
+3. **`modules/notifications/service.ts`**:
+   - `list(ctx, query)` / `unreadCount(ctx)` / `markRead(ctx, id)` / `markAllRead(ctx)` — pass `ctx.userId` through to the repo.
+   - `markRead`: if `updateMany` returned `count === 0`, do a follow-up `findById` — if the row exists but is already read, return it (idempotent 200); if it doesn't exist (or belongs to another user), throw 404. This way clicking an already-read notification still renders fine.
+   - `createInvoicePaid(ctx, invoice, tx?)` — fan-out helper: load OWNER+ADMIN userIds for the tenant, then `Promise.all(users.map(u => repo.create({ ... }, tx)))`. Each row gets the SAME `(type, title, body, link)`. `link = '/invoices/<id>'`.
+4. **`modules/notifications/schema.ts`** — Zod for the list query (`unreadOnly: z.coerce.boolean().optional()`, `limit: z.coerce.number().int().min(1).max(50).default(20)`).
+5. **`modules/notifications/controller.ts` + `routes.ts`** — standard 4 endpoints, `requireTenant` on all, `validate(uuidIdParamSchema, "params")` on the `:id` route.
+6. **`app.ts`** — `app.use("/notifications", notificationsRouter)`.
+7. **Producer wiring** — in `modules/payments/service.ts::recordPayment` (the existing path that handles BOTH manual record AND Stripe webhook ingestion), after the invoice-status update flips to `PAID`, call `await notificationsService.createInvoicePaid(ctx, invoice, tx)` inside the same transaction. The fan-out becomes part of the payment commit — if the notification create fails the payment rolls back (acceptable; the table can't realistically fail after a successful payment INSERT).
 
-**Tests (5 new files, ~14 cases):**
-1. **`sms-routing.test.ts`** (4 cases — covers AC1 + AC2):
-   - **AC1**: `+91…` number → `Msg91Transport.send` called once, Twilio not called, returns provider id.
-   - **AC2**: `+1415…` number → warning log captured (`logger.warn` spy or memory log), `TwilioTransport.send` called once, MSG91 not called, message still sent.
-   - Invalid phone (`'+12'`, `'9876543210'`, `''`) → throws `INVALID_PHONE`, neither provider called.
-   - Both providers stubbed with `{ send: vi.fn().mockResolvedValue({ providerId: 'x' }) }`.
-2. **`templates.test.ts`** (2 cases) — inline snapshots for both templates with `<` `&` `"` in `tenantName` (defensive even though plain text — proves we don't accidentally inject HTML escaping later).
-3. **`sms-worker.test.ts`** (4 cases) — mirror `email-worker.test.ts`:
-   - Delivers PENDING rows and marks SENT.
-   - Retry with backoff on transport failure (`shouldFail = true`).
-   - Marks FAILED on exhausted attempts.
-   - Ignores rows with future `nextAttemptAt`.
-4. **`msg91-transport.test.ts`** (2 cases) — stub `globalThis.fetch`, assert:
-   - URL = `https://control.msg91.com/api/v5/flow/`, `authkey` header set, body has `template_id` + `recipients[0].mobiles` (without `+`) + variables flattened from payload.
-   - Non-2xx response → throws with status + body in message.
-5. **`twilio-transport.test.ts`** (2 cases) — stub `globalThis.fetch`, assert:
-   - URL contains the account sid, `Authorization: Basic <base64>` header, form body has `To` + `From` + `Body` (rendered text).
-   - Non-2xx → throws.
+**Tests (4 new files, ~12 cases):**
+1. **`notifications-list.test.ts`** (3 cases):
+   - Returns my notifications ordered desc.
+   - `unreadOnly=true` filters to `readAt IS NULL`.
+   - Cross-tenant: tenant A user can't see tenant B's notifications even with the same userId in the URL (which they wouldn't have, but the scope is double-checked).
+2. **`notifications-mark-read.test.ts`** (4 cases):
+   - **AC2 happy path**: POST `/:id/read` → 200, row.readAt is now non-null.
+   - Idempotent: marking an already-read notification → 200, readAt unchanged.
+   - Cross-tenant id → 404.
+   - Same-tenant, different-user id → 404 (don't leak existence).
+3. **`notifications-unread-count.test.ts`** (2 cases):
+   - Returns correct count for the caller; ignores other users' notifications.
+   - Returns 0 when none unread.
+4. **`notifications-fanout-on-payment.test.ts`** (3 cases — covers AC1 producer side):
+   - Recording a payment that flips invoice to PAID → one notification per OWNER+ADMIN of the tenant. MEMBERs not included.
+   - Stripe webhook path (mock the SDK like existing webhook tests do) → same fan-out happens.
+   - Recording a partial payment that does NOT flip status → no notification created.
 
-**FE / Postman:** none.
+**FE:**
+1. **`features/notifications/api/useUnreadCount.ts`** — `useQuery(['notifications','unread-count'], …, { refetchInterval: 30_000, refetchIntervalInBackground: false })`. Returns `{ count: number }`.
+2. **`features/notifications/api/useNotifications.ts`** — `useQuery(['notifications','list', { unreadOnly }], …, { enabled: opts.enabled })`. The bell passes `enabled: dropdownOpen` so the list query only fires while the popover is open.
+3. **`features/notifications/api/useMarkRead.ts`** + **`useMarkAllRead.ts`** — `useMutation` with `onSuccess` invalidating both `['notifications','list']` and `['notifications','unread-count']`.
+4. **`features/notifications/utils/relativeTime.ts`** — small helper using `Intl.RelativeTimeFormat('en', { numeric: 'auto' })`. Returns "2m ago", "1h ago", "yesterday", or absolute date for >7 days. No new dep.
+5. **`components/NotificationBell.tsx`**:
+   - Renders `<Button variant="ghost" size="icon">` with `<Bell />` icon. Overlays a small red badge `<span>` showing `count > 9 ? '9+' : count` when `count > 0`.
+   - Wraps in Radix `<Popover>` (already used elsewhere in the codebase); on open, sets local `dropdownOpen` state which enables `useNotifications`.
+   - Dropdown content (~360px wide): header "Notifications", scrollable list (max-h ~480px), footer with `<Button variant="ghost" size="sm" onClick={markAllRead}>Mark all as read</Button>` (only when unread > 0).
+   - Each item is a `<button>` with title (semibold, line-clamp-1), body (text-slate-600 line-clamp-1), relative-time on the right. Unread items have `bg-indigo-50` and a small `<span>` dot before the title.
+   - Click handler: `await markReadMut.mutateAsync(item.id)`; close popover; `if (item.link) navigate(item.link)`.
+   - Empty state: centered `<BellOff />` + "No notifications yet" subhead.
+6. **`Topbar.tsx`** — render `<NotificationBell />` to the left of the existing user menu.
+7. **`packages/shared-types`** — add `Notification` (and reuse from FE/API).
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — Indian number → MSG91 delivers | `sms-routing.test.ts::+91 → MSG91 only` proves the dispatch. `msg91-transport.test.ts::happy path` proves the actual HTTP call shape. End-to-end via worker: `sms-worker.test.ts::delivers PENDING rows and marks them SENT` chains outbox → transport → SENT. Manual: with real MSG91 creds in `.env`, hand-enqueue an outbox row for `+91XXXXX` and watch it land. |
-| 2 — non-Indian → warning logged + Twilio fallback | `sms-routing.test.ts::+1415 → Twilio + warning` asserts the warn log + the Twilio call. `twilio-transport.test.ts::happy path` proves the HTTP call shape. |
+| 1 — new notification appears in bell within 30s | Producer side: `notifications-fanout-on-payment.test.ts::record payment → flips PAID → fans out to OWNER+ADMIN`. Polling side: `useUnreadCount` configured with `refetchInterval: 30_000` (assertable by reading the hook source). Manual: log in as OWNER, leave bell visible, in another tab record a payment that fully pays an invoice; bell badge updates within 30s. |
+| 2 — clicking marks as read | `notifications-mark-read.test.ts::happy path → readAt set + status 200`. Manual: click an unread item in the bell dropdown, badge count drops by 1 and the row's dot disappears. |
 
 ## 6. Definition of Done
-**DB:** `sms_outbox` table created via migration · enum + index in place.
-**BE:** `SmsService` + `SmsTransport` + `SmsWorker` + templates ship · routing logic correct (`+91` → MSG91, else → Twilio with warning log) · worker mounted in `server.ts` · 14 new tests green · existing 275 still green; total 289 · ESLint + typecheck clean.
-**FE:** unchanged.
-**Ship:** `.env.example` documents all 6 SMS env vars · PR linked to Jira `9.3` · PR body lists which test pins which AC.
+**DB:** `notifications` table + enum + 2 indexes via migration · FK CASCADE both ways.
+**BE:** 4 endpoints (`list`, `unread-count`, `mark read`, `mark all read`) · `notificationsService.createInvoicePaid` producer wired into `paymentsService.recordPayment` so both manual + Stripe webhook paths fan out · 12 new tests + ACs green · existing 287 still green; total ~299 · ESLint + typecheck clean.
+**FE:** `<NotificationBell />` in topbar · 30s polling on unread-count · list loads on open · click → mark read + optional navigate · "Mark all as read" button · empty state · web typecheck clean · sonner toast on mutation errors only (success is silent — the badge dropping is feedback enough).
+**Ship:** Postman EPIC 9 + 4 entries · PR linked to Jira `9.4`.
 
 ## 7. Notes / Decisions
-- **Why mirror email exactly, not generalize.** A shared `OutboxService` could host both, but the content shapes diverge (HTML+attachments vs. plain text + provider-specific routing) and the worker logic for SMS adds the routing dispatch. Two parallel modules with the same shape is cheaper to read and modify than one abstraction with two if-branches everywhere.
-- **Routing belongs in the transport, not the service.** `SmsService` shouldn't know there are two providers — that lets us swap in a provider-aware service later without rewriting all callers. `RoutingSmsTransport` is the seam.
-- **No SDK for either provider.** Both expose simple HTTP APIs that `fetch()` handles in 30 lines. SDKs would double our dep weight (`twilio` is ~MB of generated code, MSG91 has no official Node SDK). Trade: we don't get retry/jitter helpers, but the worker already does that. We don't get DLR webhook registration helpers — but DLR is deferred to P3.
-- **MSG91 needs DLT-registered templates in production.** TRAI requires every transactional SMS template to be pre-registered with the customer's DLT (Distributed Ledger Tech) entity. Each template gets an ID. We pass that ID via env var (`MSG91_TEMPLATE_INVOICE_SENT`, etc.) so dev/prod can use different IDs (or empty in dev → console fallback). This is a deployment / operations concern, not a code concern; document in the env block + README.
-- **AC1 "delivered status" is provider-acknowledged delivery, not handset delivery.** True end-to-end "delivered to handset" requires DLR webhooks (deferred to P3, same as email bounce/complaint). For now, transport → SENT means "provider returned 2xx and a message id". Documented in the SmsTransport JSDoc.
-- **Phone validation = strict E.164 regex.** `^\+\d{6,15}$`. Rejecting at the service layer (not the transport) keeps the error type consistent regardless of which provider would have been chosen. If we ever expose an HTTP endpoint that accepts user-entered phones, that endpoint adds Zod validation that calls into the same regex (or upgrades to libphonenumber-js if we need country-specific normalization).
-- **Two templates only for now** — `invoice-sent` and `payment-reminder`. The email side has 5 because verify/reset/invite are email-flow-only (no SMS MFA in P1). Adding SMS templates is cheap when a consumer needs one; we don't pre-build.
-- **No consumer wiring in this story.** The story acceptance is "send templated SMS"; it doesn't require any business flow to call `smsService().enqueue()`. Hooking SMS into invoice send / payment reminder happens in follow-up stories (likely "9.x — Send SMS alongside email when invoice is sent / reminder is triggered").
+- **One row per recipient, not a join table.** Simpler reads (the 30s-polled hot path), simpler writes, simpler tests. Pays a small write cost only when a producer fans out (typically 1–3 admins). If we ever cross 100 admins per tenant, revisit; for SMB target market this is fine for years.
+- **Polling at 30s, not WS.** The story explicitly defers WS to Phase 3. 30s × N concurrent users is well within the cheap-query budget — `unread-count` is a single indexed `count(*)`. We pay the latency now (up to 30s for the badge to refresh) in exchange for not building WS infrastructure today.
+- **Two endpoints (count + list), not one combined.** Splitting them keeps the 30s background poll tiny — most polls return `{ count: 0 }` and don't pull row data the user isn't looking at. Combined endpoint would make every bell-badge tick fetch the full list.
+- **`mark read` is idempotent.** Re-clicking an already-read notification is a no-op success, not a 409. The UI doesn't disable read items so this needs to be safe.
+- **404 leak avoidance.** Same-tenant-other-user requests get 404, not 403. Same as how other resources hide existence across users in the same tenant.
+- **One producer wired in this story (invoice → PAID).** Picked because (a) it's a celebratory event users actually want to see, (b) it covers both manual and webhook paths through one service call, (c) it gives a real demoable smoke path. Other producers (overdue sweep, lead-assigned, etc.) are deliberate follow-ups so this story stays sized.
+- **Fan-out to OWNER+ADMIN only.** Matches the existing RBAC partition for money-related events. MEMBERs see payment notifications nowhere else in the UI; adding them here would be inconsistent. Per-user opt-in is a P3 preferences story.
+- **No `mark as unread` / no delete.** Out of scope; both add UX surface (icons, confirms) and tests for behavior the story doesn't ask for. Read items just sit at the bottom of the list; users can filter via `unreadOnly` if we add that toggle later.
+- **`Intl.RelativeTimeFormat` instead of `date-fns`.** Native, zero dep, "2m ago" / "1h ago" / "yesterday" cover everything we need. If we ever want richer formatting (calendar dates with smart fallback), we add a dep then.
+- **Producer transactional with the payment.** The fan-out happens inside the same `tx` as the payment commit. If the notification insert fails (DB up, table missing some column?) the payment rolls back. That's the right tradeoff: notification failure is rare and indicates a deploy problem; we'd rather refuse the payment than silently lose the signal. (Alternative: enqueue notifications via outbox like emails. P1 scope says no — bell is read straight from `notifications`, no worker, no async. If we ever externalize notifications via WS push or mobile push, we add an outbox then.)

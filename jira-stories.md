@@ -355,7 +355,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.4 — In-App Notification Center
+### Story 9.4 — In-App Notification Center (✅ Done!)
 **Description:** Bell icon in UI shows unread notifications (polling every 30s in Phase 2; WS in Phase 3).
 **Acceptance Criteria:**
 - Given a new notification, When created server-side, Then it appears in the user's bell within 30s.

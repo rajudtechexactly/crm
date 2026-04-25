@@ -1214,7 +1214,59 @@
         }
       ]
     },
-    { "name": "EPIC 9 — Notifications", "item": [] },
+    {
+      "name": "EPIC 9 — Notifications",
+      "item": [
+        {
+          "name": "List notifications (9.4)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?unreadOnly=false&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["notifications"],
+              "query": [
+                { "key": "unreadOnly", "value": "false" },
+                { "key": "limit", "value": "20" }
+              ]
+            },
+            "description": "Returns the caller's notifications, ordered by createdAt DESC. `unreadOnly=true` filters to readAt IS NULL. `limit` defaults to 20, capped at 50."
+          },
+          "response": []
+        },
+        {
+          "name": "Unread count (9.4)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/unread-count", "host": ["{{baseUrl}}"], "path": ["notifications", "unread-count"] },
+            "description": "Cheap count endpoint — `{ count: number }`. Polled every 30s by the bell badge."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark one read (9.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/{{notificationId}}/read", "host": ["{{baseUrl}}"], "path": ["notifications", "{{notificationId}}", "read"] },
+            "description": "Idempotent: re-reading an already-read notification returns 200 with the row unchanged. 404 when the id doesn't belong to the caller (cross-tenant or cross-user)."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark all read (9.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/read-all", "host": ["{{baseUrl}}"], "path": ["notifications", "read-all"] },
+            "description": "Marks every unread notification owned by the caller as read. Returns `{ marked: <count> }`."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 10 — System Refinements", "item": [] },
     { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
     { "name": "EPIC 12 — Chat", "item": [] },

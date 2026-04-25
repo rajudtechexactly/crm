@@ -74,6 +74,11 @@ enum PaymentStatus {
   REFUNDED
 }
 
+enum NotificationType {
+  INVOICE_PAID
+  // Future: INVOICE_OVERDUE, PAYMENT_RECEIVED, LEAD_ASSIGNED, ...
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -99,6 +104,7 @@ model Tenant {
   deals           Deal[]
   dealStageHistory DealStageHistory[]
   payments        Payment[]
+  notifications   Notification[]
 
   @@map("tenants")
 }
@@ -129,6 +135,7 @@ model User {
   dealsCreated          Deal[]                    @relation("dealCreatedBy")
   dealStageHistory      DealStageHistory[]        @relation("dealStageMovedBy")
   paymentsRecorded      Payment[]                 @relation("paymentRecordedBy")
+  notifications         Notification[]
 
   @@unique([tenantId, email])
   @@index([email])
@@ -270,6 +277,31 @@ model SmsOutbox {
 
   @@index([status, nextAttemptAt])
   @@map("sms_outbox")
+}
+
+/// Story 9.4 — in-app notification center. One row per (tenant, user, event)
+/// — fan-out producers (e.g. invoice → PAID notifies all OWNER+ADMIN of the
+/// tenant) write N rows. Read path is the hot path: bell badge polls
+/// `count(*) WHERE userId = $1 AND readAt IS NULL` every 30s, so the schema
+/// stays flat with `(tenantId, userId, readAt)` and `(tenantId, userId,
+/// createdAt DESC)` indexes.
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  tenantId  String           @map("tenant_id") @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt(sort: Desc)])
+  @@index([tenantId, userId, readAt])
+  @@map("notifications")
 }
 
 model LeadActivity {

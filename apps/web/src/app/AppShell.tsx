@@ -8,6 +8,7 @@ import { useLogout } from "@/features/auth/api/useLogout";
 import { Button } from "@/shared/ui/Button";
 import { Sidebar } from "./Sidebar";
 import { useBranding } from "@/shared/branding/useBranding";
+import { NotificationBell } from "@/features/notifications/components/NotificationBell";
 
 const COLLAPSE_KEY = "crm:nav:collapsed";
 
@@ -76,6 +77,7 @@ export function AppShell() {
               </button>
 
               <div className="ml-auto flex items-center gap-3">
+                <NotificationBell />
                 {user && (
                   <div className="hidden items-center gap-2 text-xs sm:flex">
                     <div className="text-right">

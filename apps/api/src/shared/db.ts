@@ -30,6 +30,7 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Deal",
   "DealStageHistory",
   "Payment",
+  "Notification",
 ]);
 
 const WHERE_OPS = new Set([
@@ -117,6 +118,15 @@ function buildExtended() {
 }
 
 type ExtendedClient = ReturnType<typeof buildExtended>;
+
+/// The transaction client type produced by `prisma().$transaction(async (tx) => ...)`.
+/// Helpers that take a `tx` parameter from inside an extended-client transaction
+/// should type it as `ExtendedTx` — the base `Prisma.TransactionClient` type
+/// doesn't include the extension's auto-injection wrapper and won't accept the
+/// inferred tx at the call site.
+export type ExtendedTx = Parameters<
+  Parameters<ExtendedClient["$transaction"]>[0]
+>[0];
 
 let _prisma: ExtendedClient | null = null;
 
