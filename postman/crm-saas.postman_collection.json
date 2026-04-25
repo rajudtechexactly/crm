@@ -1291,7 +1291,42 @@
         }
       ]
     },
-    { "name": "EPIC 10 — System Refinements", "item": [] },
+    {
+      "name": "EPIC 10 — System Refinements",
+      "item": [
+        {
+          "name": "List audit log (10.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/audit-log?page=1&limit=25",
+              "host": ["{{baseUrl}}"],
+              "path": ["audit-log"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "25" },
+                { "key": "actorUserId", "value": "", "disabled": true },
+                { "key": "entityType", "value": "INVOICE", "disabled": true },
+                { "key": "entityId", "value": "", "disabled": true }
+              ]
+            },
+            "description": "Paginated who-did-what log for invoices + payments. ADMIN+ only — MEMBER → 403. Filters: actorUserId, entityType (INVOICE | PAYMENT | USER), entityId. Each row hydrates `actor: { id, name, email } | null`; null actor means a system event (Stripe webhook). The `diff` field is `{ field: { from, to } }` for UPDATE actions, null otherwise."
+          },
+          "response": []
+        },
+        {
+          "name": "List audit-log actors (10.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/audit-log/users", "host": ["{{baseUrl}}"], "path": ["audit-log", "users"] },
+            "description": "Returns one entry per user that has at least one row in the tenant's audit log — for the FE filter dropdown. ADMIN+ only."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
     { "name": "EPIC 12 — Chat", "item": [] },
     { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },

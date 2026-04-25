@@ -32,6 +32,7 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Payment",
   "Notification",
   "NotificationPreference",
+  "AuditLog",
 ]);
 
 const WHERE_OPS = new Set([

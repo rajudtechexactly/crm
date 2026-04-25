@@ -3,6 +3,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Contact2,
+  History,
   LayoutDashboard,
   Receipt,
   Settings,
@@ -14,12 +15,16 @@ import {
 } from "lucide-react";
 import { cn } from "@/shared/utils/cn";
 import { useTenant } from "@/features/settings/api/useTenant";
+import { useCurrentRole } from "@/shared/auth/useRole";
 
 type NavItem = {
   to: string;
   label: string;
   icon: LucideIcon;
   end?: boolean;
+  /// When set, the item is hidden unless the caller's role is OWNER or ADMIN.
+  /// Defense in depth — server-side requireRole still enforces on the route.
+  adminOnly?: boolean;
 };
 
 const NAV: { section: string; items: NavItem[] }[] = [
@@ -35,7 +40,17 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
   {
     section: "Setup",
-    items: [{ to: "/settings/tenant", label: "Settings", icon: Settings }],
+    items: [
+      { to: "/settings/tenant", label: "Settings", icon: Settings },
+      // Story 10.1 — audit log is a top-level feature, not a settings page.
+      // ADMIN+ only; server also enforces requireRole on the route.
+      {
+        to: "/audit-log",
+        label: "Audit log",
+        icon: History,
+        adminOnly: true,
+      },
+    ],
   },
 ];
 
@@ -56,7 +71,14 @@ type Props = {
  */
 export function Sidebar({ open, onClose, collapsed, onToggleCollapsed }: Props) {
   const { data: tenant } = useTenant();
+  const role = useCurrentRole();
+  const isAdmin = role === "OWNER" || role === "ADMIN";
   const brandName = tenant?.name ?? "CRM SaaS";
+
+  const visibleNav = NAV.map((g) => ({
+    ...g,
+    items: g.items.filter((i) => !i.adminOnly || isAdmin),
+  })).filter((g) => g.items.length > 0);
 
   return (
     <>
@@ -128,7 +150,7 @@ export function Sidebar({ open, onClose, collapsed, onToggleCollapsed }: Props) 
             collapsed && "lg:px-2",
           )}
         >
-          {NAV.map((group) => (
+          {visibleNav.map((group) => (
             <div key={group.section} className="mb-6 last:mb-0">
               <div
                 className={cn(

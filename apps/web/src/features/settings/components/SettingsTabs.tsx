@@ -10,6 +10,10 @@ const TABS = [
  * Top-of-page tab strip shared by every settings page. Plain NavLinks — no
  * Radix tabs primitive needed since each "tab" is a real route. Active link
  * gets the brand-colored underline.
+ *
+ * Audit log was intentionally excluded — it's a top-level sidebar entry
+ * (Setup section, ADMIN+ only) since admins reach for it from anywhere in
+ * the app, not just the settings flow.
  */
 export function SettingsTabs() {
   return (

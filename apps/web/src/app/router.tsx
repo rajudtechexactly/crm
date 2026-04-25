@@ -8,6 +8,7 @@ import { AcceptInvitePage } from "@/features/auth/pages/AcceptInvitePage";
 import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
 import { TenantSettings } from "@/features/settings/pages/TenantSettings";
 import { NotificationPreferencesPage } from "@/features/settings/notifications/components/NotificationPreferencesPage";
+import { AuditLogPage } from "@/features/audit-log/components/AuditLogPage";
 import { LeadsListPage } from "@/features/leads/pages/LeadsListPage";
 import { ContactsListPage } from "@/features/contacts/pages/ContactsListPage";
 import { InvoicesListPage } from "@/features/invoices/pages/InvoicesListPage";
@@ -102,6 +103,7 @@ export const router = createBrowserRouter([
       { path: "/deals/:id", element: <DealFormPage /> },
       { path: "/settings/tenant", element: <TenantSettings /> },
       { path: "/settings/notifications", element: <NotificationPreferencesPage /> },
+      { path: "/audit-log", element: <AuditLogPage /> },
     ],
   },
   // Platform admin realm — separate auth store + shell. Tenant tokens cannot

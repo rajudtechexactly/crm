@@ -79,6 +79,21 @@ enum NotificationType {
   // Future: INVOICE_OVERDUE, PAYMENT_RECEIVED, LEAD_ASSIGNED, ...
 }
 
+enum AuditAction {
+  UPDATED
+  SENT
+  CANCELLED
+  DELETED
+  RECORDED
+  ROLE_CHANGED
+}
+
+enum AuditEntity {
+  INVOICE
+  PAYMENT
+  USER
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -106,6 +121,7 @@ model Tenant {
   payments        Payment[]
   notifications   Notification[]
   notificationPreferences NotificationPreference[]
+  auditLog        AuditLog[]
 
   @@map("tenants")
 }
@@ -138,6 +154,7 @@ model User {
   paymentsRecorded      Payment[]                 @relation("paymentRecordedBy")
   notifications         Notification[]
   notificationPreferences NotificationPreference[]
+  auditLogActions       AuditLog[]                @relation("auditActor")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -327,6 +344,39 @@ model NotificationPreference {
 
   @@unique([userId, eventType])
   @@map("notification_preferences")
+}
+
+/// Story 10.1 — generic who-did-what audit log. Covers invoices broadly + the
+/// payment record event today; ROLE_CHANGED is reserved for the day a user
+/// role-edit endpoint lands. Diff captures only changed fields (`{ field:
+/// { from, to } }`) — full before/after snapshots would balloon row size for
+/// little auditor value. The narrow `invoice_audit_log` table from Story 4.x
+/// keeps firing for `EDITED_AFTER_SENT` (back-compat); the new audit FE reads
+/// only this generic table.
+model AuditLog {
+  id          String      @id @default(uuid()) @db.Uuid
+  tenantId    String      @map("tenant_id") @db.Uuid
+  /// Null when no human actor (e.g. Stripe webhook fan-in). The metadata
+  /// JSON captures provider details so the UI can render "Stripe (webhook)".
+  actorUserId String?     @map("actor_user_id") @db.Uuid
+  /// Snapshotted at write time so a later role change doesn't rewrite history.
+  actorRole   Role?       @map("actor_role")
+  action      AuditAction
+  entityType  AuditEntity @map("entity_type")
+  entityId    String      @map("entity_id") @db.Uuid
+  diff        Json?
+  metadata    Json?
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// SetNull (not Cascade): removing a user from the tenant must NOT vacuum
+  /// their audit history. The list UI renders "Removed user" when null.
+  actor  User?  @relation("auditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, actorUserId, createdAt(sort: Desc)])
+  @@index([tenantId, entityType, entityId, createdAt(sort: Desc)])
+  @@map("audit_log")
 }
 
 model LeadActivity {

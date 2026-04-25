@@ -9,6 +9,7 @@ import { prisma } from "../../shared/db.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { AppError, Errors } from "../../shared/errors.js";
 import * as notificationsService from "../notifications/service.js";
+import * as auditService from "../audit/service.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -183,6 +184,28 @@ export async function recordPayment(
         tx,
       );
     }
+    // Story 10.1 — generic audit row for the payment record. Stripe webhook
+    // path has no human actor: pass null overrides explicitly. Metadata
+    // captures provider details for the listing UI.
+    const isWebhook = input.recordedByUserId === null;
+    await auditService.record(
+      ctx,
+      {
+        action: "RECORDED",
+        entityType: "PAYMENT",
+        entityId: created.id,
+        actorUserIdOverride: isWebhook ? null : ctx.userId,
+        actorRoleOverride: isWebhook ? null : undefined,
+        metadata: {
+          invoiceId: invoice.id,
+          method: input.method,
+          amountCents: input.amountCents.toString(),
+          externalProvider: input.externalProvider ?? null,
+          externalId: input.externalId ?? null,
+        },
+      },
+      tx,
+    );
     return {
       duplicate: false,
       payment: created,

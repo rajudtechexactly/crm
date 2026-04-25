@@ -376,7 +376,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 10: System Refinements (Phase 2)
 
-### Story 10.1 — Audit Log for Sensitive Actions
+### Story 10.1 — Audit Log for Sensitive Actions (✅ Done!)
 **Description:** Log who did what (user, action, entity, before/after) for invoices, payments, role changes.
 **Acceptance Criteria:**
 - Given an invoice is updated, When saved, Then an audit row is inserted with diff.
