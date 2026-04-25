@@ -74,6 +74,16 @@ export const config = {
     secretKey: process.env.STRIPE_SECRET_KEY ?? "",
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET ?? "",
   },
+  // Story 9.3 — SMS via Twilio. Empty creds → factory in SmsTransport falls
+  // back to ConsoleSmsTransport (logs only). Non-+91 numbers still go through
+  // Twilio but log a `warn` so ops sees international (more-expensive) sends.
+  sms: {
+    twilio: {
+      accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
+      authToken: process.env.TWILIO_AUTH_TOKEN ?? "",
+      fromNumber: process.env.TWILIO_FROM_NUMBER ?? "",
+    },
+  },
 } as const;
 
 export const isTest = config.env === "test";

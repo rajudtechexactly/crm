@@ -10,6 +10,8 @@ export type ContactsQuery = {
   leadId?: string;
   sort?: "createdAt" | "name";
   order?: "asc" | "desc";
+  /// Story 10.2 — admin trash toggle.
+  includeDeleted?: boolean;
 };
 
 export type ContactsResponse = { rows: Contact[]; meta: PageMeta };
@@ -23,6 +25,7 @@ async function fetchContacts(query: ContactsQuery): Promise<ContactsResponse> {
   if (query.leadId) params.leadId = query.leadId;
   if (query.sort) params.sort = query.sort;
   if (query.order) params.order = query.order;
+  if (query.includeDeleted) params.includeDeleted = "true";
 
   const res = (await api.get<Contact[]>("/contacts", {
     params,

@@ -70,6 +70,18 @@ export const leadListQuerySchema = z.object({
     .enum(["createdAt", "name", "status"])
     .default("createdAt"),
   order: z.enum(["asc", "desc"]).default("desc"),
+  // Story 10.2 — admin trash toggle. Controller validates ADMIN+ before
+  // wrapping the call in `runIncludeDeleted`. Output type stays `boolean |
+  // undefined` so FE callers don't have to pass it; the controller uses the
+  // `isIncludeDeletedFlag` helper to coerce.
+  includeDeleted: z
+    .union([z.string(), z.boolean()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (typeof v === "boolean") return v;
+      return trueish.has(v.toLowerCase());
+    }),
 });
 
 export type LeadListQuery = z.infer<typeof leadListQuerySchema>;
@@ -87,6 +99,9 @@ export type Lead = {
   createdByUserId: string;
   convertedContactId: string | null;
   notes: string | null;
+  // Story 10.2 — populated for soft-deleted rows surfaced via the trash view.
+  deletedAt: string | null;
+  deletedByUserId: string | null;
   createdAt: string;
   updatedAt: string;
 };

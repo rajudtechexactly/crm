@@ -50,6 +50,15 @@ dealsRouter.delete(
   asyncHandler(controller.remove),
 );
 
+// Story 10.2 — restore a soft-deleted deal. ADMIN+ only.
+dealsRouter.post(
+  "/:id/restore",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.restore),
+);
+
 // Story 7.4 — open to any authenticated user (matches POST /invoices policy).
 dealsRouter.post(
   "/:id/convert-to-invoice",

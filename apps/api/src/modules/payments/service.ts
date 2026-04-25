@@ -8,6 +8,8 @@ import type {
 import { prisma } from "../../shared/db.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { AppError, Errors } from "../../shared/errors.js";
+import * as notificationsService from "../notifications/service.js";
+import * as auditService from "../audit/service.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -70,12 +72,20 @@ export type RecordPaymentResult =
 /// dispatch into here; the function owns the gating + idempotency + status
 /// flip so the two surfaces can never drift.
 export async function recordPayment(
-  _ctx: Ctx,
+  ctx: Ctx,
   input: RecordInput,
 ): Promise<RecordPaymentResult> {
   const invoice = await prisma().invoice.findFirst({
     where: { id: input.invoiceId },
-    select: { id: true, status: true, totalCents: true, paidCents: true, currency: true },
+    select: {
+      id: true,
+      status: true,
+      totalCents: true,
+      paidCents: true,
+      currency: true,
+      number: true,
+      customerSnapshot: true,
+    },
   });
   if (!invoice) throw Errors.notFound("Invoice not found");
   if (!PAYABLE_STATUSES.has(invoice.status)) {
@@ -157,6 +167,45 @@ export async function recordPayment(
       where: { id: invoice.id },
       data: { paidCents: newPaid, status: newStatus },
     });
+    // Story 9.4 — fan-out notification to OWNER+ADMIN when this payment flips
+    // the invoice to PAID for the first time. Inside the same tx so a
+    // notification failure rolls back the payment (rare; preferred over a
+    // silent miss). Only fires on the transition (was non-PAID, now PAID).
+    if (newStatus === "PAID" && invoice.status !== "PAID") {
+      await notificationsService.createInvoicePaid(
+        ctx,
+        {
+          id: invoice.id,
+          number: invoice.number,
+          totalCents: invoice.totalCents,
+          currency: invoice.currency,
+          customerSnapshot: invoice.customerSnapshot,
+        },
+        tx,
+      );
+    }
+    // Story 10.1 — generic audit row for the payment record. Stripe webhook
+    // path has no human actor: pass null overrides explicitly. Metadata
+    // captures provider details for the listing UI.
+    const isWebhook = input.recordedByUserId === null;
+    await auditService.record(
+      ctx,
+      {
+        action: "RECORDED",
+        entityType: "PAYMENT",
+        entityId: created.id,
+        actorUserIdOverride: isWebhook ? null : ctx.userId,
+        actorRoleOverride: isWebhook ? null : undefined,
+        metadata: {
+          invoiceId: invoice.id,
+          method: input.method,
+          amountCents: input.amountCents.toString(),
+          externalProvider: input.externalProvider ?? null,
+          externalId: input.externalId ?? null,
+        },
+      },
+      tx,
+    );
     return {
       duplicate: false,
       payment: created,

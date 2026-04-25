@@ -61,6 +61,15 @@ leadsRouter.delete(
   asyncHandler(controller.remove),
 );
 
+// Story 10.2 — restore a soft-deleted lead. ADMIN+ only (matches DELETE).
+leadsRouter.post(
+  "/:id/restore",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.restore),
+);
+
 leadsRouter.patch(
   "/:id/assign",
   ...requireTenant,

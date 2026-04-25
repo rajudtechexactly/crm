@@ -19,6 +19,23 @@ import { renderInvoicePdf } from "./pdf/renderer.js";
 import type { TenantBranding } from "./pdf/template.js";
 import { computeTotals } from "./totals.js";
 import { createForInvoice as createCheckoutForInvoice } from "../payments/stripe/checkout.js";
+import * as auditService from "../audit/service.js";
+import { computeDiff } from "../../shared/audit/diff.js";
+
+// Story 10.1 — list of invoice fields the audit log diffs on UPDATE.
+// Skipping: createdAt/updatedAt/sentAt (DB-managed), tenantId/year/numberSeq
+// (immutable), gst breakdown columns (derived from lines + customerSnapshot;
+// captured implicitly via the totals fields).
+const AUDITABLE_INVOICE_FIELDS = [
+  "status",
+  "dueDate",
+  "customerSnapshot",
+  "currency",
+  "notes",
+  "subtotalCents",
+  "taxCents",
+  "totalCents",
+] as const;
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -389,13 +406,51 @@ export async function update(
         } as never,
       });
     }
+
+    // Story 10.1 — generic audit log. Diff against the wider auditable field
+    // set; skip writing the row if no listed field actually changed (no-op
+    // edits shouldn't pollute the audit trail).
+    const before: Record<string, unknown> = {
+      status: existing.status,
+      dueDate: existing.dueDate,
+      customerSnapshot: existing.customerSnapshot,
+      currency: existing.currency,
+      notes: existing.notes,
+      subtotalCents: existing.subtotalCents,
+      taxCents: existing.taxCents,
+      totalCents: existing.totalCents,
+    };
+    const after: Record<string, unknown> = {
+      status: row.status,
+      dueDate: row.dueDate,
+      customerSnapshot: row.customerSnapshot,
+      currency: row.currency,
+      notes: row.notes,
+      subtotalCents: row.subtotalCents,
+      taxCents: row.taxCents,
+      totalCents: row.totalCents,
+    };
+    const diff = computeDiff(before, after, AUDITABLE_INVOICE_FIELDS);
+    if (Object.keys(diff).length > 0) {
+      await auditService.record(
+        ctx,
+        {
+          action: "UPDATED",
+          entityType: "INVOICE",
+          entityId: existing.id,
+          diff,
+        },
+        tx,
+      );
+    }
+
     return row;
   });
 
   return toDto(updated);
 }
 
-export async function remove(_ctx: Ctx, id: string): Promise<void> {
+export async function remove(ctx: Ctx, id: string): Promise<void> {
   const existing = await prisma().invoice.findFirst({
     where: { id },
     select: { id: true, status: true },
@@ -408,7 +463,17 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
       "Only DRAFT invoices can be deleted. Cancel sent invoices instead.",
     );
   }
-  await prisma().invoice.delete({ where: { id: existing.id } });
+  // Story 10.1 — write the audit row BEFORE the delete so the FK CASCADE on
+  // the invoice doesn't take any audit-related child rows with it. The audit
+  // row itself FKs the user, not the invoice, so it survives.
+  await prisma().$transaction(async (tx) => {
+    await auditService.record(
+      ctx,
+      { action: "DELETED", entityType: "INVOICE", entityId: existing.id },
+      tx,
+    );
+    await tx.invoice.delete({ where: { id: existing.id } });
+  });
 }
 
 /**
@@ -422,7 +487,7 @@ export async function remove(_ctx: Ctx, id: string): Promise<void> {
  * Cancel does NOT rotate the invoice number — same compliance reasoning as
  * the SENT edit flow.
  */
-export async function cancel(_ctx: Ctx, id: string): Promise<Invoice> {
+export async function cancel(ctx: Ctx, id: string): Promise<Invoice> {
   const existing = await prisma().invoice.findFirst({
     where: { id },
     select: { id: true, status: true },
@@ -442,10 +507,20 @@ export async function cancel(_ctx: Ctx, id: string): Promise<Invoice> {
       "Invoice is already cancelled",
     );
   }
-  const row = await prisma().invoice.update({
-    where: { id: existing.id },
-    data: { status: "CANCELLED" },
-    include: INCLUDE,
+  const row = await prisma().$transaction(async (tx) => {
+    const updated = await tx.invoice.update({
+      where: { id: existing.id },
+      data: { status: "CANCELLED" },
+      include: INCLUDE,
+    });
+    // Story 10.1 — generic audit. Diff null because the action itself is
+    // the signal (was non-cancelled, now cancelled).
+    await auditService.record(
+      ctx,
+      { action: "CANCELLED", entityType: "INVOICE", entityId: existing.id },
+      tx,
+    );
+    return updated;
   });
   return toDto(row);
 }
@@ -540,11 +615,18 @@ export async function send(ctx: Ctx, id: string): Promise<Invoice> {
         ],
       },
     );
-    return tx.invoice.update({
+    const row = await tx.invoice.update({
       where: { id: invoice.id },
       data: { status: "SENT", sentAt: new Date() },
       include: INCLUDE,
     });
+    // Story 10.1 — generic audit row for the SENT transition.
+    await auditService.record(
+      ctx,
+      { action: "SENT", entityType: "INVOICE", entityId: invoice.id },
+      tx,
+    );
+    return row;
   });
 
   return toDto(updated);

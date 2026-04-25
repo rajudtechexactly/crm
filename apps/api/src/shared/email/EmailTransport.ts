@@ -31,6 +31,19 @@ export interface EmailTransport {
   ): Promise<void>;
 }
 
+/**
+ * Production / staging delivery via SMTP (Story 9.1+9.2). Production = SendGrid
+ * SMTP relay; dev = Mailtrap. Swapping = four env vars, no code change:
+ *
+ *   SendGrid:     SMTP_HOST=smtp.sendgrid.net          SMTP_PORT=587
+ *                 SMTP_USER=apikey                     SMTP_PASS=<sendgrid-api-key>
+ *
+ *   Mailtrap dev: SMTP_HOST=sandbox.smtp.mailtrap.io   SMTP_PORT=2525
+ *                 SMTP_USER=<mailtrap-user>            SMTP_PASS=<mailtrap-pass>
+ *
+ * If we ever need bounce / complaint webhooks (P3+), swap to the SendGrid SDK
+ * by implementing `EmailTransport` and calling `setEmailTransport()`.
+ */
 class NodemailerTransport implements EmailTransport {
   private transporter: Transporter;
 

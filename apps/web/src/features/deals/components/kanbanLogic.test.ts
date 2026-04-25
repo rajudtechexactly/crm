@@ -26,6 +26,8 @@ const dealA: DealListItem = {
   contactName: "Acme Inc",
   expectedCloseDate: null,
   actualCloseDate: null,
+  deletedAt: null,
+  deletedByUserId: null,
   updatedAt: "2026-04-23T10:00:00.000Z",
 };
 

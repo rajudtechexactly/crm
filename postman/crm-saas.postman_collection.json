@@ -1214,8 +1214,194 @@
         }
       ]
     },
-    { "name": "EPIC 9 — Notifications", "item": [] },
-    { "name": "EPIC 10 — System Refinements", "item": [] },
+    {
+      "name": "EPIC 9 — Notifications",
+      "item": [
+        {
+          "name": "List notifications (9.4)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/notifications?unreadOnly=false&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["notifications"],
+              "query": [
+                { "key": "unreadOnly", "value": "false" },
+                { "key": "limit", "value": "20" }
+              ]
+            },
+            "description": "Returns the caller's notifications, ordered by createdAt DESC. `unreadOnly=true` filters to readAt IS NULL. `limit` defaults to 20, capped at 50."
+          },
+          "response": []
+        },
+        {
+          "name": "Unread count (9.4)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/unread-count", "host": ["{{baseUrl}}"], "path": ["notifications", "unread-count"] },
+            "description": "Cheap count endpoint — `{ count: number }`. Polled every 30s by the bell badge."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark one read (9.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/{{notificationId}}/read", "host": ["{{baseUrl}}"], "path": ["notifications", "{{notificationId}}", "read"] },
+            "description": "Idempotent: re-reading an already-read notification returns 200 with the row unchanged. 404 when the id doesn't belong to the caller (cross-tenant or cross-user)."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark all read (9.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/notifications/read-all", "host": ["{{baseUrl}}"], "path": ["notifications", "read-all"] },
+            "description": "Marks every unread notification owned by the caller as read. Returns `{ marked: <count> }`."
+          },
+          "response": []
+        },
+        {
+          "name": "Get notification preferences (9.5)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/me/notification-preferences", "host": ["{{baseUrl}}"], "path": ["me", "notification-preferences"] },
+            "description": "Returns the registry of notification events with each event's supported channels and the caller's current toggle state. Missing rows default to all-true (opt-out model — never silently mute existing users)."
+          },
+          "response": []
+        },
+        {
+          "name": "Update notification preference (9.5)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": false\n}" },
+            "url": { "raw": "{{baseUrl}}/me/notification-preferences/INVOICE_PAID", "host": ["{{baseUrl}}"], "path": ["me", "notification-preferences", "INVOICE_PAID"] },
+            "description": "Upserts the caller's preference row for the given event type. Body fields are partial — only the supplied channels are touched. Validates `eventType` against the registry (400 VALIDATION_ERROR for unknown keys). Producers consult these prefs at fan-out time (Story 9.5)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "EPIC 10 — System Refinements",
+      "item": [
+        {
+          "name": "List audit log (10.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/audit-log?page=1&limit=25",
+              "host": ["{{baseUrl}}"],
+              "path": ["audit-log"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "25" },
+                { "key": "actorUserId", "value": "", "disabled": true },
+                { "key": "entityType", "value": "INVOICE", "disabled": true },
+                { "key": "entityId", "value": "", "disabled": true }
+              ]
+            },
+            "description": "Paginated who-did-what log for invoices + payments. ADMIN+ only — MEMBER → 403. Filters: actorUserId, entityType (INVOICE | PAYMENT | USER), entityId. Each row hydrates `actor: { id, name, email } | null`; null actor means a system event (Stripe webhook). The `diff` field is `{ field: { from, to } }` for UPDATE actions, null otherwise."
+          },
+          "response": []
+        },
+        {
+          "name": "List audit-log actors (10.1)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/audit-log/users", "host": ["{{baseUrl}}"], "path": ["audit-log", "users"] },
+            "description": "Returns one entry per user that has at least one row in the tenant's audit log — for the FE filter dropdown. ADMIN+ only."
+          },
+          "response": []
+        },
+        {
+          "name": "List leads with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/leads?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["leads"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — surfaces soft-deleted leads alongside active ones. ADMIN+ only; MEMBER → 403 INCLUDE_DELETED_FORBIDDEN."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a lead (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}/restore", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent: restoring a non-deleted lead returns the row unchanged. ADMIN+ only."
+          },
+          "response": []
+        },
+        {
+          "name": "List contacts with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/contacts?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["contacts"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — same trash-toggle semantics as leads."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a contact (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/contacts/{{contactId}}/restore", "host": ["{{baseUrl}}"], "path": ["contacts", "{{contactId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent. ADMIN+ only."
+          },
+          "response": []
+        },
+        {
+          "name": "List deals with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/deals?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["deals"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — same trash-toggle semantics as leads."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a deal (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}/restore", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent. ADMIN+ only."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
     { "name": "EPIC 12 — Chat", "item": [] },
     { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },

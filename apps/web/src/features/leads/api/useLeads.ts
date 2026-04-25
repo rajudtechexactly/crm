@@ -12,6 +12,9 @@ export type LeadsQuery = {
   mine?: boolean;
   sort?: "createdAt" | "name" | "status";
   order?: "asc" | "desc";
+  /// Story 10.2 — pass through the trash toggle. Server returns 403 if a
+  /// MEMBER caller tries this, so the UI gates the toggle on role too.
+  includeDeleted?: boolean;
 };
 
 export type LeadsResponse = { rows: LeadListItem[]; meta: PageMeta };
@@ -27,6 +30,7 @@ async function fetchLeads(query: LeadsQuery): Promise<LeadsResponse> {
   if (query.mine) params.mine = "true";
   if (query.sort) params.sort = query.sort;
   if (query.order) params.order = query.order;
+  if (query.includeDeleted) params.includeDeleted = "true";
 
   const res = (await api.get<LeadListItem[]>("/leads", {
     params,

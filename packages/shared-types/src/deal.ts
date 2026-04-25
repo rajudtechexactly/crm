@@ -42,6 +42,8 @@ export const dealUpdateSchema = z
   });
 export type DealUpdateInput = z.infer<typeof dealUpdateSchema>;
 
+const trueish = new Set(["1", "true", "yes", "on"]);
+
 export const dealListQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -49,6 +51,17 @@ export const dealListQuerySchema = z.object({
   ownerUserId: z.string().uuid().optional(),
   status: z.enum(DEAL_STATUSES).optional(),
   q: z.string().trim().max(100).optional(),
+  // Story 10.2 — admin trash toggle. Controller verifies role before wrapping
+  // the call in `runIncludeDeleted`. Output stays `boolean | undefined` so FE
+  // callers don't have to pass it.
+  includeDeleted: z
+    .union([z.string(), z.boolean()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (typeof v === "boolean") return v;
+      return trueish.has(v.toLowerCase());
+    }),
 });
 export type DealListQuery = z.infer<typeof dealListQuerySchema>;
 
@@ -94,6 +107,9 @@ export type DealListItem = {
   contactName: string;
   expectedCloseDate: string | null;
   actualCloseDate: string | null;
+  // Story 10.2 — populated for soft-deleted rows surfaced via the trash view.
+  deletedAt: string | null;
+  deletedByUserId: string | null;
   updatedAt: string;
 };
 

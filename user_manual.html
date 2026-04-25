@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CRM + Invoice SaaS — User Manual</title>
+<style>
+  :root {
+    --brand-50: #eef2ff;
+    --brand-100: #e0e7ff;
+    --brand-600: #4f46e5;
+    --brand-700: #4338ca;
+    --slate-50: #f8fafc;
+    --slate-100: #f1f5f9;
+    --slate-200: #e2e8f0;
+    --slate-300: #cbd5e1;
+    --slate-400: #94a3b8;
+    --slate-500: #64748b;
+    --slate-600: #475569;
+    --slate-700: #334155;
+    --slate-800: #1e293b;
+    --slate-900: #0f172a;
+    --emerald-50: #ecfdf5;
+    --emerald-600: #059669;
+    --emerald-700: #047857;
+    --amber-50: #fffbeb;
+    --amber-600: #d97706;
+    --amber-700: #b45309;
+    --rose-50: #fff1f2;
+    --rose-600: #e11d48;
+    --rose-700: #be123c;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--slate-50);
+    color: var(--slate-800);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    max-width: 1280px;
+    margin: 0 auto;
+    gap: 32px;
+    padding: 0 24px;
+  }
+
+  @media (max-width: 900px) {
+    .layout {
+      grid-template-columns: 1fr;
+      padding: 0 16px;
+      gap: 16px;
+    }
+    aside.toc { position: static; height: auto; padding-top: 0; max-height: none; }
+    aside.toc nav { max-height: 280px; overflow-y: auto; }
+  }
+
+  /* Header */
+  .hero {
+    background: linear-gradient(135deg, var(--brand-600) 0%, #6366f1 100%);
+    color: white;
+    padding: 48px 24px;
+    margin-bottom: 32px;
+  }
+  .hero-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+  .hero .eyebrow {
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.85;
+    margin-bottom: 8px;
+  }
+  .hero h1 {
+    font-size: 36px;
+    font-weight: 700;
+    margin: 0 0 12px;
+    letter-spacing: -0.02em;
+  }
+  .hero p {
+    font-size: 16px;
+    opacity: 0.92;
+    margin: 0;
+    max-width: 720px;
+  }
+
+  /* Sidebar TOC */
+  aside.toc {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    height: calc(100vh - 48px);
+    padding-top: 8px;
+    overflow-y: auto;
+  }
+  aside.toc h3 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--slate-500);
+    margin: 0 0 12px;
+    padding-left: 12px;
+  }
+  aside.toc nav { display: flex; flex-direction: column; gap: 2px; }
+  aside.toc a {
+    display: block;
+    padding: 7px 12px;
+    font-size: 13px;
+    color: var(--slate-600);
+    text-decoration: none;
+    border-radius: 6px;
+    border-left: 2px solid transparent;
+    transition: background-color 120ms, color 120ms, border-color 120ms;
+  }
+  aside.toc a:hover { background: var(--slate-100); color: var(--slate-900); }
+  aside.toc .toc-section {
+    margin-top: 12px;
+    padding-left: 12px;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--slate-400);
+    font-weight: 600;
+  }
+
+  /* Main content */
+  main { padding-bottom: 80px; min-width: 0; }
+  section { margin-bottom: 56px; scroll-margin-top: 24px; }
+  section h2 {
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--slate-900);
+    margin: 0 0 8px;
+    letter-spacing: -0.01em;
+  }
+  section h3 {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--slate-900);
+    margin: 28px 0 8px;
+  }
+  section h4 {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--slate-800);
+    margin: 20px 0 6px;
+  }
+  section p { margin: 0 0 12px; color: var(--slate-700); }
+  section .lead {
+    font-size: 16px;
+    color: var(--slate-600);
+    margin-bottom: 24px;
+  }
+
+  ol, ul { padding-left: 22px; margin: 8px 0 16px; }
+  li { margin-bottom: 6px; color: var(--slate-700); }
+  li > ul, li > ol { margin: 6px 0; }
+
+  code {
+    background: var(--slate-100);
+    color: var(--slate-800);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+
+  pre {
+    background: var(--slate-900);
+    color: var(--slate-100);
+    padding: 14px 18px;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.55;
+    margin: 12px 0 16px;
+  }
+  pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    font-size: 13px;
+  }
+
+  /* Cards */
+  .card {
+    background: white;
+    border: 1px solid var(--slate-200);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin: 12px 0 16px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+    margin: 16px 0;
+  }
+  .card-grid .card { margin: 0; }
+  .card-grid .card h4 { margin-top: 0; }
+
+  /* Callouts */
+  .callout {
+    display: flex;
+    gap: 12px;
+    padding: 14px 18px;
+    border-radius: 8px;
+    margin: 12px 0 16px;
+    font-size: 14px;
+    border-left: 3px solid;
+  }
+  .callout strong { color: inherit; }
+  .callout p { margin: 0; color: inherit; }
+  .callout p + p { margin-top: 6px; }
+  .callout .ico {
+    flex-shrink: 0;
+    font-weight: 700;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .callout.tip {
+    background: var(--brand-50);
+    border-color: var(--brand-600);
+    color: var(--brand-700);
+  }
+  .callout.tip .ico { background: var(--brand-600); color: white; }
+  .callout.warn {
+    background: var(--amber-50);
+    border-color: var(--amber-600);
+    color: var(--amber-700);
+  }
+  .callout.warn .ico { background: var(--amber-600); color: white; }
+  .callout.danger {
+    background: var(--rose-50);
+    border-color: var(--rose-600);
+    color: var(--rose-700);
+  }
+  .callout.danger .ico { background: var(--rose-600); color: white; }
+  .callout.note {
+    background: var(--slate-100);
+    border-color: var(--slate-400);
+    color: var(--slate-700);
+  }
+  .callout.note .ico { background: var(--slate-500); color: white; }
+
+  /* Role badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .badge.owner { background: var(--brand-50); color: var(--brand-700); }
+  .badge.admin { background: var(--amber-50); color: var(--amber-700); }
+  .badge.member { background: var(--slate-100); color: var(--slate-600); }
+  .badge.platform { background: var(--rose-50); color: var(--rose-700); }
+
+  /* Tables */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0 16px;
+    font-size: 14px;
+    background: white;
+    border: 1px solid var(--slate-200);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--slate-100);
+  }
+  th {
+    background: var(--slate-50);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--slate-500);
+    font-weight: 600;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  /* Steps */
+  .steps {
+    counter-reset: step;
+    list-style: none;
+    padding: 0;
+    margin: 16px 0;
+  }
+  .steps > li {
+    counter-increment: step;
+    position: relative;
+    padding-left: 40px;
+    margin-bottom: 14px;
+    color: var(--slate-700);
+  }
+  .steps > li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 26px;
+    height: 26px;
+    background: var(--brand-600);
+    color: white;
+    font-weight: 600;
+    font-size: 12px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .steps > li strong { color: var(--slate-900); }
+
+  /* Path / route pills */
+  .path {
+    display: inline-block;
+    padding: 1px 7px;
+    border-radius: 4px;
+    background: var(--slate-100);
+    color: var(--slate-700);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 12px;
+  }
+
+  hr {
+    border: none;
+    border-top: 1px solid var(--slate-200);
+    margin: 32px 0;
+  }
+
+  footer {
+    text-align: center;
+    padding: 32px 24px;
+    color: var(--slate-500);
+    font-size: 13px;
+    border-top: 1px solid var(--slate-200);
+    margin-top: 32px;
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">CRM + Invoice SaaS</div>
+    <h1>User Manual</h1>
+    <p>Everything you can do in the app today — from signing up to running your billing pipeline. Built for Indian freelancers, agencies, and SMBs.</p>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="toc">
+    <h3>On this page</h3>
+    <nav>
+      <a href="#getting-started">Getting started</a>
+      <a href="#roles">Roles &amp; permissions</a>
+
+      <div class="toc-section">Account &amp; team</div>
+      <a href="#signup">Sign up</a>
+      <a href="#login">Log in &amp; out</a>
+      <a href="#forgot-password">Forgot your password</a>
+      <a href="#invite-members">Invite members</a>
+      <a href="#accept-invite">Accept an invite</a>
+
+      <div class="toc-section">Workspace</div>
+      <a href="#workspace-settings">Workspace settings</a>
+      <a href="#profile">Your profile</a>
+      <a href="#notifications-prefs">Notification preferences</a>
+
+      <div class="toc-section">CRM</div>
+      <a href="#leads">Leads</a>
+      <a href="#lead-activities">Lead activities</a>
+      <a href="#lead-import">Bulk import leads</a>
+      <a href="#convert-lead">Convert lead → contact</a>
+      <a href="#contacts">Contacts</a>
+      <a href="#deals">Deals</a>
+      <a href="#kanban">Kanban board</a>
+
+      <div class="toc-section">Invoicing</div>
+      <a href="#invoices-create">Create an invoice</a>
+      <a href="#invoices-send">Send an invoice</a>
+      <a href="#invoices-edit">Edit / cancel</a>
+      <a href="#convert-deal">Convert deal → invoice</a>
+
+      <div class="toc-section">Payments</div>
+      <a href="#payments-manual">Record a payment</a>
+      <a href="#payments-stripe">Stripe payment link</a>
+      <a href="#payments-history">History &amp; receipts</a>
+      <a href="#payments-reminder">Send a reminder</a>
+
+      <div class="toc-section">Notifications &amp; activity</div>
+      <a href="#bell">In-app bell</a>
+      <a href="#audit">Audit log</a>
+      <a href="#trash">Trash &amp; restore</a>
+
+      <div class="toc-section">Platform admin</div>
+      <a href="#platform-admin">Tenant management</a>
+
+      <div class="toc-section">Reference</div>
+      <a href="#shortcuts">Tips &amp; shortcuts</a>
+    </nav>
+  </aside>
+
+  <main>
+
+    <!-- ============================================================ -->
+    <section id="getting-started">
+      <h2>Getting started</h2>
+      <p class="lead">The app runs on two URLs in development:</p>
+      <table>
+        <tr><th>What</th><th>Where</th><th>Used by</th></tr>
+        <tr><td>Web app</td><td><span class="path">http://localhost:5173</span></td><td>You and your team</td></tr>
+        <tr><td>Platform admin</td><td><span class="path">http://localhost:5173/admin/login</span></td><td>The platform operator (separate identity)</td></tr>
+      </table>
+      <p>The first thing to do is <strong>sign up your workspace</strong> — that creates a tenant, makes you the OWNER, and unlocks every other section of this manual.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="roles">
+      <h2>Roles &amp; permissions</h2>
+      <p>Three roles inside a workspace, plus a separate platform-admin identity:</p>
+      <div class="card-grid">
+        <div class="card">
+          <h4><span class="badge owner">Owner</span></h4>
+          <p>Full access. Created automatically when you sign up your workspace. Can do everything an Admin can plus rename / configure the workspace itself.</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge admin">Admin</span></h4>
+          <p>Money + people. Can record payments, cancel invoices, view audit log, see trash &amp; restore deleted items, invite new members.</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge member">Member</span></h4>
+          <p>Day-to-day sales. Can manage leads, contacts, deals, draft &amp; send invoices. Cannot see audit log, the trash toggle, or change roles.</p>
+        </div>
+        <div class="card">
+          <h4><span class="badge platform">Platform admin</span></h4>
+          <p>Operator-only realm at <span class="path">/admin</span>. Manages all tenants on the platform — suspend, reactivate, view counts. Has its own login.</p>
+        </div>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Throughout this manual you'll see role badges next to features that need a specific role. Anything without a badge is available to all signed-in users.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="signup">
+      <h2>Sign up</h2>
+      <p>Creating an account also creates your workspace. You become the OWNER.</p>
+      <ol class="steps">
+        <li>Open <span class="path">http://localhost:5173/signup</span>.</li>
+        <li>Fill in <strong>workspace name</strong>, <strong>your email</strong>, and a <strong>password</strong>.</li>
+        <li>Submit. We send a verification email to your inbox (visible in Mailtrap during dev).</li>
+        <li>Click the link in the email. The verification expires in 24 hours.</li>
+        <li>You'll land on the dashboard, signed in as OWNER of the new workspace.</li>
+      </ol>
+      <div class="callout tip">
+        <span class="ico">!</span>
+        <p>Email is your sign-in identity and can't be changed later. Use the address you actually want to receive invoice notifications on.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="login">
+      <h2>Log in &amp; out</h2>
+      <ol class="steps">
+        <li>Go to <span class="path">/login</span>.</li>
+        <li>Enter your email and password.</li>
+        <li>You'll land on the dashboard. The session persists across browser reloads (stored in localStorage).</li>
+      </ol>
+      <p>To sign out, click <strong>Sign out</strong> in the top-right of the topbar.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>If your tenant has been suspended by the platform admin, login returns "ACCOUNT_SUSPENDED". Reach out to the operator to reactivate.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="forgot-password">
+      <h2>Forgot your password</h2>
+      <ol class="steps">
+        <li>On the login page, click <strong>Forgot password?</strong>.</li>
+        <li>Enter your email. We send a reset link (expires in 1 hour).</li>
+        <li>Open the email, click the link, set a new password.</li>
+        <li>Sign in with the new password.</li>
+      </ol>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>For privacy reasons we always show a "check your inbox" message — even if the email isn't on file. So you won't get a hint that an email is wrong.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="invite-members">
+      <h2>Invite members <span class="badge admin">Admin+</span></h2>
+      <p>Bring teammates into your workspace at a specific role.</p>
+      <ol class="steps">
+        <li>Go to <strong>Settings → Workspace</strong> (the existing tenant settings page is where invites are sent from).</li>
+        <li>Enter the invitee's <strong>email</strong>, optional name, and pick a <strong>role</strong> (Member, Admin, or Owner).</li>
+        <li>Send the invite. They receive an email with an Accept link valid for 7 days.</li>
+      </ol>
+      <p>You can re-send if it expires before the invitee clicks. The role you picked at invite time is the role they get on accept — they don't choose it themselves.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="accept-invite">
+      <h2>Accept an invite</h2>
+      <ol class="steps">
+        <li>Click the link in your invitation email. You'll land on <span class="path">/accept-invite?token=…</span>.</li>
+        <li>Set a password.</li>
+        <li>You're signed in to the workspace at the role the inviter chose.</li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Invite tokens expire 7 days after they're sent. If yours expired, ask whoever invited you to re-send.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="workspace-settings">
+      <h2>Workspace settings <span class="badge owner">Owner</span></h2>
+      <p>Reach this from the sidebar's <strong>Setup → Settings</strong> entry. Tabs: <strong>Workspace</strong>, <strong>Notifications</strong>.</p>
+      <h3>Tenant info</h3>
+      <p>On the <strong>Workspace</strong> tab you can edit:</p>
+      <ul>
+        <li><strong>Organization name</strong> — appears on every invoice and email.</li>
+        <li><strong>GSTIN</strong> — your 15-character GST identifier. Required to issue compliant invoices; the state code (positions 1–2) determines whether GST splits as CGST+SGST (intra-state) or IGST (inter-state).</li>
+        <li><strong>Address</strong> — printed on invoice headers.</li>
+      </ul>
+      <h3>Workspace logo</h3>
+      <p>Drop or click the dropzone to upload a logo. We store it on Cloudinary; it appears on invoice PDFs, the email footer, and your sidebar header. Replacing the logo automatically removes the previous one.</p>
+      <div class="callout tip">
+        <span class="ico">!</span>
+        <p>The favicon and browser tab title also pick up your tenant name + logo, so signed-in users see the workspace branding consistently.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="profile">
+      <h2>Your profile</h2>
+      <p>Above the workspace fields on the <strong>Workspace</strong> settings tab, your <strong>Profile</strong> card lets you update your display name. Email can't be changed (it's your sign-in identity).</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="notifications-prefs">
+      <h2>Notification preferences</h2>
+      <p>Each user controls which channels deliver which event types. Open <strong>Settings → Notifications</strong>.</p>
+      <p>Today's only event is <strong>Invoice paid</strong> — fired when a customer fully pays an invoice. Two channels are toggleable:</p>
+      <ul>
+        <li><strong>Email</strong> — sends a "<em>Invoice INV-X paid</em>" email to your account address.</li>
+        <li><strong>In-app</strong> — drops a row in the bell dropdown (top-right).</li>
+      </ul>
+      <p>Toggles save automatically on flip. Defaults are all-on; you only have a stored preference once you've toggled something.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>SMS is set up at the platform level (via Twilio) but isn't wired to invoice-paid yet, so it doesn't appear as a toggle for that event. Future event types will include SMS where it makes sense.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="leads">
+      <h2>Leads</h2>
+      <p class="lead">Capture, qualify, and route prospects across your team.</p>
+      <h3>Create a lead</h3>
+      <ol class="steps">
+        <li>Sidebar → <strong>Leads</strong>.</li>
+        <li>Click <strong>New lead</strong>.</li>
+        <li>Fill in name (required), optional email/phone/company, source, status.</li>
+        <li>Save. The lead appears at the top of the list.</li>
+      </ol>
+      <h3>Filter &amp; search</h3>
+      <p>Use the filter bar to search by name/email/phone, filter by status (NEW / CONTACTED / QUALIFIED / LOST), or by assignee (yourself, unassigned, or any teammate).</p>
+      <h3>Update or assign</h3>
+      <p>Click any row to open the lead drawer. Edit fields inline; the drawer also shows the activity timeline.</p>
+      <p><span class="badge admin">Admin+</span> can reassign a lead to another teammate via the drawer's assignee picker.</p>
+      <h3>Delete</h3>
+      <p><span class="badge admin">Admin+</span>: deleting a lead from the drawer is a <strong>soft delete</strong> — see <a href="#trash">Trash &amp; restore</a>.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="lead-activities">
+      <h2>Lead activities</h2>
+      <p>Notes / calls / meetings, kept on a per-lead timeline. Open the lead drawer and use the <strong>Add activity</strong> form.</p>
+      <ul>
+        <li><strong>Type:</strong> Note / Call / Meeting.</li>
+        <li><strong>Body:</strong> free text up to 2000 characters.</li>
+        <li><strong>Occurred at:</strong> defaults to now; back-date for retroactive logging.</li>
+      </ul>
+      <p><span class="badge admin">Admin+</span> can soft-delete an activity. ADMINs also get an opt-in toggle to view soft-deleted entries.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="lead-import">
+      <h2>Bulk import leads from CSV</h2>
+      <ol class="steps">
+        <li>Sidebar → <strong>Leads</strong> → <strong>Import CSV</strong>.</li>
+        <li>Pick a UTF-8 CSV file. The first row must be the header.</li>
+        <li>Preview the parsed rows in the dialog. We show the first few and any per-row errors inline.</li>
+        <li>Confirm to import. Valid rows commit; invalid rows are reported back row-by-row.</li>
+      </ol>
+      <h4>Expected header columns</h4>
+<pre><code>name,email,phone,company,source,status,notes</code></pre>
+      <p>Only <strong>name</strong> is required. <code>status</code> must be one of <code>NEW</code>, <code>CONTACTED</code>, <code>QUALIFIED</code>, <code>LOST</code> when supplied.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Imports are <em>all-or-nothing per row</em>: a malformed row doesn't kill the batch, but it doesn't get imported either. Fix and re-import the failed rows from the report.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="convert-lead">
+      <h2>Convert a lead to a contact</h2>
+      <p>When a lead becomes a real customer, convert it to keep the history linked.</p>
+      <ol class="steps">
+        <li>Open the lead drawer.</li>
+        <li>Click <strong>Convert to contact</strong>.</li>
+        <li>A new contact is created carrying name/email/phone/company. The lead's status flips to <strong>QUALIFIED</strong> and links to the new contact.</li>
+      </ol>
+      <p>You can convert each lead only once — the second attempt returns "already converted" with a link to the existing contact.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="contacts">
+      <h2>Contacts</h2>
+      <p>People at your customer organizations. Reachable from the sidebar.</p>
+      <h3>Create / edit</h3>
+      <p>Click <strong>New contact</strong> to add directly, or convert from a lead (above). Editing happens inline in the drawer.</p>
+      <h3>Duplicate-email guard</h3>
+      <p>Creating a contact with an email that already exists in the workspace surfaces a <strong>warning</strong> (not a blocker) showing the existing contact. Confirm to create anyway, or cancel and link to the existing one.</p>
+      <h3>Delete</h3>
+      <p><span class="badge admin">Admin+</span>: contacts are soft-deleted. See <a href="#trash">Trash &amp; restore</a>.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="deals">
+      <h2>Deals</h2>
+      <p>Opportunities linked to your contacts, with a value, a stage, and a probability.</p>
+      <h3>Create a deal</h3>
+      <ol class="steps">
+        <li>Sidebar → <strong>Deals</strong> → <strong>New deal</strong>.</li>
+        <li>Pick the linked <strong>contact</strong> (required), enter <strong>title</strong> + <strong>value</strong> in cents/paise.</li>
+        <li>Pick a <strong>stage</strong> (defaults seeded: Lead In → Qualified → Proposal → Won/Lost). Probability comes from the stage.</li>
+        <li>Optional: expected close date, owner, link back to the lead it came from.</li>
+        <li>Save. The deal lands at the top of the list.</li>
+      </ol>
+      <h3>Move stages</h3>
+      <p>From the table view, edit the deal to change its stage. From the kanban board, drag the card. Either way, the move is logged in the deal's <strong>stage history</strong>.</p>
+      <h3>Won / lost</h3>
+      <p>Picking a stage marked Won or Lost flips the deal's status accordingly and stamps the actual close date with today's date. The weighted forecast re-computes (weighted = value × stage probability).</p>
+      <h3>Delete</h3>
+      <p><span class="badge admin">Admin+</span>: soft-deleted. See <a href="#trash">Trash &amp; restore</a>.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="kanban">
+      <h2>Kanban board</h2>
+      <p>On the Deals page, click the <strong>Board</strong> view toggle (top-right). Each column is a stage; cards are deals.</p>
+      <ul>
+        <li><strong>Drag a card</strong> across columns to change stage. Optimistic — the card moves immediately, then we sync.</li>
+        <li><strong>Click a card</strong> to open the deal detail page.</li>
+        <li><strong>Keyboard:</strong> the kanban supports keyboard drag (focus a card, press space, arrow keys, space to drop) for accessibility.</li>
+      </ul>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>The board ignores the table view's filters — it loads up to 100 deals so you see your whole pipeline at a glance.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="invoices-create">
+      <h2>Create an invoice</h2>
+      <ol class="steps">
+        <li>Sidebar → <strong>Invoices</strong> → <strong>New invoice</strong>.</li>
+        <li>Fill in <strong>customer details</strong> (name, email, GSTIN, address). The customer is <em>snapshotted</em> on the invoice — editing the contact later doesn't mutate already-issued invoices.</li>
+        <li>Set the <strong>issue date</strong> and optional <strong>due date</strong>.</li>
+        <li>Add line items: description, quantity, unit price (in paise/cents), and tax rate %.</li>
+        <li>Save the draft. We compute the GST split automatically:
+          <ul>
+            <li><strong>Same state</strong> as your tenant's GSTIN → CGST + SGST (intra-state).</li>
+            <li><strong>Different state</strong> → IGST (inter-state).</li>
+          </ul>
+        </li>
+        <li>Your invoice gets a sequential number per year (e.g. <code>INV-2026-0001</code>).</li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Invoice numbers are <strong>compliance-critical</strong>: never re-used and gap-free per tenant per year. Drafts can be deleted (numbers stay sequential), but SENT invoices can only be cancelled, not deleted.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="invoices-send">
+      <h2>Send an invoice</h2>
+      <ol class="steps">
+        <li>Open the draft invoice.</li>
+        <li>Click <strong>Send</strong>.</li>
+        <li>We generate the PDF, attach it to a branded email, and queue delivery to your customer's email address.</li>
+        <li>Status flips DRAFT → SENT and stamps <code>sentAt</code>.</li>
+      </ol>
+      <p>You can <strong>preview / download the PDF</strong> at any time via the PDF button on the invoice header.</p>
+      <p>If your tenant doesn't have a customer email on the snapshot, sending blocks with a clear error — set the email first.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="invoices-edit">
+      <h2>Edit, cancel, delete</h2>
+      <h3>Edit</h3>
+      <p>DRAFT invoices are freely editable. SENT invoices can also be edited — every edit writes an <strong>audit row</strong> visible in the Audit log (see below). Cancelled invoices are read-only.</p>
+      <h3>Cancel</h3>
+      <p><span class="badge admin">Admin+</span>: SENT or OVERDUE invoices can be cancelled (status flips to CANCELLED). PAID invoices cannot — issue a refund/credit note flow when that ships.</p>
+      <h3>Delete</h3>
+      <p><span class="badge admin">Admin+</span>: only DRAFT invoices can be deleted (the row is removed). Use <strong>cancel</strong> for non-DRAFT.</p>
+      <h3>Overdue</h3>
+      <p>A daily background sweep at 01:00 server time flips SENT invoices past their due date to OVERDUE. No action needed — the status updates itself.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="convert-deal">
+      <h2>Convert a deal to an invoice</h2>
+      <ol class="steps">
+        <li>Open a deal that's ready to bill.</li>
+        <li>Click <strong>Convert to invoice</strong>.</li>
+        <li>A draft invoice is created with the deal's contact + value pre-filled. Default tax rate 18% and 30-day payment terms (you can edit before sending).</li>
+        <li>You land on the invoice detail page to review and send.</li>
+      </ol>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="payments-manual">
+      <h2>Record a payment manually</h2>
+      <p>For cash, cheque, UPI, or bank transfer.</p>
+      <ol class="steps">
+        <li>Open the invoice. Scroll to the <strong>Payments</strong> section.</li>
+        <li>Click <strong>Record payment</strong>.</li>
+        <li>Enter the <strong>amount</strong> (in paise/cents — full or partial), pick the <strong>method</strong>, set the <strong>paid at</strong> date.</li>
+        <li>Optionally add a <strong>reference</strong> (UPI ref, cheque #) and a <strong>note</strong>.</li>
+        <li>Save. The invoice's <code>paidCents</code> bumps; if it covers the total, status flips to PAID.</li>
+      </ol>
+      <p>Partial payments stack — record as many rows as needed; the invoice flips to PAID once <code>paidCents ≥ totalCents</code>.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="payments-stripe">
+      <h2>Stripe payment link</h2>
+      <p>Let your customer pay online by card without you doing anything.</p>
+      <ol class="steps">
+        <li>On the invoice's <strong>Payments</strong> section, click <strong>Stripe payment link</strong>.</li>
+        <li>You're redirected to Stripe's hosted Checkout for the invoice amount.</li>
+        <li>Forward the URL to your customer (or pay yourself for testing).</li>
+        <li>When the customer pays, Stripe webhooks back to us. We record the payment automatically — invoice flips to PAID, the actor on the audit row reads "Stripe (webhook)".</li>
+      </ol>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>If your platform admin hasn't set <code>STRIPE_SECRET_KEY</code> on the server, you'll see "Stripe isn't configured". Use the <strong>Record payment</strong> button instead until that's wired up.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="payments-history">
+      <h2>Payment history &amp; receipts</h2>
+      <p>The Payments section on every invoice lists every payment ever recorded against it: date, method, amount, reference, who recorded it (or "Stripe" for webhooks), and a per-payment <strong>Receipt PDF</strong> button.</p>
+      <p>Click <strong>PDF</strong> on any row to download a receipt — branded with your logo + GSTIN, stamped with a unique receipt id.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="payments-reminder">
+      <h2>Send a payment reminder</h2>
+      <p>For unpaid invoices (SENT or OVERDUE) with a customer email on the snapshot.</p>
+      <ol class="steps">
+        <li>Open the invoice. The Payments section shows a <strong>Send reminder</strong> button next to the Stripe link.</li>
+        <li>Click it. We generate a fresh Stripe payment link, embed it in a reminder email, and queue delivery.</li>
+        <li>The button shows <strong>Sent ✓</strong> for 5 seconds (UX cooldown to avoid double-clicks). You can send again right after if needed.</li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>If the invoice's customer snapshot has no email, the button surfaces "Set a customer email on the invoice before sending a reminder." Edit the invoice to add one.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="bell">
+      <h2>In-app notifications (the bell)</h2>
+      <p>Top-right of the topbar. Shows a red badge with your unread count (<code>9+</code> for double digits).</p>
+      <ul>
+        <li><strong>Polled every 30 seconds</strong> for unread count — no need to refresh the page.</li>
+        <li>Click to open the dropdown — list loads on open (not while closed, to save bandwidth).</li>
+        <li>Click any notification to mark it read AND navigate to the linked entity (e.g. an invoice detail page).</li>
+        <li><strong>Mark all as read</strong> button at the bottom of the dropdown clears the badge in one click.</li>
+      </ul>
+      <p>Today's only producer is "<strong>Invoice paid</strong>" — fans out to every OWNER + ADMIN of your tenant when an invoice flips to PAID (manual or via Stripe webhook). MEMBERs don't receive payment notifications.</p>
+      <div class="callout tip">
+        <span class="ico">!</span>
+        <p>To stop getting these, flip <strong>In-app</strong> off for "Invoice paid" in <a href="#notifications-prefs">notification preferences</a>.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="audit">
+      <h2>Audit log <span class="badge admin">Admin+</span></h2>
+      <p>Sidebar → <strong>Audit log</strong> (under the <em>Setup</em> section, only visible if you're OWNER or ADMIN).</p>
+      <p>Records who-did-what across the money side of the app:</p>
+      <ul>
+        <li>Invoice <strong>UPDATED</strong> — captures field-level diffs (notes, due date, customer snapshot, totals…).</li>
+        <li>Invoice <strong>SENT</strong> / <strong>CANCELLED</strong> / <strong>DELETED</strong>.</li>
+        <li>Payment <strong>RECORDED</strong> — manual entries show the user; Stripe webhook payments show "Stripe (webhook)" with the externalId on the metadata.</li>
+      </ul>
+      <h3>Filter</h3>
+      <p>Use the filter bar above the table:</p>
+      <ul>
+        <li><strong>Actor dropdown</strong> — narrow to one person's activity.</li>
+        <li><strong>Entity type</strong> — Invoice or Payment.</li>
+        <li><strong>Reset</strong> — clear filters.</li>
+      </ul>
+      <h3>View diff</h3>
+      <p>Rows with a <strong>View diff</strong> button show field-by-field <em>From / To</em> in a modal — useful for "what did the user change about this invoice last Thursday?". Esc or click-outside closes.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="trash">
+      <h2>Trash &amp; restore <span class="badge admin">Admin+</span></h2>
+      <p>Leads, contacts, and deals are <strong>soft-deleted</strong>: deleting hides the row but keeps it in the database. Admins can review the trash and restore.</p>
+      <h3>Where</h3>
+      <p>On the Leads, Contacts, or Deals list pages, find the <strong>Show deleted</strong> toggle (visible only to OWNER / ADMIN — bottom of the filters card on Leads &amp; Contacts; in the filter row on Deals).</p>
+      <h3>Restore</h3>
+      <ol class="steps">
+        <li>Flip <strong>Show deleted</strong> ON. Deleted rows reappear with strikethrough text and a red "Deleted" badge.</li>
+        <li>Click the <strong>Restore</strong> button on the row.</li>
+        <li>Confirm "Restore this lead/contact/deal?" in the prompt.</li>
+        <li>The row is back to active state and visible in normal lists.</li>
+      </ol>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Restore is idempotent — restoring an already-active row is a harmless no-op. There's no "permanent delete" in the UI; soft-delete is the only delete today.</p>
+      </div>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Restoring a deal does <strong>not</strong> auto-restore deleted contacts it links to. If the contact is in trash too, restore it separately.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="platform-admin">
+      <h2>Platform admin <span class="badge platform">Platform admin</span></h2>
+      <p>A separate identity for the platform operator (you running the SaaS). It can see and act on all tenants. Tenant tokens cannot reach this realm and vice-versa.</p>
+      <h3>Bootstrap</h3>
+      <p>The first platform admin is created automatically on API boot if <code>PLATFORM_ADMIN_BOOTSTRAP_EMAIL</code> + <code>PLATFORM_ADMIN_BOOTSTRAP_PASSWORD</code> env vars are set AND no platform admins exist yet. After that the bootstrap is a no-op.</p>
+      <h3>Login</h3>
+      <p>Open <span class="path">/admin/login</span>, sign in with the bootstrap credentials. You'll land in the Tenants list.</p>
+      <h3>Manage tenants</h3>
+      <ul>
+        <li><strong>List</strong> — all tenants on the platform with their owner email + member count.</li>
+        <li><strong>Detail</strong> — drill into a tenant to see its members and current status.</li>
+        <li><strong>Suspend</strong> — flips <code>suspendedAt</code> on the tenant. Members of a suspended tenant get <code>403 ACCOUNT_SUSPENDED</code> on login.</li>
+        <li><strong>Reactivate</strong> — clears <code>suspendedAt</code>. Members can log in again.</li>
+      </ul>
+      <div class="callout danger">
+        <span class="ico">!</span>
+        <p>Suspending a tenant is <strong>not</strong> a delete — data stays. Use it as a billing/compliance hammer; reactivate when resolved.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="shortcuts">
+      <h2>Tips &amp; shortcuts</h2>
+      <ul>
+        <li><strong>Sidebar collapse</strong> — click the chevron at the bottom of the sidebar to toggle between full (w-64) and icon-only on desktop.</li>
+        <li><strong>Tenant title</strong> — your tenant name + logo appear in the browser tab and favicon when signed in.</li>
+        <li><strong>Toasts</strong> — every async action (save, send, delete, restore) shows a brief toast in the top-right. Errors stay 6s, success 3s.</li>
+        <li><strong>Same-tab Stripe</strong> — clicking <em>Stripe payment link</em> redirects in the same tab so your auth session survives the round trip.</li>
+        <li><strong>Sequential invoice numbers</strong> — auto-assigned per tenant per year on create. You'll see them as <code>INV-YYYY-NNNN</code>.</li>
+        <li><strong>Money is always paise/cents</strong> — the API uses BigInt under the hood; the UI formats to ₹ for INR. Don't try to enter decimals.</li>
+      </ul>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  CRM + Invoice SaaS — User Manual · India · INR · IST
+</footer>
+
+</body>
+</html>

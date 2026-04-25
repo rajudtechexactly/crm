@@ -8,6 +8,10 @@ import {
   stopEmailWorker,
 } from "./shared/email/EmailWorker.js";
 import {
+  startSmsWorker,
+  stopSmsWorker,
+} from "./shared/sms/SmsWorker.js";
+import {
   startOverdueScheduler,
   stopOverdueScheduler,
 } from "./modules/invoices/overdue.js";
@@ -18,6 +22,7 @@ const app = createApp();
 const server = app.listen(config.apiPort, () => {
   logger.info({ port: config.apiPort, env: config.env }, "API listening");
   startEmailWorker();
+  startSmsWorker();
   startOverdueScheduler();
   bootstrapPlatformAdmin().catch((err) =>
     logger.error({ err }, "platform admin bootstrap failed"),
@@ -27,6 +32,7 @@ const server = app.listen(config.apiPort, () => {
 function shutdown(signal: string): void {
   logger.info({ signal }, "Shutting down");
   stopEmailWorker();
+  stopSmsWorker();
   stopOverdueScheduler();
   server.close(async () => {
     await closeDb();

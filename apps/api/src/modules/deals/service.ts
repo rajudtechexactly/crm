@@ -10,6 +10,7 @@ import type {
   PaginatedDeals,
 } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
+import { runIncludeDeleted } from "../../shared/softDelete.js";
 import { AppError, Errors } from "../../shared/errors.js";
 import { weight } from "./forecast.js";
 import * as invoiceService from "../invoices/service.js";
@@ -56,6 +57,8 @@ function toListItem(row: DealRow): DealListItem {
     actualCloseDate: row.actualCloseDate
       ? row.actualCloseDate.toISOString().slice(0, 10)
       : null,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    deletedByUserId: row.deletedByUserId,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -336,13 +339,34 @@ export async function update(
   return loadDetail(ctx, id);
 }
 
-export async function remove(_ctx: Ctx, id: string): Promise<void> {
+/// Story 10.2 — soft delete. See leads/service.ts for the full reasoning.
+export async function remove(ctx: Ctx, id: string): Promise<void> {
   const existing = await prisma().deal.findFirst({
     where: { id },
     select: { id: true },
   });
   if (!existing) throw Errors.notFound("Deal not found");
-  await prisma().deal.delete({ where: { id } });
+  await prisma().deal.update({
+    where: { id: existing.id },
+    data: { deletedAt: new Date(), deletedByUserId: ctx.userId },
+  });
+}
+
+export async function restore(ctx: Ctx, id: string): Promise<DealDetail> {
+  await runIncludeDeleted(async () => {
+    const existing = await prisma().deal.findFirst({
+      where: { id },
+      select: { id: true, deletedAt: true },
+    });
+    if (!existing) throw Errors.notFound("Deal not found");
+    if (existing.deletedAt !== null) {
+      await prisma().deal.update({
+        where: { id: existing.id },
+        data: { deletedAt: null, deletedByUserId: null },
+      });
+    }
+  });
+  return loadDetail(ctx, id);
 }
 
 const DEFAULT_INVOICE_TAX_RATE_PCT = 18;

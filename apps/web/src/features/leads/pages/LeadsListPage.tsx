@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
-import { Inbox, Plus, Upload } from "lucide-react";
+import { Inbox, Plus, RotateCcw, Upload } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
 import { Pagination } from "@/shared/ui/Pagination";
+import { Switch } from "@/shared/ui/Switch";
 import { LeadFilters } from "../components/LeadFilters";
 import { CreateLeadDialog } from "../components/CreateLeadDialog";
 import { ImportLeadsDialog } from "../components/ImportLeadsDialog";
@@ -10,7 +12,10 @@ import { LeadDrawer } from "../components/LeadDrawer";
 import { StatusPill } from "../components/StatusPill";
 import { AssigneeChip } from "../components/AssigneeChip";
 import { useLeads, type LeadsQuery } from "../api/useLeads";
+import { useRestoreLead } from "../api/useRestoreLead";
 import { useBranding } from "@/shared/branding/useBranding";
+import { useCurrentRole } from "@/shared/auth/useRole";
+import { ApiClientError } from "@/shared/api/client";
 import type { LeadStatus } from "@crm/shared-types";
 
 const PAGE_SIZE = 20;
@@ -33,6 +38,10 @@ export function LeadsListPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [openLeadId, setOpenLeadId] = useState<string | null>(null);
+  const [showDeleted, setShowDeleted] = useState(false);
+
+  const role = useCurrentRole();
+  const isAdmin = role === "OWNER" || role === "ADMIN";
 
   const query: LeadsQuery = useMemo(
     () => ({
@@ -43,14 +52,29 @@ export function LeadsListPage() {
       assigneeId: assignee || undefined,
       sort: "createdAt",
       order: "desc",
+      includeDeleted: showDeleted,
     }),
-    [page, q, status, assignee],
+    [page, q, status, assignee, showDeleted],
   );
 
   const { data, isLoading, isFetching, isError } = useLeads(query);
+  const restore = useRestoreLead();
 
   const rows = data?.rows ?? [];
   const meta = data?.meta;
+
+  async function onRestore(id: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    if (!window.confirm("Restore this lead?")) return;
+    try {
+      await restore.mutateAsync(id);
+      toast.success("Lead restored");
+    } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : "Couldn't restore lead";
+      toast.error(msg);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-6 py-8">
@@ -90,6 +114,19 @@ export function LeadsListPage() {
             setPage(1);
           }}
         />
+        {isAdmin && (
+          <div className="mt-3 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs text-slate-500">Show deleted</span>
+            <Switch
+              checked={showDeleted}
+              onCheckedChange={(v) => {
+                setShowDeleted(v);
+                setPage(1);
+              }}
+              aria-label="Show deleted leads"
+            />
+          </div>
+        )}
       </Card>
 
       <Card className="overflow-hidden p-0">
@@ -133,43 +170,75 @@ export function LeadsListPage() {
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Assignee</th>
                   <th className="px-4 py-3 font-medium">Created</th>
+                  {showDeleted && <th className="px-4 py-3 text-right font-medium">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((row) => (
-                  <tr
-                    key={row.id}
-                    onClick={() => setOpenLeadId(row.id)}
-                    className="cursor-pointer transition-colors hover:bg-slate-50"
-                  >
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{row.name}</div>
-                      {row.company && (
-                        <div className="text-xs text-slate-500">
-                          {row.company}
+                {rows.map((row) => {
+                  const isDeleted = row.deletedAt !== null;
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={() => !isDeleted && setOpenLeadId(row.id)}
+                      className={`transition-colors ${
+                        isDeleted
+                          ? "bg-slate-50/40 text-slate-400"
+                          : "cursor-pointer hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className={`font-medium ${isDeleted ? "text-slate-400 line-through" : "text-slate-900"}`}>
+                          {row.name}
                         </div>
+                        {row.company && (
+                          <div className="text-xs text-slate-500">
+                            {row.company}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">
+                        <div className="truncate">{row.email ?? "—"}</div>
+                        <div className="text-xs text-slate-400">
+                          {row.phone ?? "—"}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        {isDeleted ? (
+                          <span className="inline-flex rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+                            Deleted
+                          </span>
+                        ) : (
+                          <StatusPill status={row.status} />
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        <AssigneeChip
+                          name={row.assignee?.name ?? null}
+                          email={row.assignee?.email ?? null}
+                        />
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {formatDate(row.createdAt)}
+                      </td>
+                      {showDeleted && (
+                        <td className="px-4 py-3 text-right">
+                          {isDeleted && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={(e) => onRestore(row.id, e)}
+                              disabled={restore.isPending}
+                            >
+                              <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                              Restore
+                            </Button>
+                          )}
+                        </td>
                       )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      <div className="truncate">{row.email ?? "—"}</div>
-                      <div className="text-xs text-slate-400">
-                        {row.phone ?? "—"}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusPill status={row.status} />
-                    </td>
-                    <td className="px-4 py-3">
-                      <AssigneeChip
-                        name={row.assignee?.name ?? null}
-                        email={row.assignee?.email ?? null}
-                      />
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500">
-                      {formatDate(row.createdAt)}
-                    </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             {meta && (

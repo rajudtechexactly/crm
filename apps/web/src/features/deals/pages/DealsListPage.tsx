@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Plus, Search, TrendingUp } from "lucide-react";
+import { Plus, RotateCcw, Search, TrendingUp } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
 import { FieldInput } from "@/shared/ui/FieldInput";
 import { Pagination } from "@/shared/ui/Pagination";
 import { Select } from "@/shared/ui/Select";
+import { Switch } from "@/shared/ui/Switch";
 import { useBranding } from "@/shared/branding/useBranding";
+import { useCurrentRole } from "@/shared/auth/useRole";
+import { ApiClientError } from "@/shared/api/client";
 import { useDeals } from "../api/useDeals";
 import { useDealStages } from "../api/useDealStages";
+import { useRestoreDeal } from "../api/useRestoreDeal";
 import { StagePill } from "../components/StagePill";
 import { KanbanBoard } from "../components/KanbanBoard";
 import { ViewToggle, type DealsView } from "../components/ViewToggle";
@@ -44,12 +49,16 @@ export function DealsListPage() {
   const [debounced, setDebounced] = useState("");
   const [stageId, setStageId] = useState<string>("");
   const [status, setStatus] = useState<DealStatus | "">("");
+  const [showDeleted, setShowDeleted] = useState(false);
+
+  const role = useCurrentRole();
+  const isAdmin = role === "OWNER" || role === "ADMIN";
 
   useEffect(() => {
     const id = setTimeout(() => setDebounced(search.trim()), 300);
     return () => clearTimeout(id);
   }, [search]);
-  useEffect(() => setPage(1), [debounced, stageId, status]);
+  useEffect(() => setPage(1), [debounced, stageId, status, showDeleted]);
 
   const { data: stages } = useDealStages();
   const query: DealListQuery = useMemo(
@@ -59,13 +68,27 @@ export function DealsListPage() {
       ...(debounced ? { q: debounced } : {}),
       ...(stageId ? { stageId } : {}),
       ...(status ? { status: status as DealStatus } : {}),
+      includeDeleted: showDeleted,
     }),
-    [page, debounced, stageId, status],
+    [page, debounced, stageId, status, showDeleted],
   );
   // The table view fetches a paginated slice; the kanban view fetches its own
   // (unpaginated, capped at 100) inside <KanbanBoard>. They don't share the
   // same query key on purpose — the board ignores filters.
   const { data, isLoading, isError } = useDeals(query);
+  const restore = useRestoreDeal();
+
+  async function onRestore(id: string) {
+    if (!window.confirm("Restore this deal?")) return;
+    try {
+      await restore.mutateAsync(id);
+      toast.success("Deal restored");
+    } catch (err) {
+      toast.error(
+        err instanceof ApiClientError ? err.message : "Couldn't restore deal",
+      );
+    }
+  }
 
   const rows = data?.rows ?? [];
   const total = data?.meta.total ?? 0;
@@ -157,6 +180,16 @@ export function DealsListPage() {
                   </option>
                 ))}
               </Select>
+              {isAdmin && (
+                <div className="ml-auto flex items-center gap-2">
+                  <span className="text-xs text-slate-500">Show deleted</span>
+                  <Switch
+                    checked={showDeleted}
+                    onCheckedChange={setShowDeleted}
+                    aria-label="Show deleted deals"
+                  />
+                </div>
+              )}
             </div>
           </Card>
 
@@ -198,48 +231,82 @@ export function DealsListPage() {
                       <th className="px-4 py-3 font-medium">Owner</th>
                       <th className="px-4 py-3 font-medium">Contact</th>
                       <th className="px-4 py-3 font-medium">Expected close</th>
+                      {showDeleted && <th className="px-4 py-3 text-right font-medium">Actions</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {rows.map((d) => (
-                      <tr
-                        key={d.id}
-                        className="transition-colors hover:bg-slate-50"
-                      >
-                        <td className="px-4 py-3">
-                          <Link
-                            to={`/deals/${d.id}`}
-                            className="font-medium text-slate-900 hover:text-brand-700"
-                          >
-                            {d.title}
-                          </Link>
-                        </td>
-                        <td className="px-4 py-3">
-                          <StagePill
-                            stage={{
-                              name: d.stageName,
-                              position: 0,
-                              probability: d.stageProbability,
-                              isWon: d.status === "WON",
-                              isLost: d.status === "LOST",
-                            }}
-                          />
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
-                          {formatCents(d.valueCents, d.currency)}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-slate-700">
-                          {formatCents(d.weightedValueCents, d.currency)}
-                        </td>
-                        <td className="px-4 py-3 text-slate-700">
-                          {d.ownerName ?? d.ownerEmail}
-                        </td>
-                        <td className="px-4 py-3 text-slate-700">{d.contactName}</td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {formatDate(d.expectedCloseDate)}
-                        </td>
-                      </tr>
-                    ))}
+                    {rows.map((d) => {
+                      const isDeleted = d.deletedAt !== null;
+                      return (
+                        <tr
+                          key={d.id}
+                          className={`transition-colors ${
+                            isDeleted ? "bg-slate-50/40 text-slate-400" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <td className="px-4 py-3">
+                            {isDeleted ? (
+                              <span className="font-medium text-slate-400 line-through">
+                                {d.title}
+                              </span>
+                            ) : (
+                              <Link
+                                to={`/deals/${d.id}`}
+                                className="font-medium text-slate-900 hover:text-brand-700"
+                              >
+                                {d.title}
+                              </Link>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            {isDeleted ? (
+                              <span className="inline-flex rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+                                Deleted
+                              </span>
+                            ) : (
+                              <StagePill
+                                stage={{
+                                  name: d.stageName,
+                                  position: 0,
+                                  probability: d.stageProbability,
+                                  isWon: d.status === "WON",
+                                  isLost: d.status === "LOST",
+                                }}
+                              />
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-slate-900">
+                            {formatCents(d.valueCents, d.currency)}
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-slate-700">
+                            {formatCents(d.weightedValueCents, d.currency)}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">
+                            {d.ownerName ?? d.ownerEmail}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">{d.contactName}</td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {formatDate(d.expectedCloseDate)}
+                          </td>
+                          {showDeleted && (
+                            <td className="px-4 py-3 text-right">
+                              {isDeleted && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => onRestore(d.id)}
+                                  disabled={restore.isPending}
+                                >
+                                  <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                                  Restore
+                                </Button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
-import { Contact2, Link2, Plus, Search } from "lucide-react";
+import { Contact2, Link2, Plus, RotateCcw, Search } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/shared/ui/Button";
 import { Card } from "@/shared/ui/Card";
 import { FieldInput } from "@/shared/ui/FieldInput";
 import { Pagination } from "@/shared/ui/Pagination";
+import { Switch } from "@/shared/ui/Switch";
 import { useBranding } from "@/shared/branding/useBranding";
+import { useCurrentRole } from "@/shared/auth/useRole";
+import { ApiClientError } from "@/shared/api/client";
 import { CreateContactDialog } from "../components/CreateContactDialog";
 import { ContactDrawer } from "../components/ContactDrawer";
 import { useContacts, type ContactsQuery } from "../api/useContacts";
+import { useRestoreContact } from "../api/useRestoreContact";
 
 const PAGE_SIZE = 20;
 
@@ -25,6 +30,10 @@ export function ContactsListPage() {
   const [q, setQ] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [openContactId, setOpenContactId] = useState<string | null>(null);
+  const [showDeleted, setShowDeleted] = useState(false);
+
+  const role = useCurrentRole();
+  const isAdmin = role === "OWNER" || role === "ADMIN";
 
   const query: ContactsQuery = useMemo(
     () => ({
@@ -33,13 +42,28 @@ export function ContactsListPage() {
       q: q.trim() || undefined,
       sort: "createdAt",
       order: "desc",
+      includeDeleted: showDeleted,
     }),
-    [page, q],
+    [page, q, showDeleted],
   );
 
   const { data, isLoading, isFetching, isError } = useContacts(query);
+  const restore = useRestoreContact();
   const rows = data?.rows ?? [];
   const meta = data?.meta;
+
+  async function onRestore(id: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    if (!window.confirm("Restore this contact?")) return;
+    try {
+      await restore.mutateAsync(id);
+      toast.success("Contact restored");
+    } catch (err) {
+      toast.error(
+        err instanceof ApiClientError ? err.message : "Couldn't restore contact",
+      );
+    }
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-6 py-8">
@@ -74,6 +98,19 @@ export function ContactsListPage() {
             }}
           />
         </div>
+        {isAdmin && (
+          <div className="mt-3 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs text-slate-500">Show deleted</span>
+            <Switch
+              checked={showDeleted}
+              onCheckedChange={(v) => {
+                setShowDeleted(v);
+                setPage(1);
+              }}
+              aria-label="Show deleted contacts"
+            />
+          </div>
+        )}
       </Card>
 
       <Card className="overflow-hidden p-0">
@@ -114,42 +151,66 @@ export function ContactsListPage() {
                   <th className="px-4 py-3 font-medium">Company</th>
                   <th className="px-4 py-3 font-medium">From lead</th>
                   <th className="px-4 py-3 font-medium">Created</th>
+                  {showDeleted && <th className="px-4 py-3 text-right font-medium">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((row) => (
-                  <tr
-                    key={row.id}
-                    onClick={() => setOpenContactId(row.id)}
-                    className="cursor-pointer transition-colors hover:bg-slate-50"
-                  >
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {row.name}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      <div className="truncate">{row.email ?? "—"}</div>
-                      <div className="text-xs text-slate-400">
-                        {row.phone ?? "—"}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {row.company ?? "—"}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500">
-                      {row.leadId ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Link2 className="h-3 w-3" />
-                          Yes
-                        </span>
-                      ) : (
-                        "—"
+                {rows.map((row) => {
+                  const isDeleted = row.deletedAt !== null;
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={() => !isDeleted && setOpenContactId(row.id)}
+                      className={`transition-colors ${
+                        isDeleted
+                          ? "bg-slate-50/40 text-slate-400"
+                          : "cursor-pointer hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className={`px-4 py-3 font-medium ${isDeleted ? "text-slate-400 line-through" : "text-slate-900"}`}>
+                        {row.name}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">
+                        <div className="truncate">{row.email ?? "—"}</div>
+                        <div className="text-xs text-slate-400">
+                          {row.phone ?? "—"}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {row.company ?? "—"}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {row.leadId ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Link2 className="h-3 w-3" />
+                            Yes
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-500">
+                        {formatDate(row.createdAt)}
+                      </td>
+                      {showDeleted && (
+                        <td className="px-4 py-3 text-right">
+                          {isDeleted && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={(e) => onRestore(row.id, e)}
+                              disabled={restore.isPending}
+                            >
+                              <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                              Restore
+                            </Button>
+                          )}
+                        </td>
                       )}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500">
-                      {formatDate(row.createdAt)}
-                    </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             {meta && (

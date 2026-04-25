@@ -333,7 +333,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 9: Notifications (Email + SMS)
 
-### Story 9.1 + 9.2 — Email Service Abstraction + Templates
+### Story 9.1 + 9.2 — Email Service Abstraction + Templates (✅ Done!)
 **Description:** `EmailService` interface with a SendGrid/SES adapter, plus the initial template set (verify, reset, invite, invoice-sent, reminder) using HBS or MJML. Service is unusable without templates, so they ship together.
 **Acceptance Criteria:**
 - Given a template name + payload, When called, Then the email is rendered + sent.
@@ -345,7 +345,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.3 — SMS Service (MSG91 / Twilio)
+### Story 9.3 — SMS Service (MSG91 / Twilio) (✅ Done!)
 **Description:** `SmsService` with India-first provider (MSG91); send templated SMS.
 **Acceptance Criteria:**
 - Given an Indian phone number, When SMS is sent, Then provider returns delivered status.
@@ -355,7 +355,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.4 — In-App Notification Center
+### Story 9.4 — In-App Notification Center (✅ Done!)
 **Description:** Bell icon in UI shows unread notifications (polling every 30s in Phase 2; WS in Phase 3).
 **Acceptance Criteria:**
 - Given a new notification, When created server-side, Then it appears in the user's bell within 30s.
@@ -365,7 +365,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.5 — Notification Preferences per User
+### Story 9.5 — Notification Preferences per User (✅ Done!)
 **Description:** User toggles email/SMS/in-app per event type.
 **Acceptance Criteria:**
 - Given a user disables email for "invoice paid", When the event fires, Then no email is sent (in-app still shown).
@@ -376,7 +376,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ## EPIC 10: System Refinements (Phase 2)
 
-### Story 10.1 — Audit Log for Sensitive Actions
+### Story 10.1 — Audit Log for Sensitive Actions (✅ Done!)
 **Description:** Log who did what (user, action, entity, before/after) for invoices, payments, role changes.
 **Acceptance Criteria:**
 - Given an invoice is updated, When saved, Then an audit row is inserted with diff.
@@ -386,7 +386,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 10.2 — Soft Delete Across CRM Entities
+### Story 10.2 — Soft Delete Across CRM Entities (✅ Done!)
 **Description:** Replace hard delete with `deleted_at`; default queries exclude soft-deleted rows.
 **Acceptance Criteria:**
 - Given a deleted lead, When the list is queried, Then the lead is excluded.

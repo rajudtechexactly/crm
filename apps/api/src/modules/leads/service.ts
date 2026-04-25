@@ -7,6 +7,7 @@ import type {
   LeadUpdateInput,
 } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
+import { runIncludeDeleted } from "../../shared/softDelete.js";
 // Cross-tenant lookup: assignee/createdBy validation needs to confirm a user
 // row belongs to the *caller's* tenant. The User model is intentionally NOT in
 // TENANT_SCOPED_MODELS, so the extended client wouldn't auto-scope it — we use
@@ -36,6 +37,8 @@ function toDto(row: RowWithIncludes): LeadListItem {
     createdByUserId: row.createdByUserId,
     convertedContactId: row.convertedContactId,
     notes: row.notes,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    deletedByUserId: row.deletedByUserId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     assignee: row.assignee
@@ -191,13 +194,45 @@ export async function update(
   return toDto(row);
 }
 
-export async function remove(_ctx: Ctx, id: string): Promise<void> {
+/// Story 10.2 — soft delete. Stamps `deletedAt` + `deletedByUserId`. The
+/// extension auto-filter then hides this row from every default query. Use
+/// the restore endpoint to bring it back.
+export async function remove(ctx: Ctx, id: string): Promise<void> {
   const existing = await prisma().lead.findFirst({
     where: { id },
     select: { id: true },
   });
   if (!existing) throw Errors.notFound("Lead not found");
-  await prisma().lead.delete({ where: { id: existing.id } });
+  await prisma().lead.update({
+    where: { id: existing.id },
+    data: { deletedAt: new Date(), deletedByUserId: ctx.userId },
+  });
+}
+
+/// Story 10.2 — restore a soft-deleted lead. Idempotent: restoring a
+/// non-deleted row returns the row unchanged. Uses `runIncludeDeleted` so the
+/// find/update can reach a row that's hidden from the default scope.
+export async function restore(_ctx: Ctx, id: string): Promise<LeadListItem> {
+  const row = await runIncludeDeleted(async () => {
+    const existing = await prisma().lead.findFirst({
+      where: { id },
+      select: { id: true, deletedAt: true },
+    });
+    if (!existing) throw Errors.notFound("Lead not found");
+    if (existing.deletedAt === null) {
+      const current = await prisma().lead.findFirst({
+        where: { id },
+        include: LEAD_INCLUDE,
+      });
+      return current!;
+    }
+    return prisma().lead.update({
+      where: { id: existing.id },
+      data: { deletedAt: null, deletedByUserId: null },
+      include: LEAD_INCLUDE,
+    });
+  });
+  return toDto(row);
 }
 
 /**

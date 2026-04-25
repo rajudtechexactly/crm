@@ -30,6 +30,12 @@ enum EmailOutboxStatus {
   FAILED
 }
 
+enum SmsOutboxStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
 enum LeadActivityType {
   NOTE
   CALL
@@ -68,6 +74,26 @@ enum PaymentStatus {
   REFUNDED
 }
 
+enum NotificationType {
+  INVOICE_PAID
+  // Future: INVOICE_OVERDUE, PAYMENT_RECEIVED, LEAD_ASSIGNED, ...
+}
+
+enum AuditAction {
+  UPDATED
+  SENT
+  CANCELLED
+  DELETED
+  RECORDED
+  ROLE_CHANGED
+}
+
+enum AuditEntity {
+  INVOICE
+  PAYMENT
+  USER
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -93,6 +119,9 @@ model Tenant {
   deals           Deal[]
   dealStageHistory DealStageHistory[]
   payments        Payment[]
+  notifications   Notification[]
+  notificationPreferences NotificationPreference[]
+  auditLog        AuditLog[]
 
   @@map("tenants")
 }
@@ -123,6 +152,14 @@ model User {
   dealsCreated          Deal[]                    @relation("dealCreatedBy")
   dealStageHistory      DealStageHistory[]        @relation("dealStageMovedBy")
   paymentsRecorded      Payment[]                 @relation("paymentRecordedBy")
+  notifications         Notification[]
+  notificationPreferences NotificationPreference[]
+  auditLogActions       AuditLog[]                @relation("auditActor")
+  // Story 10.2 — soft-delete audit trail. SetNull on FK so removing a user
+  // doesn't vacuum the "deleted by" pointer on rows they soft-deleted.
+  leadsDeleted          Lead[]                    @relation("leadDeletedBy")
+  contactsDeleted       Contact[]                 @relation("contactDeletedBy")
+  dealsDeleted          Deal[]                    @relation("dealDeletedBy")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -176,12 +213,18 @@ model Lead {
   createdByUserId     String     @map("created_by_user_id") @db.Uuid
   convertedContactId  String?    @unique @map("converted_contact_id") @db.Uuid
   notes               String?
+  // Story 10.2 — soft delete. Default queries filter out via Prisma extension
+  // unless wrapped in `runIncludeDeleted`. `deletedByUserId` populates the
+  // trash UI's "deleted by" cell.
+  deletedAt           DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId     String?    @map("deleted_by_user_id") @db.Uuid
   createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   assignee          User?    @relation("leadAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   createdBy         User     @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy         User?    @relation("leadDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   convertedContact  Contact? @relation("convertedFromLead", fields: [convertedContactId], references: [id], onDelete: SetNull)
   activities        LeadActivity[]
   deals             Deal[]
@@ -190,6 +233,7 @@ model Lead {
   @@index([tenantId, assigneeId])
   @@index([tenantId, name])
   @@index([tenantId, email])
+  @@index([tenantId, deletedAt])
   @@map("leads")
 }
 
@@ -203,11 +247,15 @@ model Contact {
   leadId          String?  @map("lead_id") @db.Uuid
   createdByUserId String   @map("created_by_user_id") @db.Uuid
   notes           String?
+  // Story 10.2 — soft delete (see Lead model).
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId String?   @map("deleted_by_user_id") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   createdBy      User   @relation("contactCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy      User?  @relation("contactDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   // Reverse side of `Lead.convertedContact` — unique 1:1 link.
   convertedLead  Lead?  @relation("convertedFromLead")
   deals          Deal[]
@@ -215,6 +263,7 @@ model Contact {
   @@index([tenantId, name])
   @@index([tenantId, email])
   @@index([tenantId, leadId])
+  @@index([tenantId, deletedAt])
   @@map("contacts")
 }
 
@@ -240,6 +289,111 @@ model EmailOutbox {
 
   @@index([status, nextAttemptAt])
   @@map("email_outbox")
+}
+
+/// Story 9.3 — transactional outbox for SMS delivery. Mirror of EmailOutbox
+/// against `sms_outbox`. Same poll/claim/backoff semantics; SmsWorker handles
+/// provider routing (`+91` → MSG91, else → Twilio with a warning log) inside
+/// the transport. Separate table, not a discriminator on email_outbox, because
+/// content shape differs (no attachments, no HTML) and the worker code paths
+/// are clearer kept apart.
+model SmsOutbox {
+  id            String          @id @default(uuid()) @db.Uuid
+  template      String
+  toAddress     String          @map("to_address")
+  payload       Json
+  status        SmsOutboxStatus @default(PENDING)
+  attempts      Int             @default(0)
+  maxAttempts   Int             @default(5) @map("max_attempts")
+  lastError     String?         @map("last_error")
+  nextAttemptAt DateTime        @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  sentAt        DateTime?       @map("sent_at") @db.Timestamptz(6)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@map("sms_outbox")
+}
+
+/// Story 9.4 — in-app notification center. One row per (tenant, user, event)
+/// — fan-out producers (e.g. invoice → PAID notifies all OWNER+ADMIN of the
+/// tenant) write N rows. Read path is the hot path: bell badge polls
+/// `count(*) WHERE userId = $1 AND readAt IS NULL` every 30s, so the schema
+/// stays flat with `(tenantId, userId, readAt)` and `(tenantId, userId,
+/// createdAt DESC)` indexes.
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  tenantId  String           @map("tenant_id") @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  type      NotificationType
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, userId, createdAt(sort: Desc)])
+  @@index([tenantId, userId, readAt])
+  @@map("notifications")
+}
+
+/// Story 9.5 — per-user notification preferences. One row per (user, eventType)
+/// with three boolean columns. Missing row = all channels enabled (opt-out
+/// model — never silently mute existing users when this story ships).
+/// Producer-side gate (in notifications/service.ts) bulk-loads prefs and skips
+/// in-app row creation / email enqueue per-recipient based on the columns.
+model NotificationPreference {
+  id           String           @id @default(uuid()) @db.Uuid
+  tenantId     String           @map("tenant_id") @db.Uuid
+  userId       String           @map("user_id") @db.Uuid
+  eventType    NotificationType @map("event_type")
+  emailEnabled Boolean          @default(true) @map("email_enabled")
+  smsEnabled   Boolean          @default(true) @map("sms_enabled")
+  inAppEnabled Boolean          @default(true) @map("in_app_enabled")
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventType])
+  @@map("notification_preferences")
+}
+
+/// Story 10.1 — generic who-did-what audit log. Covers invoices broadly + the
+/// payment record event today; ROLE_CHANGED is reserved for the day a user
+/// role-edit endpoint lands. Diff captures only changed fields (`{ field:
+/// { from, to } }`) — full before/after snapshots would balloon row size for
+/// little auditor value. The narrow `invoice_audit_log` table from Story 4.x
+/// keeps firing for `EDITED_AFTER_SENT` (back-compat); the new audit FE reads
+/// only this generic table.
+model AuditLog {
+  id          String      @id @default(uuid()) @db.Uuid
+  tenantId    String      @map("tenant_id") @db.Uuid
+  /// Null when no human actor (e.g. Stripe webhook fan-in). The metadata
+  /// JSON captures provider details so the UI can render "Stripe (webhook)".
+  actorUserId String?     @map("actor_user_id") @db.Uuid
+  /// Snapshotted at write time so a later role change doesn't rewrite history.
+  actorRole   Role?       @map("actor_role")
+  action      AuditAction
+  entityType  AuditEntity @map("entity_type")
+  entityId    String      @map("entity_id") @db.Uuid
+  diff        Json?
+  metadata    Json?
+  createdAt   DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// SetNull (not Cascade): removing a user from the tenant must NOT vacuum
+  /// their audit history. The list UI renders "Removed user" when null.
+  actor  User?  @relation("auditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, actorUserId, createdAt(sort: Desc)])
+  @@index([tenantId, entityType, entityId, createdAt(sort: Desc)])
+  @@map("audit_log")
 }
 
 model LeadActivity {
@@ -425,6 +579,9 @@ model Deal {
   /// stage's `is_won`/`is_lost` flag at the moment of transition.
   status             DealStatus @default(OPEN)
   createdByUserId    String     @map("created_by_user_id") @db.Uuid
+  // Story 10.2 — soft delete (see Lead model).
+  deletedAt          DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId    String?    @map("deleted_by_user_id") @db.Uuid
   createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -434,11 +591,13 @@ model Deal {
   lead       Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
   owner      User               @relation("dealOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
   createdBy  User               @relation("dealCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy  User?              @relation("dealDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   history    DealStageHistory[]
 
   @@index([tenantId, status, stageId])
   @@index([tenantId, contactId])
   @@index([tenantId, ownerUserId])
+  @@index([tenantId, deletedAt])
   @@map("deals")
 }
 
