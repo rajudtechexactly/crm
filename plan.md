@@ -26,152 +26,173 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `9.4` · **Epic:** Notifications (Email + SMS) · **Priority / Points:** `P1 | 5`
-**Title:** In-App Notification Center — bell icon in topbar polls unread count every 30s; click marks read
-**Description:** Bell icon in UI shows unread notifications (polling every 30s in Phase 2; WS in Phase 3).
+**Jira ID:** `9.5` · **Epic:** Notifications (Email + SMS) · **Priority / Points:** `P2 | 3`
+**Title:** Notification Preferences per User — toggle email / SMS / in-app per event type; producers consult prefs before delivering
+**Description:** User toggles email/SMS/in-app per event type.
 **Acceptance Criteria:**
-- Given a new notification, When created server-side, Then it appears in the user's bell within 30s.
-- Given a user clicks a notification, When opened, Then it is marked as read.
+- Given a user disables email for "invoice paid", When the event fires, Then no email is sent (in-app still shown).
 
 ---
 
 ## 2. Context Check
-- **No notification scaffolding today.** No `notifications` table, no bell, no consumer that emits "something happened in the app" events. This story builds the whole vertical: schema → service → HTTP → React Query hooks → bell UI → wire ONE producer so the bell has something visible to show end-to-end.
-- **Schema — one row per (tenant, user, type, link).** Storing a single notification with a `notification_recipients` join would be cleaner for "broadcast to all admins" but adds a join + read-state-per-row complexity that P1 doesn't need. With one row per recipient, fetching "my unread count" is a flat indexed `SELECT count(*) WHERE userId = $1 AND readAt IS NULL` and "mark mine read" is a `UPDATE WHERE id = $1 AND userId = $2`. Fan-out to 5 admins = 5 rows. We pay this cost only when a producer fans out; the read path is the hot path and stays trivial.
-- **Polling, not WebSockets.** Story explicitly defers WS to Phase 3. Bell badge polls `GET /notifications/unread-count` every 30s via React Query `refetchInterval`. List inside the dropdown loads on open (not polled while open) — keeps the polling traffic to one tiny query per session.
-- **Two endpoints, not one.** `GET /notifications/unread-count` returns `{ count: number }` — cheapest possible query, runs every 30s for every logged-in user. `GET /notifications?unreadOnly=&limit=` returns the list — runs only when the dropdown opens. Splitting them keeps the 30s background poll from pulling row data the user usually doesn't look at.
-- **API surface (4 endpoints):**
-  1. `GET /notifications?unreadOnly=true|false&limit=20` (`requireTenant`) — list, ordered by `createdAt DESC`. Default `limit=20`, max 50. Tenant-scoped; user-scoped to caller (`userId = ctx.userId`) — never see other users' notifications even within the same tenant.
-  2. `GET /notifications/unread-count` (`requireTenant`) — `{ count: number }`. Same scoping.
-  3. `POST /notifications/:id/read` (`requireTenant`) — flip `readAt = now()` if currently null; idempotent (re-reading is a no-op, returns 200). 404 if not found OR not owned by caller (treat "owned by another user in same tenant" as not-found to avoid leaking existence).
-  4. `POST /notifications/read-all` (`requireTenant`) — `UPDATE notifications SET readAt = now() WHERE userId = $1 AND readAt IS NULL`. Returns `{ marked: <count> }`. UX-critical — without it, a user with 50 stale notifications can't clear the badge.
-  - **No public POST /notifications.** Notifications are produced by other modules calling the internal `notifications.create()` service, never by the UI.
-- **Producer wired in this story: invoice → PAID transition.** When `paymentsService.recordPayment()` (or the Stripe webhook handler — same code path) flips an invoice to `PAID`, fan out an `INVOICE_PAID` notification to every `OWNER` + `ADMIN` of the tenant (one row per recipient). Title `Invoice <number> paid`, body `<formattedTotal> received from <customerName>`, link `/invoices/<id>`. This is the single producer in scope; future stories can add more (e.g., overdue notifications when the daily sweep flips `OVERDUE`).
-- **Why fan out to OWNER + ADMIN, not all members.** The money side of the app is owners-and-admins territory in the existing RBAC model (admin panel, payments, invoice cancel are all OWNER/ADMIN-gated). Sales reps (MEMBER) creating leads don't need to know when their org's payments land; that's accounting's signal. If a tenant wants every member to see payment events, that's a "notification preferences" story (P3).
-- **FE shape.** `<NotificationBell />` in the topbar (next to user menu). Renders `<Bell />` icon; if `unreadCount > 0` overlays a small red badge with the count (or `9+` if >9). Click toggles a Radix `<Popover>` containing the list. Each item: 3-line max — title (semibold), one-line body (truncated with `text-ellipsis`), relative time ("2m ago" via `Intl.RelativeTimeFormat` — no `date-fns` dep, the formatter is built in). Unread items have a small dot indicator + slightly darker bg. Click an item → call `useMarkRead` mutation, then if `link` present `navigate(link)`. Footer of dropdown has "Mark all as read" button (only visible if `unreadCount > 0`). Empty state: `<BellOff />` icon + "No notifications yet."
-- **Polling cadence — 30s for unread-count only.** `useUnreadCount` uses React Query `refetchInterval: 30_000, refetchIntervalInBackground: false` (don't burn battery on background tabs). The list hook (`useNotifications`) has no `refetchInterval`; React Query refetches on `window focus` by default which covers "I switched tabs and want to see what's new". When the bell opens, list hook fires; when an item is read or "mark all" runs, both hooks invalidate so the badge updates without waiting for the next 30s tick.
-- **Idempotency + concurrency.** Two browser tabs both clicking the same notification within ms of each other → second `POST /:id/read` is a harmless no-op (the `UPDATE … WHERE readAt IS NULL` on a now-read row affects 0 rows; we still return 200). Same logic for `read-all` — the `UPDATE` is naturally idempotent. No optimistic locking needed.
-- **Tenant + user isolation.** All 4 endpoints filter by both `tenantId` (from `ctx`) AND `userId` (also from `ctx`). Adding `Notification` to `TENANT_SCOPED_MODELS` in `db.ts` handles `tenantId` auto-injection; the `userId` filter we add explicitly in the repo. Tests cover both axes (cross-tenant 404, cross-user 404).
-- **Out of scope:** WebSocket push (P3) · per-user notification preferences (P3) · notification categories with filters · "mark as unread" · notification deletion · email-as-notification (separate channel) · notifications for non-payment events (overdue, lead reassignment, etc. — future stories).
+- **What exists going in.** Story 9.4 shipped the in-app `Notification` table + bell + a single producer: when `paymentsService.recordPayment` flips an invoice to PAID, it fans out `INVOICE_PAID` rows to every OWNER+ADMIN. There is **no email producer for invoice-paid today** and no SMS producer either. The only "channel" actually delivering INVOICE_PAID is in-app.
+- **Why the AC needs us to add an email producer.** AC1 says "user disables email for invoice paid → no email is sent". For that gate to mean anything, an invoice-paid email has to exist in the first place. So this story does two things: (a) builds the preferences table + endpoints + producer-side gate, AND (b) wires a NEW `invoice-paid` email template + producer alongside the existing in-app fan-out. Otherwise the AC is vacuous.
+- **Schema — one row per (user, eventType), three boolean columns.** `notification_preferences(tenantId, userId, eventType, emailEnabled, smsEnabled, inAppEnabled)`, unique on `(userId, eventType)`. Considered: a fully normalized `(userId, eventType, channel, enabled)` shape, or a JSONB blob on `users`. The 3-boolean shape wins because (a) UI maps directly to the columns, (b) the producer's hot-path lookup is one row, (c) adding new event types just inserts new rows, no schema change. A bitfield was considered and rejected — three named columns are cheaper to read in SQL and the savings don't matter at our cardinality.
+- **Default behavior — opt-out, not opt-in.** If no preference row exists for `(userId, eventType)`, treat all three channels as `enabled = true`. This matches the existing behavior (post-9.4 every OWNER+ADMIN gets an in-app row on every paid invoice) — adding the preference layer must not silently mute anyone. The only way to disable a channel is for the user to flip a toggle, which writes the row.
+- **Allow muting all channels.** No "must keep one channel on" guard. If a user explicitly silences every channel for an event, that's their call.
+- **Event registry — `apps/api/src/shared/notifications/events.ts`.** A typed list with metadata each event supports:
+  ```ts
+  export const NOTIFICATION_EVENTS = [
+    {
+      key: "INVOICE_PAID",
+      label: "Invoice paid",
+      description: "When a customer pays one of your invoices in full.",
+      channels: ["EMAIL", "IN_APP"], // SMS deliberately omitted — no SMS producer for invoice-paid in P1
+    },
+  ] as const;
+  ```
+  - The FE renders one toggle per (event, supported channel). Channels not in the registry list don't show a toggle for that event — preferences for unsupported channels stay irrelevant.
+  - Adding a new event type is two changes: bump the `NotificationType` enum + add an entry here. The preferences table accommodates without migration.
+- **API surface (2 endpoints, both `/me`-scoped):**
+  1. `GET /me/notification-preferences` (`requireTenant`) — returns `{ events: [{ key, label, description, channels: [...], current: { email, sms, inApp } }] }`. Materializes per-event current state from the registry + the (possibly missing) DB row. Defaults to `{ email: true, sms: true, inApp: true }` for any event the user hasn't toggled.
+  2. `PATCH /me/notification-preferences/:eventType` (`requireTenant`) — body `{ email?: bool, sms?: bool, inApp?: bool }`. Upserts the row; only the fields supplied are touched. Validates `eventType` against the registry (404 unknown). Returns the row.
+  - Why not `PUT /me/notification-preferences` (full state)? PATCH-per-event maps 1:1 to the UI (each toggle is independent), keeps payloads tiny, and avoids race conditions where two tabs each PUT a stale full state.
+- **Producer-side gate — single helper, two channels.**
+  - In `notifications/service.ts::createInvoicePaid` (already exists), bulk-load all recipients' preferences for `INVOICE_PAID` in one query, then filter:
+    - In-app row written iff `inAppEnabled !== false` (default true).
+    - Email enqueued iff `emailEnabled !== false` AND `user.email` is present.
+  - SMS gate is wired in code but no SMS producer exists for INVOICE_PAID, so the `smsEnabled` column has no current effect. Documented in §7.
+- **New email template `invoice-paid`.** Subject `Invoice <number> paid — <totalFormatted>`, body greets the user by name (recipient is the OWNER/ADMIN, not the customer), explains who paid, links back to the invoice. Same `escape()` helper, same shell as `invoice-sent`. One snapshot test added to `templates.test.ts`.
+- **Transactional with the payment.** The bulk-pref-load + in-app `createMany` + email `enqueue` calls all run inside the existing payment `tx` (we already pass `tx` to `createInvoicePaid` from 9.4; `emailService().enqueue(..., { client: tx })` extends the same tx to the email outbox row). A pref-load failure rolls back the payment — preserves the 9.4 contract that the producer is atomic with the business write.
+- **Tenant + user isolation.** `NotificationPreference` joins `TENANT_SCOPED_MODELS`, so the `tenantId` auto-injection guarantees no cross-tenant lookup. The `:eventType` PATCH is scoped to `ctx.userId` from the JWT — a user can only edit their own preferences.
+- **FE shape — `Settings → Notifications` page.** New route `/settings/notifications`. Table with one row per registry event:
+  - Left column: event label + description.
+  - Right columns: one `<Switch>` per supported channel (Email / In-app currently). Toggle fires `useUpdatePreference` mutation immediately (no Save button — auto-save matches modern apps).
+  - Sonner success toast on update; error toast on failure with revert.
+  - Empty state isn't possible (registry is static + non-empty); skeleton on first load.
+- **Out of scope:** scheduling preferences ("don't notify me on weekends") · per-tenant defaults that override per-user · digest mode (one daily summary instead of per-event) · push channel · the SMS gate having any effect today (no SMS producer for invoice-paid) · adding new producers for events other than INVOICE_PAID.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ `Notification` model + `NotificationType` enum) · `packages/db/prisma/migrations/<ts>_add_notifications/migration.sql` |
-| API (modify) | `apps/api/src/shared/db.ts` (+ `Notification` in `TENANT_SCOPED_MODELS`) |
-| API (new) | `apps/api/src/modules/notifications/{repo,service,controller,routes,schema}.ts` |
-| API (modify) | `apps/api/src/app.ts` (mount `/notifications` router) |
-| API (modify, producer wiring) | `apps/api/src/modules/payments/service.ts` — when `recordPayment` flips invoice to PAID, call `notificationsService.createInvoicePaid(ctx, invoice)`. Must include the Stripe webhook path too (same service — `webhooks/stripe/handler.ts` already calls into `paymentsService.recordPayment`, so wiring once at the service layer covers both flows). |
-| API (modify) | `apps/api/src/modules/users/repo.ts` (or wherever) — add `findOwnersAndAdmins(tenantId)` helper if not already present |
-| API tests | `apps/api/src/modules/notifications/notifications-list.test.ts` · `notifications-mark-read.test.ts` · `notifications-unread-count.test.ts` · `notifications-fanout-on-payment.test.ts` |
-| FE (new) | `apps/web/src/features/notifications/api/{useNotifications,useUnreadCount,useMarkRead,useMarkAllRead}.ts` |
-| FE (new) | `apps/web/src/features/notifications/components/NotificationBell.tsx` |
-| FE (new) | `apps/web/src/features/notifications/utils/relativeTime.ts` (Intl.RelativeTimeFormat helper) |
-| FE (modify) | `apps/web/src/shared/layout/Topbar.tsx` (or equivalent) — render `<NotificationBell />` |
-| FE (modify) | `packages/shared-types/src/index.ts` — add `Notification` + `NotificationType` types |
-| Postman | New `EPIC 9` folder entries: list / unread-count / mark read / mark all read |
+| DB | `packages/db/prisma/schema.prisma` (+ `NotificationPreference` model) · `packages/db/prisma/migrations/<ts>_add_notification_preferences/migration.sql` |
+| API (new) | `apps/api/src/shared/notifications/events.ts` (event registry) |
+| API (new) | `apps/api/src/modules/notification-preferences/{service,controller,routes,schema}.ts` |
+| API (modify) | `apps/api/src/shared/db.ts` (+ `NotificationPreference` in `TENANT_SCOPED_MODELS`) |
+| API (modify) | `apps/api/src/app.ts` (mount `/me/notification-preferences` router) |
+| API (modify) | `apps/api/src/shared/email/templates.ts` (+ `invoice-paid` template) |
+| API (modify) | `apps/api/src/modules/notifications/service.ts::createInvoicePaid` — bulk-load prefs, gate IN_APP fan-out + enqueue email producer (per-recipient gated) |
+| API tests | `apps/api/src/modules/notification-preferences/preferences-get.test.ts` · `preferences-update.test.ts` · `apps/api/src/modules/notifications/notifications-respect-preferences.test.ts` (the AC test) · `apps/api/src/shared/email/templates.test.ts` (new snapshot for `invoice-paid`) |
+| FE (new) | `apps/web/src/features/settings/notifications/api/{useNotificationPreferences,useUpdatePreference}.ts` |
+| FE (new) | `apps/web/src/features/settings/notifications/components/NotificationPreferencesPage.tsx` |
+| FE (new) | `apps/web/src/shared/ui/Switch.tsx` (small Tailwind toggle — only if no existing primitive) |
+| FE (modify) | settings router + sidebar — add link to the new page |
+| FE (modify) | `packages/shared-types/src/notification.ts` — add `NotificationChannel`, `NotificationPreferenceRow`, `NotificationPreferencesResponse` |
+| Postman | EPIC 9: `Get notification preferences (9.5)` + `Update notification preference (9.5)` |
 
 ## 4. Implementation Steps
 **DB:**
 1. **Schema** —
    ```prisma
-   enum NotificationType {
-     INVOICE_PAID
-     // future: INVOICE_OVERDUE, PAYMENT_RECEIVED, LEAD_ASSIGNED, ...
-   }
-
-   model Notification {
-     id        String           @id @default(uuid()) @db.Uuid
-     tenantId  String           @map("tenant_id") @db.Uuid
-     userId    String           @map("user_id") @db.Uuid
-     type      NotificationType
-     title     String
-     body      String?
-     link      String?
-     readAt    DateTime?        @map("read_at") @db.Timestamptz(6)
-     createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+   model NotificationPreference {
+     id             String           @id @default(uuid()) @db.Uuid
+     tenantId       String           @map("tenant_id") @db.Uuid
+     userId         String           @map("user_id") @db.Uuid
+     eventType      NotificationType @map("event_type")
+     emailEnabled   Boolean          @default(true) @map("email_enabled")
+     smsEnabled     Boolean          @default(true) @map("sms_enabled")
+     inAppEnabled   Boolean          @default(true) @map("in_app_enabled")
+     createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+     updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
 
      tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
      user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-     @@index([tenantId, userId, createdAt(sort: Desc)])
-     @@index([tenantId, userId, readAt])
-     @@map("notifications")
+     @@unique([userId, eventType])
+     @@map("notification_preferences")
    }
    ```
-2. **Migration** `<ts>_add_notifications` — `CREATE TYPE notification_type` + `CREATE TABLE notifications` + both indexes. FK to `tenants(id)` ON DELETE CASCADE; FK to `users(id)` ON DELETE CASCADE (tenant deletion or user deletion takes the user's notifications with it).
+2. **Migration** `<ts>_add_notification_preferences` — `CREATE TABLE notification_preferences` + unique index on `(user_id, event_type)` + FKs to `tenants` and `users` ON DELETE CASCADE.
 
 **BE:**
-1. **`shared/db.ts`** — add `'Notification'` to `TENANT_SCOPED_MODELS` so the Prisma extension auto-injects `tenantId` on all Notification queries.
-2. **`modules/notifications/repo.ts`** — Prisma calls only:
-   - `list(userId, { unreadOnly, limit })` → `findMany`, ordered `createdAt desc`, where `{ userId, ...(unreadOnly ? { readAt: null } : {}) }`.
-   - `unreadCount(userId)` → `count({ where: { userId, readAt: null } })`.
-   - `markRead(id, userId)` → `updateMany({ where: { id, userId, readAt: null }, data: { readAt: new Date() } })` — returns the `count` (0 if already read or not owned).
-   - `markAllRead(userId)` → `updateMany({ where: { userId, readAt: null }, data: { readAt: new Date() } })`.
-   - `findById(id, userId)` → for the post-mark fetch (so controller can return the updated row).
-   - `create({ tenantId, userId, type, title, body?, link? }, tx?)` — accepts an optional `tx` so producers can chain into their existing transaction.
-3. **`modules/notifications/service.ts`**:
-   - `list(ctx, query)` / `unreadCount(ctx)` / `markRead(ctx, id)` / `markAllRead(ctx)` — pass `ctx.userId` through to the repo.
-   - `markRead`: if `updateMany` returned `count === 0`, do a follow-up `findById` — if the row exists but is already read, return it (idempotent 200); if it doesn't exist (or belongs to another user), throw 404. This way clicking an already-read notification still renders fine.
-   - `createInvoicePaid(ctx, invoice, tx?)` — fan-out helper: load OWNER+ADMIN userIds for the tenant, then `Promise.all(users.map(u => repo.create({ ... }, tx)))`. Each row gets the SAME `(type, title, body, link)`. `link = '/invoices/<id>'`.
-4. **`modules/notifications/schema.ts`** — Zod for the list query (`unreadOnly: z.coerce.boolean().optional()`, `limit: z.coerce.number().int().min(1).max(50).default(20)`).
-5. **`modules/notifications/controller.ts` + `routes.ts`** — standard 4 endpoints, `requireTenant` on all, `validate(uuidIdParamSchema, "params")` on the `:id` route.
-6. **`app.ts`** — `app.use("/notifications", notificationsRouter)`.
-7. **Producer wiring** — in `modules/payments/service.ts::recordPayment` (the existing path that handles BOTH manual record AND Stripe webhook ingestion), after the invoice-status update flips to `PAID`, call `await notificationsService.createInvoicePaid(ctx, invoice, tx)` inside the same transaction. The fan-out becomes part of the payment commit — if the notification create fails the payment rolls back (acceptable; the table can't realistically fail after a successful payment INSERT).
+1. **`shared/db.ts`** — add `'NotificationPreference'` to `TENANT_SCOPED_MODELS` for tenantId auto-injection.
+2. **`shared/notifications/events.ts`** — typed registry as shown in §2. Exports `NOTIFICATION_EVENTS` (frozen array) + helper `findEvent(key) → entry | undefined`.
+3. **`shared/email/templates.ts`** — add `invoice-paid` template:
+   - Payload `{ recipientName: string; invoiceNumber: string; totalFormatted: string; customerName: string; tenantName: string; invoiceUrl: string }`.
+   - Subject: `Invoice ${invoiceNumber} paid — ${totalFormatted}`.
+   - Body: greets the recipient (the OWNER/ADMIN, not the customer), explains who paid and how much, links back to the invoice. Same `escape()` helper, mirrors `invoice-sent` shell.
+   - Snapshot test added to `templates.test.ts`.
+4. **`modules/notification-preferences/schema.ts`** — Zod for PATCH body (`{ email: z.boolean().optional(), sms: z.boolean().optional(), inApp: z.boolean().optional() }`) and `eventTypeParamSchema` validating against `NOTIFICATION_EVENTS` keys.
+5. **`modules/notification-preferences/service.ts`**:
+   - `getEffective(ctx)` → for each registry entry, find-or-default the row and return `{ key, label, description, channels, current: { email, sms, inApp } }[]`.
+   - `getEffectiveOne(userId, eventType, tx?)` → returns `{ email, sms, inApp }` defaulting to `{ true, true, true }` if no row. Used by producers.
+   - `getEffectiveBulk(userIds, eventType, tx?)` → returns `Map<userId, { email, sms, inApp }>` — bulk-load helper for fan-out producers; defaults absent rows to all-true.
+   - `upsert(ctx, eventType, patch)` → `prisma.notificationPreference.upsert({ where: { userId_eventType: { ... } }, create: { ...patch with defaults true }, update: patch })`. Returns the row.
+6. **`modules/notification-preferences/controller.ts` + `routes.ts`** — `GET /` and `PATCH /:eventType`. Mounted at `/me/notification-preferences` so the URL self-documents the user-scope.
+7. **`app.ts`** — `app.use('/me/notification-preferences', notificationPreferencesRouter)`.
+8. **Producer wiring — `modules/notifications/service.ts::createInvoicePaid`**:
+   - Bulk-load prefs for all OWNER+ADMIN recipients in one query: `getEffectiveBulk(recipientIds, 'INVOICE_PAID', tx)`.
+   - Filter recipients into `inAppRecipients` (`prefs.inApp` true) and `emailRecipients` (`prefs.email` true AND `user.email` truthy).
+   - Existing `createMany` for `inAppRecipients` (no change in shape).
+   - NEW: for each `emailRecipients` user, `await emailService().enqueue('invoice-paid', user.email, payload, { client: tx })`. Loop is fine — N is typically 1-3.
+   - User query needs to also select `email` and `name` (currently only selects `id`).
 
-**Tests (4 new files, ~12 cases):**
-1. **`notifications-list.test.ts`** (3 cases):
-   - Returns my notifications ordered desc.
-   - `unreadOnly=true` filters to `readAt IS NULL`.
-   - Cross-tenant: tenant A user can't see tenant B's notifications even with the same userId in the URL (which they wouldn't have, but the scope is double-checked).
-2. **`notifications-mark-read.test.ts`** (4 cases):
-   - **AC2 happy path**: POST `/:id/read` → 200, row.readAt is now non-null.
-   - Idempotent: marking an already-read notification → 200, readAt unchanged.
-   - Cross-tenant id → 404.
-   - Same-tenant, different-user id → 404 (don't leak existence).
-3. **`notifications-unread-count.test.ts`** (2 cases):
-   - Returns correct count for the caller; ignores other users' notifications.
-   - Returns 0 when none unread.
-4. **`notifications-fanout-on-payment.test.ts`** (3 cases — covers AC1 producer side):
-   - Recording a payment that flips invoice to PAID → one notification per OWNER+ADMIN of the tenant. MEMBERs not included.
-   - Stripe webhook path (mock the SDK like existing webhook tests do) → same fan-out happens.
-   - Recording a partial payment that does NOT flip status → no notification created.
+**Tests (4 new files, ~10 cases):**
+1. **`preferences-get.test.ts`** (2 cases):
+   - With no prefs row → returns each registry event with `current: { email: true, sms: true, inApp: true }`.
+   - With a row that disabled email → that event's `current.email === false`; others still default true.
+2. **`preferences-update.test.ts`** (3 cases):
+   - PATCH with `{ email: false }` → row created with `email: false, sms: true, inApp: true`. Re-PATCH with `{ inApp: false }` → row updated to `{ email: false, sms: true, inApp: false }` (partial, doesn't reset email).
+   - Unknown event type → 404.
+   - Cross-user: user can only modify their own prefs (validated via JWT `sub`).
+3. **`notifications-respect-preferences.test.ts`** (3 cases — the AC test):
+   - **AC1**: User with `email: false` for INVOICE_PAID — pay an invoice → no `invoice-paid` outbox row for that user; in-app row STILL created.
+   - User with `inApp: false` and `email: true` — no in-app row for that user; `invoice-paid` outbox row IS created.
+   - User with no prefs row (default) — both in-app row AND email outbox row created.
+4. **`templates.test.ts`** (1 added case) — inline snapshot for `invoice-paid` (subject + html + text) with HTML-special chars in `tenantName`.
 
 **FE:**
-1. **`features/notifications/api/useUnreadCount.ts`** — `useQuery(['notifications','unread-count'], …, { refetchInterval: 30_000, refetchIntervalInBackground: false })`. Returns `{ count: number }`.
-2. **`features/notifications/api/useNotifications.ts`** — `useQuery(['notifications','list', { unreadOnly }], …, { enabled: opts.enabled })`. The bell passes `enabled: dropdownOpen` so the list query only fires while the popover is open.
-3. **`features/notifications/api/useMarkRead.ts`** + **`useMarkAllRead.ts`** — `useMutation` with `onSuccess` invalidating both `['notifications','list']` and `['notifications','unread-count']`.
-4. **`features/notifications/utils/relativeTime.ts`** — small helper using `Intl.RelativeTimeFormat('en', { numeric: 'auto' })`. Returns "2m ago", "1h ago", "yesterday", or absolute date for >7 days. No new dep.
-5. **`components/NotificationBell.tsx`**:
-   - Renders `<Button variant="ghost" size="icon">` with `<Bell />` icon. Overlays a small red badge `<span>` showing `count > 9 ? '9+' : count` when `count > 0`.
-   - Wraps in Radix `<Popover>` (already used elsewhere in the codebase); on open, sets local `dropdownOpen` state which enables `useNotifications`.
-   - Dropdown content (~360px wide): header "Notifications", scrollable list (max-h ~480px), footer with `<Button variant="ghost" size="sm" onClick={markAllRead}>Mark all as read</Button>` (only when unread > 0).
-   - Each item is a `<button>` with title (semibold, line-clamp-1), body (text-slate-600 line-clamp-1), relative-time on the right. Unread items have `bg-indigo-50` and a small `<span>` dot before the title.
-   - Click handler: `await markReadMut.mutateAsync(item.id)`; close popover; `if (item.link) navigate(item.link)`.
-   - Empty state: centered `<BellOff />` + "No notifications yet" subhead.
-6. **`Topbar.tsx`** — render `<NotificationBell />` to the left of the existing user menu.
-7. **`packages/shared-types`** — add `Notification` (and reuse from FE/API).
+1. **`shared-types`** — add:
+   ```ts
+   export type NotificationChannel = "EMAIL" | "SMS" | "IN_APP";
+   export type NotificationPreferenceCurrent = { email: boolean; sms: boolean; inApp: boolean };
+   export type NotificationPreferenceRow = {
+     key: string; label: string; description: string;
+     channels: NotificationChannel[]; current: NotificationPreferenceCurrent;
+   };
+   export type NotificationPreferencesResponse = { events: NotificationPreferenceRow[] };
+   export type UpdateNotificationPreferenceInput = Partial<NotificationPreferenceCurrent>;
+   ```
+2. **`features/settings/notifications/api/useNotificationPreferences.ts`** — `useQuery(['notification-preferences'], …)`.
+3. **`features/settings/notifications/api/useUpdatePreference.ts`** — `useMutation` PATCHing `/me/notification-preferences/:eventType`. `onSuccess` invalidates the prefs list.
+4. **`features/settings/notifications/components/NotificationPreferencesPage.tsx`** — table with one row per registry event:
+   - Left: `<div>` event label (semibold) + description (text-slate-500).
+   - Right: one toggle per supported channel (`EMAIL` → "Email" label, `IN_APP` → "In-app", `SMS` → "SMS" — only shown if the event lists it).
+   - `<Switch>` toggle calls `mutateAsync({ eventType: row.key, [channelLower]: !current })` immediately. Sonner success toast; on error, revert the local view via React Query refetch + error toast.
+   - First-load skeleton (`<div class="h-12 animate-pulse">` × event count).
+5. **Settings router/sidebar** — add a `Notifications` entry to the existing settings nav (next to Profile / Branding / etc.).
+6. **`shared/ui/Switch.tsx`** — small Tailwind switch primitive if none exists. Otherwise reuse.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — new notification appears in bell within 30s | Producer side: `notifications-fanout-on-payment.test.ts::record payment → flips PAID → fans out to OWNER+ADMIN`. Polling side: `useUnreadCount` configured with `refetchInterval: 30_000` (assertable by reading the hook source). Manual: log in as OWNER, leave bell visible, in another tab record a payment that fully pays an invoice; bell badge updates within 30s. |
-| 2 — clicking marks as read | `notifications-mark-read.test.ts::happy path → readAt set + status 200`. Manual: click an unread item in the bell dropdown, badge count drops by 1 and the row's dot disappears. |
+| 1 — disable email for invoice-paid → no email sent (in-app still shown) | `notifications-respect-preferences.test.ts::user with email:false → no invoice-paid outbox row, in-app row created`. Manual: in Settings → Notifications, flip "Email" off for "Invoice paid"; record a payment that fully pays an invoice; check Mailtrap (no new email) AND check the bell (badge incremented + new in-app row visible). |
 
 ## 6. Definition of Done
-**DB:** `notifications` table + enum + 2 indexes via migration · FK CASCADE both ways.
-**BE:** 4 endpoints (`list`, `unread-count`, `mark read`, `mark all read`) · `notificationsService.createInvoicePaid` producer wired into `paymentsService.recordPayment` so both manual + Stripe webhook paths fan out · 12 new tests + ACs green · existing 287 still green; total ~299 · ESLint + typecheck clean.
-**FE:** `<NotificationBell />` in topbar · 30s polling on unread-count · list loads on open · click → mark read + optional navigate · "Mark all as read" button · empty state · web typecheck clean · sonner toast on mutation errors only (success is silent — the badge dropping is feedback enough).
-**Ship:** Postman EPIC 9 + 4 entries · PR linked to Jira `9.4`.
+**DB:** `notification_preferences` table + unique index on `(user_id, event_type)` + FK CASCADE both ways.
+**BE:** 2 `/me/notification-preferences` endpoints · event registry `NOTIFICATION_EVENTS` exported · `invoice-paid` email template added · `createInvoicePaid` producer bulk-loads prefs and gates BOTH the IN_APP fan-out and the new email enqueue per-recipient · 10 new tests + AC green · existing 299 still green; total ~309 · ESLint + typecheck clean.
+**FE:** `Settings → Notifications` page renders one row per registry event, one toggle per supported channel · auto-save on toggle (no Save button) · sonner toast on success/error · `Notifications` link added to settings nav · web typecheck clean.
+**Ship:** Postman EPIC 9 + 2 new entries · PR linked to Jira `9.5`.
 
 ## 7. Notes / Decisions
-- **One row per recipient, not a join table.** Simpler reads (the 30s-polled hot path), simpler writes, simpler tests. Pays a small write cost only when a producer fans out (typically 1–3 admins). If we ever cross 100 admins per tenant, revisit; for SMB target market this is fine for years.
-- **Polling at 30s, not WS.** The story explicitly defers WS to Phase 3. 30s × N concurrent users is well within the cheap-query budget — `unread-count` is a single indexed `count(*)`. We pay the latency now (up to 30s for the badge to refresh) in exchange for not building WS infrastructure today.
-- **Two endpoints (count + list), not one combined.** Splitting them keeps the 30s background poll tiny — most polls return `{ count: 0 }` and don't pull row data the user isn't looking at. Combined endpoint would make every bell-badge tick fetch the full list.
-- **`mark read` is idempotent.** Re-clicking an already-read notification is a no-op success, not a 409. The UI doesn't disable read items so this needs to be safe.
-- **404 leak avoidance.** Same-tenant-other-user requests get 404, not 403. Same as how other resources hide existence across users in the same tenant.
-- **One producer wired in this story (invoice → PAID).** Picked because (a) it's a celebratory event users actually want to see, (b) it covers both manual and webhook paths through one service call, (c) it gives a real demoable smoke path. Other producers (overdue sweep, lead-assigned, etc.) are deliberate follow-ups so this story stays sized.
-- **Fan-out to OWNER+ADMIN only.** Matches the existing RBAC partition for money-related events. MEMBERs see payment notifications nowhere else in the UI; adding them here would be inconsistent. Per-user opt-in is a P3 preferences story.
-- **No `mark as unread` / no delete.** Out of scope; both add UX surface (icons, confirms) and tests for behavior the story doesn't ask for. Read items just sit at the bottom of the list; users can filter via `unreadOnly` if we add that toggle later.
-- **`Intl.RelativeTimeFormat` instead of `date-fns`.** Native, zero dep, "2m ago" / "1h ago" / "yesterday" cover everything we need. If we ever want richer formatting (calendar dates with smart fallback), we add a dep then.
-- **Producer transactional with the payment.** The fan-out happens inside the same `tx` as the payment commit. If the notification insert fails (DB up, table missing some column?) the payment rolls back. That's the right tradeoff: notification failure is rare and indicates a deploy problem; we'd rather refuse the payment than silently lose the signal. (Alternative: enqueue notifications via outbox like emails. P1 scope says no — bell is read straight from `notifications`, no worker, no async. If we ever externalize notifications via WS push or mobile push, we add an outbox then.)
+- **Why this story has to add an email producer.** AC1 phrases the gate around "no email is sent", but pre-9.5 there was no invoice-paid email producer at all (only in-app). Shipping the gate without the producer would make AC1 vacuously pass. So this story does double duty: build the preferences layer AND wire the first email producer that consumes it. Keeps the AC honest end-to-end.
+- **One row per `(user, eventType)`, not per `(user, eventType, channel)`.** Three named boolean columns (`emailEnabled`, `smsEnabled`, `inAppEnabled`) maps directly to the UI, gives one-row hot-path lookups, and adding a new event type is just a new row insert (no schema change). The fully normalized "(user, eventType, channel, enabled)" shape would 3x the row count and require GROUP BY for the bulk lookup. We optimize for the read path the producer hits on every send.
+- **Default = all channels enabled when no row exists.** Maintains the post-9.4 contract that every OWNER+ADMIN gets in-app on every paid invoice. The opposite (default off) would silently mute every existing user the moment this story ships. Users explicitly opt out; never opt in.
+- **Allow muting all channels.** No "must keep one channel on" guard. If a user wants total silence on an event, that's their call.
+- **Per-event registry in code, not DB.** `NOTIFICATION_EVENTS` is a frozen TS array — adding an event is a code change (also requires a `NotificationType` enum bump). Keeping it in code means: (a) the FE/BE share the canonical list via shared-types or HTTP, (b) labels and descriptions are version-controlled with the producer that fires the event, (c) no separate "event types" admin screen needed for P2.
+- **PATCH per event, not PUT full state.** Each toggle is independent; PATCH-per-event keeps payloads tiny and avoids two-tab races where a stale full state overwrites concurrent edits.
+- **Producer-side gate, not delivery-time gate.** We could check prefs inside `EmailWorker` or `EmailTransport.send()` instead of at enqueue. Producer-side wins because (a) skipped channels never even hit the outbox, saving DB writes + worker cycles, (b) the audit trail is cleaner (no `email_outbox` rows in `SENT` or `FAILED` for muted users), (c) the gate runs in the same transaction as the business write. The trade-off: if a user toggles their pref AFTER the row is enqueued but BEFORE it's delivered, we still send. Acceptable — the window is at most a few seconds and the user clearly hadn't opted out before the event happened.
+- **Bulk pref-load, not per-recipient.** The fan-out queries OWNER+ADMIN once and then loads their prefs in one round-trip, not N. Saves N-1 DB queries when there are 5+ admins.
+- **SMS column has no current effect.** No SMS producer for `INVOICE_PAID` exists today (the SMS abstraction is in place from Story 9.3 but nothing wires it for invoice-paid). The `smsEnabled` column is in the schema for future use; the registry deliberately omits SMS from `INVOICE_PAID.channels` so the FE doesn't show a misleading toggle. When an SMS producer for invoice-paid lands, we'll add `SMS` to that registry entry and the existing pref column lights up.
+- **`PATCH /me/...` instead of `/users/me/...`.** Matches the existing `/me/*` pattern (e.g. `/auth/me`). Also makes RBAC trivially obvious — no `:userId` to second-guess.
+- **No "reset to defaults" endpoint in this story.** A user wanting all defaults can set every channel back to `true`; that's two clicks per event. If the registry grows past ~10 events we revisit. Adding `DELETE /me/notification-preferences/:eventType` (which would remove the row, reverting to default) is cheap when needed.

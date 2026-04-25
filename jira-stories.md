@@ -365,7 +365,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 9.5 — Notification Preferences per User
+### Story 9.5 — Notification Preferences per User (✅ Done!)
 **Description:** User toggles email/SMS/in-app per event type.
 **Acceptance Criteria:**
 - Given a user disables email for "invoice paid", When the event fires, Then no email is sent (in-app still shown).

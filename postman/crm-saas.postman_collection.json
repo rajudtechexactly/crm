@@ -1264,6 +1264,30 @@
             "description": "Marks every unread notification owned by the caller as read. Returns `{ marked: <count> }`."
           },
           "response": []
+        },
+        {
+          "name": "Get notification preferences (9.5)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/me/notification-preferences", "host": ["{{baseUrl}}"], "path": ["me", "notification-preferences"] },
+            "description": "Returns the registry of notification events with each event's supported channels and the caller's current toggle state. Missing rows default to all-true (opt-out model — never silently mute existing users)."
+          },
+          "response": []
+        },
+        {
+          "name": "Update notification preference (9.5)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": false\n}" },
+            "url": { "raw": "{{baseUrl}}/me/notification-preferences/INVOICE_PAID", "host": ["{{baseUrl}}"], "path": ["me", "notification-preferences", "INVOICE_PAID"] },
+            "description": "Upserts the caller's preference row for the given event type. Body fields are partial — only the supplied channels are touched. Validates `eventType` against the registry (400 VALIDATION_ERROR for unknown keys). Producers consult these prefs at fan-out time (Story 9.5)."
+          },
+          "response": []
         }
       ]
     },

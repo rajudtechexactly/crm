@@ -105,6 +105,7 @@ model Tenant {
   dealStageHistory DealStageHistory[]
   payments        Payment[]
   notifications   Notification[]
+  notificationPreferences NotificationPreference[]
 
   @@map("tenants")
 }
@@ -136,6 +137,7 @@ model User {
   dealStageHistory      DealStageHistory[]        @relation("dealStageMovedBy")
   paymentsRecorded      Payment[]                 @relation("paymentRecordedBy")
   notifications         Notification[]
+  notificationPreferences NotificationPreference[]
 
   @@unique([tenantId, email])
   @@index([email])
@@ -302,6 +304,29 @@ model Notification {
   @@index([tenantId, userId, createdAt(sort: Desc)])
   @@index([tenantId, userId, readAt])
   @@map("notifications")
+}
+
+/// Story 9.5 — per-user notification preferences. One row per (user, eventType)
+/// with three boolean columns. Missing row = all channels enabled (opt-out
+/// model — never silently mute existing users when this story ships).
+/// Producer-side gate (in notifications/service.ts) bulk-loads prefs and skips
+/// in-app row creation / email enqueue per-recipient based on the columns.
+model NotificationPreference {
+  id           String           @id @default(uuid()) @db.Uuid
+  tenantId     String           @map("tenant_id") @db.Uuid
+  userId       String           @map("user_id") @db.Uuid
+  eventType    NotificationType @map("event_type")
+  emailEnabled Boolean          @default(true) @map("email_enabled")
+  smsEnabled   Boolean          @default(true) @map("sms_enabled")
+  inAppEnabled Boolean          @default(true) @map("in_app_enabled")
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, eventType])
+  @@map("notification_preferences")
 }
 
 model LeadActivity {

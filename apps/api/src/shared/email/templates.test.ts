@@ -114,6 +114,40 @@ describe("email templates — render snapshots", () => {
     `);
   });
 
+  it("invoice-paid", () => {
+    const r = templates["invoice-paid"]({
+      recipientName: 'Owner & "Co"',
+      invoiceNumber: "INV-2026-0001",
+      totalFormatted: "₹1,180.00",
+      customerName: 'John "Doe" & Co',
+      tenantName: 'Acme & "Sons"',
+      invoiceUrl: "https://app.crm.test/invoices/abc-123",
+    });
+    expect(r.subject).toMatchInlineSnapshot(`"Invoice INV-2026-0001 paid — ₹1,180.00"`);
+    expect(r.text).toMatchInlineSnapshot(`
+      "Hi Owner & "Co",
+
+      John "Doe" & Co just paid invoice INV-2026-0001 (₹1,180.00) in full.
+
+      View the invoice: https://app.crm.test/invoices/abc-123
+
+      — Acme & "Sons""
+    `);
+    expect(r.html).toMatchInlineSnapshot(`
+      "
+          <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+            <h2 style="margin:0 0 8px">Invoice INV-2026-0001 paid</h2>
+            <p style="color:#475569;margin:0 0 24px">From <strong>Acme &amp; &quot;Sons&quot;</strong></p>
+            <p>Hi Owner &amp; &quot;Co&quot;,</p>
+            <p><strong>John &quot;Doe&quot; &amp; Co</strong> just paid invoice <strong>INV-2026-0001</strong> for <strong>₹1,180.00</strong> in full.</p>
+            <p style="margin:24px 0">
+              <a href="https://app.crm.test/invoices/abc-123" style="background:#059669;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:600">View invoice</a>
+            </p>
+            <p style="color:#6b7280;font-size:13px">You can manage which notifications you receive in Settings → Notifications.</p>
+          </div>"
+    `);
+  });
+
   it("payment-reminder", () => {
     const r = templates["payment-reminder"]({
       customerName: 'John "Doe" & Co',

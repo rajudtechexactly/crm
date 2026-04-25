@@ -7,6 +7,9 @@ import type {
 } from "@crm/shared-types";
 import { prisma, type ExtendedTx } from "../../shared/db.js";
 import { Errors } from "../../shared/errors.js";
+import { emailService } from "../../shared/email/EmailService.js";
+import { config } from "../../shared/config.js";
+import * as preferencesService from "../notification-preferences/service.js";
 import type { NotificationListQuery } from "./schema.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
@@ -114,15 +117,28 @@ export async function createInvoicePaid(
 ): Promise<void> {
   // Tenant lookup is non-scoped (Tenant isn't in TENANT_SCOPED_MODELS); the
   // caller already proved tenancy. We only need users matching this tenantId
-  // and OWNER/ADMIN role.
+  // and OWNER/ADMIN role. Also pull email + name for the email producer.
   const recipients = await tx.user.findMany({
     where: {
       tenantId: ctx.tenantId,
       role: { in: ["OWNER", "ADMIN"] },
     },
-    select: { id: true },
+    select: { id: true, email: true, name: true },
   });
   if (recipients.length === 0) return;
+
+  // Story 9.5 — bulk-load INVOICE_PAID prefs for every recipient in one
+  // round-trip; per-channel filter happens below. Missing row = all enabled
+  // (opt-out default).
+  const prefs = await preferencesService.getEffectiveBulk(
+    recipients.map((r) => r.id),
+    "INVOICE_PAID",
+    tx,
+  );
+  const isInAppEnabled = (userId: string) =>
+    prefs.get(userId)?.inApp !== false;
+  const isEmailEnabled = (userId: string) =>
+    prefs.get(userId)?.email !== false;
 
   const customerName =
     (invoice.customerSnapshot as { name?: string } | null)?.name ?? "customer";
@@ -133,14 +149,48 @@ export async function createInvoicePaid(
   const totalFormatted =
     invoice.currency === "INR" ? `₹${totalRupees}` : `${totalRupees} ${invoice.currency}`;
 
-  await tx.notification.createMany({
-    data: recipients.map((r) => ({
-      tenantId: ctx.tenantId,
-      userId: r.id,
-      type: "INVOICE_PAID" as const,
-      title: `Invoice ${invoice.number} paid`,
-      body: `${totalFormatted} received from ${customerName}`,
-      link: `/invoices/${invoice.id}`,
-    })),
-  });
+  // IN_APP — write rows only for recipients who haven't disabled the channel.
+  const inAppRecipients = recipients.filter((r) => isInAppEnabled(r.id));
+  if (inAppRecipients.length > 0) {
+    await tx.notification.createMany({
+      data: inAppRecipients.map((r) => ({
+        tenantId: ctx.tenantId,
+        userId: r.id,
+        type: "INVOICE_PAID" as const,
+        title: `Invoice ${invoice.number} paid`,
+        body: `${totalFormatted} received from ${customerName}`,
+        link: `/invoices/${invoice.id}`,
+      })),
+    });
+  }
+
+  // EMAIL — enqueue per recipient who has an email address AND hasn't
+  // disabled the channel. Outbox writes use the same `tx` so a producer
+  // failure rolls back the payment (same atomicity contract as the in-app
+  // fan-out from 9.4).
+  const emailRecipients = recipients.filter(
+    (r) => r.email && isEmailEnabled(r.id),
+  );
+  if (emailRecipients.length > 0) {
+    const tenant = await tx.tenant.findUnique({
+      where: { id: ctx.tenantId },
+      select: { name: true },
+    });
+    const invoiceUrl = `${config.appUrl}/invoices/${invoice.id}`;
+    for (const r of emailRecipients) {
+      await emailService().enqueue(
+        "invoice-paid",
+        r.email!,
+        {
+          recipientName: r.name ?? r.email!,
+          invoiceNumber: invoice.number,
+          totalFormatted,
+          customerName,
+          tenantName: tenant?.name ?? "your workspace",
+          invoiceUrl,
+        },
+        { client: tx as never },
+      );
+    }
+  }
 }

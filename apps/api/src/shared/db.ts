@@ -31,6 +31,7 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "DealStageHistory",
   "Payment",
   "Notification",
+  "NotificationPreference",
 ]);
 
 const WHERE_OPS = new Set([

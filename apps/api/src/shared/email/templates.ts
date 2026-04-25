@@ -91,6 +91,38 @@ const invoiceSent: TemplateDef<InvoiceSentPayload> = ({
     </div>`,
 });
 
+type InvoicePaidPayload = {
+  recipientName: string;
+  invoiceNumber: string;
+  totalFormatted: string;
+  customerName: string;
+  tenantName: string;
+  invoiceUrl: string;
+};
+
+const invoicePaid: TemplateDef<InvoicePaidPayload> = ({
+  recipientName,
+  invoiceNumber,
+  totalFormatted,
+  customerName,
+  tenantName,
+  invoiceUrl,
+}) => ({
+  subject: `Invoice ${invoiceNumber} paid — ${totalFormatted}`,
+  text: `Hi ${recipientName},\n\n${customerName} just paid invoice ${invoiceNumber} (${totalFormatted}) in full.\n\nView the invoice: ${invoiceUrl}\n\n— ${tenantName}`,
+  html: `
+    <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px">
+      <h2 style="margin:0 0 8px">Invoice ${escape(invoiceNumber)} paid</h2>
+      <p style="color:#475569;margin:0 0 24px">From <strong>${escape(tenantName)}</strong></p>
+      <p>Hi ${escape(recipientName)},</p>
+      <p><strong>${escape(customerName)}</strong> just paid invoice <strong>${escape(invoiceNumber)}</strong> for <strong>${escape(totalFormatted)}</strong> in full.</p>
+      <p style="margin:24px 0">
+        <a href="${invoiceUrl}" style="background:#059669;color:#fff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:600">View invoice</a>
+      </p>
+      <p style="color:#6b7280;font-size:13px">You can manage which notifications you receive in Settings → Notifications.</p>
+    </div>`,
+});
+
 type PaymentReminderPayload = {
   customerName: string;
   invoiceNumber: string;
@@ -134,6 +166,7 @@ export const templates = {
   "reset-password": resetPassword,
   invite,
   "invoice-sent": invoiceSent,
+  "invoice-paid": invoicePaid,
   "payment-reminder": paymentReminder,
 };
 

@@ -21,3 +21,28 @@ export type NotificationListQuery = {
 
 export type UnreadCountResult = { count: number };
 export type MarkAllReadResult = { marked: number };
+
+// Story 9.5 — per-user notification preferences.
+
+export type NotificationChannel = "EMAIL" | "SMS" | "IN_APP";
+
+export type NotificationPreferenceCurrent = {
+  email: boolean;
+  sms: boolean;
+  inApp: boolean;
+};
+
+export type NotificationPreferenceRow = {
+  key: string;
+  label: string;
+  description: string;
+  channels: NotificationChannel[];
+  current: NotificationPreferenceCurrent;
+};
+
+export type NotificationPreferencesResponse = {
+  events: NotificationPreferenceRow[];
+};
+
+export type UpdateNotificationPreferenceInput =
+  Partial<NotificationPreferenceCurrent>;

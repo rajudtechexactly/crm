@@ -19,6 +19,7 @@ import { useTenant } from "../api/useTenant";
 import { useUpdateTenant } from "../api/useUpdateTenant";
 import { useUpdateProfile } from "../api/useUpdateProfile";
 import { LogoDropzone } from "../components/LogoDropzone";
+import { SettingsTabs } from "../components/SettingsTabs";
 import { useBranding } from "@/shared/branding/useBranding";
 
 function ProfileCard() {
@@ -196,6 +197,8 @@ export function TenantSettings() {
           Org details and logo used on invoice headers and email footers.
         </p>
       </div>
+
+      <SettingsTabs />
 
       <ProfileCard />
 
