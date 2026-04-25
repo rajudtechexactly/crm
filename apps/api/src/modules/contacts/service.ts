@@ -6,6 +6,7 @@ import type {
   ContactUpdateInput,
 } from "@crm/shared-types";
 import { prisma } from "../../shared/db.js";
+import { runIncludeDeleted } from "../../shared/softDelete.js";
 import { AppError, Errors } from "../../shared/errors.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
@@ -20,6 +21,8 @@ const SELECT = {
   leadId: true,
   createdByUserId: true,
   notes: true,
+  deletedAt: true,
+  deletedByUserId: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.ContactSelect;
@@ -37,6 +40,8 @@ function toDto(row: Row): Contact {
     leadId: row.leadId,
     createdByUserId: row.createdByUserId,
     notes: row.notes,
+    deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
+    deletedByUserId: row.deletedByUserId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -154,11 +159,38 @@ export async function update(
   return toDto(row);
 }
 
-export async function remove(_ctx: Ctx, id: string): Promise<void> {
+/// Story 10.2 — soft delete. See leads/service.ts for the full reasoning.
+export async function remove(ctx: Ctx, id: string): Promise<void> {
   const existing = await prisma().contact.findFirst({
     where: { id },
     select: { id: true },
   });
   if (!existing) throw Errors.notFound("Contact not found");
-  await prisma().contact.delete({ where: { id: existing.id } });
+  await prisma().contact.update({
+    where: { id: existing.id },
+    data: { deletedAt: new Date(), deletedByUserId: ctx.userId },
+  });
+}
+
+export async function restore(_ctx: Ctx, id: string): Promise<Contact> {
+  const row = await runIncludeDeleted(async () => {
+    const existing = await prisma().contact.findFirst({
+      where: { id },
+      select: { id: true, deletedAt: true },
+    });
+    if (!existing) throw Errors.notFound("Contact not found");
+    if (existing.deletedAt === null) {
+      const current = await prisma().contact.findFirst({
+        where: { id },
+        select: SELECT,
+      });
+      return current!;
+    }
+    return prisma().contact.update({
+      where: { id: existing.id },
+      data: { deletedAt: null, deletedByUserId: null },
+      select: SELECT,
+    });
+  });
+  return toDto(row);
 }

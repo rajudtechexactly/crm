@@ -386,7 +386,7 @@ Scope: Deals Pipeline · Payments · Notifications (Email/SMS) · Validation & E
 
 ---
 
-### Story 10.2 — Soft Delete Across CRM Entities
+### Story 10.2 — Soft Delete Across CRM Entities (✅ Done!)
 **Description:** Replace hard delete with `deleted_at`; default queries exclude soft-deleted rows.
 **Acceptance Criteria:**
 - Given a deleted lead, When the list is queried, Then the lead is excluded.

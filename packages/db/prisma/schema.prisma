@@ -155,6 +155,11 @@ model User {
   notifications         Notification[]
   notificationPreferences NotificationPreference[]
   auditLogActions       AuditLog[]                @relation("auditActor")
+  // Story 10.2 — soft-delete audit trail. SetNull on FK so removing a user
+  // doesn't vacuum the "deleted by" pointer on rows they soft-deleted.
+  leadsDeleted          Lead[]                    @relation("leadDeletedBy")
+  contactsDeleted       Contact[]                 @relation("contactDeletedBy")
+  dealsDeleted          Deal[]                    @relation("dealDeletedBy")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -208,12 +213,18 @@ model Lead {
   createdByUserId     String     @map("created_by_user_id") @db.Uuid
   convertedContactId  String?    @unique @map("converted_contact_id") @db.Uuid
   notes               String?
+  // Story 10.2 — soft delete. Default queries filter out via Prisma extension
+  // unless wrapped in `runIncludeDeleted`. `deletedByUserId` populates the
+  // trash UI's "deleted by" cell.
+  deletedAt           DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId     String?    @map("deleted_by_user_id") @db.Uuid
   createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   assignee          User?    @relation("leadAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   createdBy         User     @relation("leadCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy         User?    @relation("leadDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   convertedContact  Contact? @relation("convertedFromLead", fields: [convertedContactId], references: [id], onDelete: SetNull)
   activities        LeadActivity[]
   deals             Deal[]
@@ -222,6 +233,7 @@ model Lead {
   @@index([tenantId, assigneeId])
   @@index([tenantId, name])
   @@index([tenantId, email])
+  @@index([tenantId, deletedAt])
   @@map("leads")
 }
 
@@ -235,11 +247,15 @@ model Contact {
   leadId          String?  @map("lead_id") @db.Uuid
   createdByUserId String   @map("created_by_user_id") @db.Uuid
   notes           String?
+  // Story 10.2 — soft delete (see Lead model).
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId String?   @map("deleted_by_user_id") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   createdBy      User   @relation("contactCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy      User?  @relation("contactDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   // Reverse side of `Lead.convertedContact` — unique 1:1 link.
   convertedLead  Lead?  @relation("convertedFromLead")
   deals          Deal[]
@@ -247,6 +263,7 @@ model Contact {
   @@index([tenantId, name])
   @@index([tenantId, email])
   @@index([tenantId, leadId])
+  @@index([tenantId, deletedAt])
   @@map("contacts")
 }
 
@@ -562,6 +579,9 @@ model Deal {
   /// stage's `is_won`/`is_lost` flag at the moment of transition.
   status             DealStatus @default(OPEN)
   createdByUserId    String     @map("created_by_user_id") @db.Uuid
+  // Story 10.2 — soft delete (see Lead model).
+  deletedAt          DateTime?  @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId    String?    @map("deleted_by_user_id") @db.Uuid
   createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -571,11 +591,13 @@ model Deal {
   lead       Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
   owner      User               @relation("dealOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
   createdBy  User               @relation("dealCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  deletedBy  User?              @relation("dealDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
   history    DealStageHistory[]
 
   @@index([tenantId, status, stageId])
   @@index([tenantId, contactId])
   @@index([tenantId, ownerUserId])
+  @@index([tenantId, deletedAt])
   @@map("deals")
 }
 

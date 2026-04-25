@@ -51,3 +51,12 @@ contactsRouter.delete(
   validate(uuidIdParamSchema, "params"),
   asyncHandler(controller.remove),
 );
+
+// Story 10.2 — restore a soft-deleted contact. ADMIN+ only.
+contactsRouter.post(
+  "/:id/restore",
+  ...requireTenant,
+  requireRole("ADMIN"),
+  validate(uuidIdParamSchema, "params"),
+  asyncHandler(controller.restore),
+);

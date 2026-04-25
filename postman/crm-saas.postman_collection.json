@@ -1324,6 +1324,81 @@
             "description": "Returns one entry per user that has at least one row in the tenant's audit log — for the FE filter dropdown. ADMIN+ only."
           },
           "response": []
+        },
+        {
+          "name": "List leads with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/leads?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["leads"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — surfaces soft-deleted leads alongside active ones. ADMIN+ only; MEMBER → 403 INCLUDE_DELETED_FORBIDDEN."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a lead (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/leads/{{leadId}}/restore", "host": ["{{baseUrl}}"], "path": ["leads", "{{leadId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent: restoring a non-deleted lead returns the row unchanged. ADMIN+ only."
+          },
+          "response": []
+        },
+        {
+          "name": "List contacts with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/contacts?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["contacts"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — same trash-toggle semantics as leads."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a contact (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/contacts/{{contactId}}/restore", "host": ["{{baseUrl}}"], "path": ["contacts", "{{contactId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent. ADMIN+ only."
+          },
+          "response": []
+        },
+        {
+          "name": "List deals with trash (10.2)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/deals?includeDeleted=true",
+              "host": ["{{baseUrl}}"],
+              "path": ["deals"],
+              "query": [{ "key": "includeDeleted", "value": "true" }]
+            },
+            "description": "Story 10.2 — same trash-toggle semantics as leads."
+          },
+          "response": []
+        },
+        {
+          "name": "Restore a deal (10.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/deals/{{dealId}}/restore", "host": ["{{baseUrl}}"], "path": ["deals", "{{dealId}}", "restore"] },
+            "description": "Story 10.2 — clears deletedAt + deletedByUserId. Idempotent. ADMIN+ only."
+          },
+          "response": []
         }
       ]
     },

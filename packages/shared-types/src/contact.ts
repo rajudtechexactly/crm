@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+const trueish = new Set(["1", "true", "yes", "on"]);
+
 const optionalTrimmedString = (max: number) =>
   z
     .string()
@@ -41,6 +43,15 @@ export const contactListQuerySchema = z.object({
   leadId: z.string().uuid().optional(),
   sort: z.enum(["createdAt", "name"]).default("createdAt"),
   order: z.enum(["asc", "desc"]).default("desc"),
+  // Story 10.2 — admin trash toggle. See lead.ts for output-type rationale.
+  includeDeleted: z
+    .union([z.string(), z.boolean()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (typeof v === "boolean") return v;
+      return trueish.has(v.toLowerCase());
+    }),
 });
 
 export type ContactListQuery = z.infer<typeof contactListQuerySchema>;
@@ -55,6 +66,9 @@ export type Contact = {
   leadId: string | null;
   createdByUserId: string;
   notes: string | null;
+  // Story 10.2 — populated for soft-deleted rows surfaced via the trash view.
+  deletedAt: string | null;
+  deletedByUserId: string | null;
   createdAt: string;
   updatedAt: string;
 };

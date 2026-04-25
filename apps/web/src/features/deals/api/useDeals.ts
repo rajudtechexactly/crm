@@ -13,6 +13,7 @@ async function fetchDeals(query: DealListQuery): Promise<Result> {
   if (query.ownerUserId) params.ownerUserId = query.ownerUserId;
   if (query.status) params.status = query.status;
   if (query.q) params.q = query.q;
+  if (query.includeDeleted) params.includeDeleted = "true";
   const res = await api.get<DealListItem[]>("/deals", { params });
   const meta = (res as unknown as { meta?: { page: number; limit: number; total: number } }).meta;
   return {

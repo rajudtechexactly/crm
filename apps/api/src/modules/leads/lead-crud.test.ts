@@ -143,7 +143,7 @@ describe("GET /leads/:id, PATCH, DELETE", () => {
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
   });
 
-  it("ADMIN can DELETE → 204", async () => {
+  it("ADMIN can DELETE → 204; row is soft-deleted (Story 10.2)", async () => {
     const { token } = await seedAuthed("ADMIN");
     const cre = await request(app)
       .post("/leads")
@@ -153,10 +153,15 @@ describe("GET /leads/:id, PATCH, DELETE", () => {
       .delete(`/leads/${cre.body.data.id}`)
       .set("Authorization", `Bearer ${token}`);
     expect(res.status).toBe(204);
-    const gone = await rawPrisma().lead.findUnique({
+    // Story 10.2 — DELETE is now soft-delete: the row stays in the DB with
+    // `deletedAt` set; default-scoped queries hide it. Read via rawPrisma to
+    // bypass the extension auto-filter and confirm the soft-delete columns.
+    const row = await rawPrisma().lead.findUnique({
       where: { id: cre.body.data.id },
     });
-    expect(gone).toBeNull();
+    expect(row).not.toBeNull();
+    expect(row!.deletedAt).not.toBeNull();
+    expect(row!.deletedByUserId).not.toBeNull();
   });
 
   it("MEMBER in same tenant cannot DELETE — 403", async () => {

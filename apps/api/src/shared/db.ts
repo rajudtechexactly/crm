@@ -2,6 +2,7 @@ import { PrismaClient } from "@crm/db";
 import { config } from "./config.js";
 import { AppError } from "./errors.js";
 import { getTenantContext } from "./tenantContext.js";
+import { isIncludeDeleted } from "./softDelete.js";
 
 /**
  * Models whose rows carry `tenant_id`. Every read, write, update, and delete on
@@ -33,6 +34,15 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Notification",
   "NotificationPreference",
   "AuditLog",
+]);
+
+// Story 10.2 — models with `deletedAt` soft-delete columns. The extension
+// auto-appends `deletedAt: null` to every WHERE_OPS query unless the request
+// is wrapped in `runIncludeDeleted` (used by the trash-view endpoints).
+const SOFT_DELETABLE_MODELS: ReadonlySet<string> = new Set([
+  "Lead",
+  "Contact",
+  "Deal",
 ]);
 
 const WHERE_OPS = new Set([
@@ -110,6 +120,24 @@ function buildExtended() {
             const create = (a.create ?? {}) as Record<string, unknown>;
             a.where = { ...where, tenantId: ctx.tenantId };
             a.create = { ...create, tenantId: ctx.tenantId };
+          }
+
+          // Story 10.2 — soft-delete auto-filter. Layered AFTER the tenant
+          // injection so the WHERE clause carries both filters together. Skip
+          // entirely when the caller wrapped this query in `runIncludeDeleted`
+          // (trash-view list / detail / restore lookup).
+          if (
+            SOFT_DELETABLE_MODELS.has(model) &&
+            WHERE_OPS.has(operation) &&
+            !isIncludeDeleted()
+          ) {
+            const where = (a.where ?? {}) as Record<string, unknown>;
+            // Preserve any explicit `deletedAt` the caller already set
+            // (e.g. trash queries done via raw paths). The default is "active
+            // rows only" → `deletedAt IS NULL`.
+            if (where.deletedAt === undefined) {
+              a.where = { ...where, deletedAt: null };
+            }
           }
 
           return query(a);
