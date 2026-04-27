@@ -55,9 +55,12 @@ describe("AC3 — invoice send writes invoice.sent to event_outbox in same tx", 
     const send = await request(app)
       .post(`/invoices/${cre.body.data.id}/send`)
       .set("Authorization", `Bearer ${token}`);
-    expect(send.status).toBe(200);
+    expect(send.status).toBe(202);
     expect(send.body.data.status).toBe("SENT");
 
+    // Only the invoice.sent event was written via the event-bus producer
+    // (Story 11.1+11.2+11.3). The email enqueue went through SyncEmailService
+    // in tests (Story 11.4 test bypass) so no event_outbox row for email.send.
     const events = await rawPrisma().eventOutbox.findMany();
     expect(events).toHaveLength(1);
     expect(events[0]!.routingKey).toBe("invoice.sent");

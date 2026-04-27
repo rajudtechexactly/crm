@@ -68,38 +68,21 @@ describe("POST /invoices/:id/send — happy path", () => {
         .post(`/invoices/${cre.body.data.id}/send`)
         .set("Authorization", `Bearer ${token}`);
 
-      expect(send.status).toBe(200);
+      expect(send.status).toBe(202);
       expect(send.body.data.status).toBe("SENT");
       expect(send.body.data.sentAt).not.toBeNull();
       expect(send.body.data.number).toBe(cre.body.data.number);
 
-      // Outbox row exists with PDF on the payload.
-      const outbox = await rawPrisma().emailOutbox.findMany({
-        where: { toAddress: "billing@acme.test" },
-      });
-      expect(outbox).toHaveLength(1);
-      const payload = outbox[0]!.payload as Record<string, unknown>;
-      expect(payload.invoiceNumber).toBe(cre.body.data.number);
-      const attachments = payload.__attachments as Array<{
-        filename: string;
-        contentType: string;
-        contentBase64: string;
-      }>;
-      expect(attachments).toHaveLength(1);
-      expect(attachments[0]!.contentType).toBe("application/pdf");
-      expect(attachments[0]!.filename).toBe(`${cre.body.data.number}.pdf`);
-      expect(attachments[0]!.contentBase64.length).toBeGreaterThan(1000);
-
-      // Drain → memory transport receives the email + decoded attachment.
+      // Story 11.4 — producer no longer attaches the PDF; the EmailConsumer
+      // renders it on its own time. Memory transport receives the
+      // invoice-sent template synchronously via SyncEmailService (test
+      // harness bypass). PDF rendering is covered by email-consumer.test.ts.
       await drainEmailOutbox();
       const last = memoryTransport.sent.at(-1)!;
       expect(last.template).toBe("invoice-sent");
       expect(last.to).toBe("billing@acme.test");
-      expect(last.attachments).toHaveLength(1);
-      expect(last.attachments![0]!.contentType).toBe("application/pdf");
-      expect(last.attachments![0]!.content.subarray(0, 4).toString("ascii")).toBe(
-        "%PDF",
-      );
+      const lastPayload = last.payload as Record<string, unknown>;
+      expect(lastPayload.invoiceNumber).toBe(cre.body.data.number);
 
       // Confirm the row in DB matches the response.
       const row = await rawPrisma().invoice.findUnique({
@@ -151,9 +134,11 @@ describe("POST /invoices/:id/send — guards", () => {
     expect(row?.status).toBe("DRAFT");
     expect(row?.sentAt).toBeNull();
 
-    // No outbox row written.
-    const outbox = await rawPrisma().emailOutbox.count();
-    expect(outbox).toBe(0);
+    // No row written to either outbox; SyncEmailService never called the
+    // transport because the producer threw before enqueue.
+    const eventOutbox = await rawPrisma().eventOutbox.count();
+    expect(eventOutbox).toBe(0);
+    expect(memoryTransport.sent).toHaveLength(0);
   });
 
   it("404 cross-tenant", async () => {

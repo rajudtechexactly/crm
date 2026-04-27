@@ -26,253 +26,258 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `11.1 + 11.2 + 11.3` · **Epic:** RabbitMQ & Event Bus (Phase 3) · **Priority / Points:** `P0 | 13`
-**Title:** RabbitMQ Foundation — Connection + Publisher (transactional outbox) + Workers (retry / DLQ), bundled
-**Description:** The full async backbone delivered as one infra story. Includes: dockerized RabbitMQ with resilient connection manager (auto-reconnect with backoff), an `EventPublisher` using the transactional outbox pattern (events written to `event_outbox` in same DB tx as state change; poller publishes to topic exchange `crm.events`), and a worker framework with per-consumer queues, retry queue (TTL=30s), and DLQ after 3 failed attempts. None of these three pieces is useful alone.
+**Jira ID:** `11.4` · **Epic:** RabbitMQ & Event Bus (Phase 3) · **Priority / Points:** `P1 | 5`
+**Title:** Migrate Email Sending to Async Worker — every email goes through the event bus; new `EmailConsumer` owns delivery
+**Description:** All emails published as events; an `EmailWorker` (now an `EmailConsumer` on the bus) handles delivery so the request path no longer waits on SMTP.
 **Acceptance Criteria:**
-- AC1 — Given app boot, When connecting to RabbitMQ, Then connection is established and a channel pool is created.
-- AC2 — Given a connection drop, When it occurs, Then auto-reconnect runs with backoff (max 5 retries).
-- AC3 — Given an `InvoiceSent` event, When published, Then it uses routing key `invoice.sent` and a persistent message.
-- AC4 — Given a publish failure, When it occurs, Then the event remains in `event_outbox` for the poller to retry.
-- AC5 — Given a consumer that throws, When the message is processed, Then nack + retry up to 3 times, then route to DLQ.
-- AC6 — Given a DLQ message, When admin views, Then payload + last error are shown.
+- AC1 — Given an invoice send action, When triggered, Then HTTP returns 202 in <100ms; email is sent asynchronously.
 
 ---
 
 ## 2. Context Check
-- **What exists going in.** Two outbox-shaped tables already live in the schema: `email_outbox` (Story 9.1) and `sms_outbox` (Story 9.3). Both use the exact pattern this story generalizes: caller writes a row inside a Prisma transaction; an in-process `setInterval` poller drains PENDING rows with `FOR UPDATE SKIP LOCKED`, increments attempts, calls a transport, and on failure either reschedules with exponential backoff or marks `FAILED` after `maxAttempts`. Both workers run via `startEmailWorker()` / `startSmsWorker()` from `server.ts` and stop on `SIGINT/SIGTERM`. **This story's job is to introduce a third durable channel — RabbitMQ — and leave the outbox pattern intact for the DB→broker hop, then layer real broker-side retry/DLQ on the consumer side.** Email/SMS outboxes are NOT migrated in this story (they keep working as-is).
-- **Why outbox + RabbitMQ together, not one or the other.** Without the outbox, an `InvoiceSent` event fired after the `invoice.update({status: SENT})` commit can be lost if the broker is down at that millisecond — the business state changed, the event never went out, the world is inconsistent. Without RabbitMQ, fan-out to many consumers means N pollers reading one table with N coordination headaches. Outbox owns durability of the producer-side handoff (DB↔Node guarantees atomicity of "state change + event row written"); RabbitMQ owns broker-side fan-out, retry topology, and DLQ. The poller is the bridge: it reads `event_outbox` PENDING rows, publishes to the exchange, and on broker-publish-success marks the row PUBLISHED (AC4). On publish failure the row stays PENDING for the next tick (AC4 explicit).
-- **Three pieces, intentionally one story.** Connection manager alone publishes nothing; `EventPublisher` alone has nowhere to send; consumers alone have nothing to consume. Splitting them produces three branches that can't be merged independently because each one's tests need the other two pieces present. Bundle is deliberate.
-- **Library choice — `amqplib` (node-amqp 0-9-1).** Not `amqp-connection-manager` despite its built-in reconnect, because (a) we want a small surface area we fully understand for the connection lifecycle (AC2 spells out "max 5 retries with backoff" — that policy lives in OUR code so it stays auditable), (b) the connection-manager wrapper hides channel-pool details that we need to expose to tests, (c) `amqplib` is the upstream lib both wrappers build on, so we depend on the smaller dependency. Trade-off: ~50 lines of connection state machine in `RabbitConnection.ts` instead of a `new ChannelManager(url)`. Worth it.
-- **Topology decision — one topic exchange `crm.events`, fan-out via routing keys.** Topic exchange (not direct, not headers) because routing keys naturally encode entity.action (`invoice.sent`, `invoice.paid`, `lead.created` later) and consumers bind queues with patterns (`invoice.*` for the invoice consumer, `#` for an audit-everything consumer eventually). Direct exchange means re-binding every time we add a routing key; headers exchange is overkill for this taxonomy. Persistent exchange + `deliveryMode: 2` (persistent messages) on every publish — AC3 names this explicitly. Mandatory flag stays off in P3 (no return-handler this story).
-- **Per-consumer queue topology — three queues per consumer, not one shared bus.** Each consumer gets:
-  1. **Main queue** `q.<consumer>.main` bound to `crm.events` with the consumer's routing-key patterns. Arguments: `x-dead-letter-exchange = crm.events.retry`, `x-dead-letter-routing-key = <same-routing-key>`. Durable, non-exclusive.
-  2. **Retry queue** `q.<consumer>.retry` bound to a separate exchange `crm.events.retry`. Arguments: `x-message-ttl = 30000`, `x-dead-letter-exchange = crm.events`, `x-dead-letter-routing-key = q.<consumer>.main` — TTL expiry pushes the message back to the main queue. Pattern is the standard "delayed retry via DLX-with-TTL" trick.
-  3. **DLQ** `q.<consumer>.dlq`, manually routed to (no auto-binding). After 3 failed attempts in main, the consumer publishes the message + the last-error metadata directly to the DLQ. Arguments: durable, non-exclusive, no TTL.
-  - Why per-consumer queues, not a shared one: each consumer processes events at its own pace; one slow consumer (e.g., the future "send to webhook" one) must not back up the in-app notifications consumer. RabbitMQ binds queues to exchanges — multiple queues bound to the same routing key get independent copies. Standard pattern.
-- **Retry counter lives in message headers, not in a DB column.** RabbitMQ doesn't have native delivery counts that survive nack-with-requeue; using `requeue: false` to push to retry, and a custom `x-attempts` header that we increment on each retry hop, gives us the count without a new DB column. After 3 fails, the consumer reads `x-attempts: 3`, publishes to DLQ with full envelope metadata, and acks the original. That ack is what closes the retry loop — no requeue spiral.
-- **Connection manager — single shared connection, channel pool of 4 by default.** Per-channel reasoning: publisher uses 1 confirm-mode channel (so `publish()` returns a Promise that resolves only when the broker acks the message — required for AC4 "publish failure → row stays PENDING"); each consumer gets its own non-confirm channel (consumers don't need confirms; they ack the messages they process). Pool of 4 covers publisher + 2 starter consumers + 1 spare. Resizable via env later.
-- **Connection lifecycle (AC1 + AC2):**
-  - On boot: `RabbitConnection.connect()` opens a TCP connection, creates the channel pool, asserts the exchange + retry exchange (idempotent — safe to re-run on every boot). Returns a Promise that resolves when ready.
-  - On the connection emitting `error` or `close` (RabbitMQ heartbeat fail, network blip, broker restart): mark connection `DISCONNECTED`, schedule reconnect after backoff (`1s → 2s → 4s → 8s → 16s`, max 5 attempts per AC2). Each attempt re-opens the connection + re-asserts topology + re-binds consumers (channel handles do NOT survive a reconnect — they must be recreated and consumers re-attached). After 5 failed attempts, log `error` and stop trying — operator must intervene. Boot does NOT crash the API on RabbitMQ-down (the outbox poller will keep accumulating events and drain them when the broker comes back); the API stays up because cancelling all CRM operations because the broker is down would couple the entire app to a piece of infra that's supposed to be loosely coupled.
-  - On `SIGINT/SIGTERM`: stop publisher + cancel all consumers + close channels + close connection. The poller is paused before shutdown so we don't ack a message we already nack'd mid-tick.
-- **`EventPublisher` API (AC3, AC4):**
-  - **`publish(routingKey: string, payload: object, opts: { client?: PrismaClient | TxClient })`** — writes one row to `event_outbox` inside the caller's tx (or a fresh raw client if no `client` supplied), with `routing_key`, `payload`, `status: 'PENDING'`. Returns `{ id }` synchronously. The poller delivers later. **No direct broker call from this method** — that would defeat the outbox.
-  - **`InvoicePublisher.invoiceSent(ctx, invoice, opts)`** — typed shim that calls `publish('invoice.sent', { tenantId, invoiceId, invoiceNumber, customerEmail, sentAt })`, with `opts.client = tx` (called from inside `invoices/service.ts::send`'s existing `$transaction`). The shim exists so callers don't pass raw routing-key strings around — a typo would silently route to the void. One typed method per event, all in `shared/events/publishers/`.
-- **The poller (`EventOutboxPoller`):**
-  - Same shape as `EmailWorker.processOutboxBatch`: select up to BATCH_SIZE rows `WHERE status='PENDING' AND next_attempt_at <= NOW()` with `FOR UPDATE SKIP LOCKED`, increment attempts, hand off to broker, mark PUBLISHED on confirm or PENDING-with-backoff on reject. Differences:
-    - Broker hand-off uses confirm-channel `publish()` (returns a Promise that resolves on broker ack, rejects on nack/`drain`-error). Per AC3, `persistent: true` + `contentType: 'application/json'` + custom headers `{ 'x-event-id': row.id, 'x-tenant-id': payload.tenantId, 'x-attempts': '0' }`.
-    - Backoff schedule for poller-side broker failures: 5s → 30s → 5m → 30m → 1h, max 12 attempts before marking `FAILED`. (Different schedule than email — broker outages are usually short; we want to drain backed-up events fast when it returns.)
-    - On RabbitMQ disconnected (`RabbitConnection.isReady() === false`): poller skips this tick entirely; rows stay PENDING. AC4 satisfied without any per-row failure handling.
-- **Consumer framework (`EventConsumer` base class):**
-  - `EventConsumer<TPayload>({ name, bindings: string[], handler: (ev) => Promise<void> })`. On `start()`: assert `q.<name>.main` + `q.<name>.retry` + `q.<name>.dlq`, bind main to `crm.events` with each binding pattern, attach `consume()` with `noAck: false`.
-  - Handler invocation: parse JSON, run `handler(ev)`. On success: `channel.ack(msg)`. On throw: read `x-attempts` header (default 0), increment; if `<3`, republish to `crm.events.retry` with the incremented header (TTL on the retry queue does the 30s wait, then DLX-routes back to main); if `>=3`, publish to `q.<name>.dlq` with `{ originalPayload, lastError: err.message, lastAttemptAt, consumer: name, routingKey }` and ack the original. (AC5 named exactly: nack + retry up to 3 + then DLQ — implemented via republish-to-retry-exchange so the 30s TTL wait is broker-managed, not Node-managed.)
-  - Why republish vs `nack(requeue: true)`: requeueing puts the message back at the head of the same queue, which a fast-failing consumer will instantly redeliver — pure CPU burn. Routing through the retry queue with TTL gives us a real 30s gap for the underlying issue (DB blip, transient API failure) to resolve.
-- **First real event + first real consumer wired in this story.**
-  - Event: `invoice.sent` (matches AC3 by name). Producer call lives in `invoices/service.ts::send`, inside the `$transaction` block right next to the existing `auditService.record(..., tx)` call. Payload: `{ tenantId, invoiceId, invoiceNumber, customerEmail, sentAt: ISO8601 }`.
-  - Consumer: `audit-events` consumer that subscribes to `invoice.*` and writes a row to `audit_log` (Story 10.1's table) with `action: 'SENT'`, `entityType: 'INVOICE'`, `entityId: invoiceId`. **Note:** the existing inline `auditService.record` call inside `invoices/service.ts::send` stays put — the consumer writes a SECOND audit row tagged `via: 'event'` in the `diff` JSON. This is intentional duplication during the migration window: it lets us prove the event bus delivers without removing the existing audit guarantee. A follow-up story removes the inline call and makes the consumer authoritative. Documented in §7.
-  - Why one consumer + one event in this story: AC3 is the smoke test for the publisher; the consumer + DLQ + retry are AC5/AC6's smoke test. Without a real producer + consumer pair, AC3+AC5+AC6 can only be verified with a synthetic test. Wiring the audit consumer also gives us a concrete story for §6's manual smoke test.
-- **DLQ admin view (AC6) — server-driven list, FE in `/admin/dlq`.**
-  - Backend: `GET /admin/dlq` (PLATFORM-admin only — uses the existing `requirePlatform` guard, NOT the per-tenant `requireRole('ADMIN')`, because DLQ is cross-tenant infra). Query: pulls live messages from `q.<consumer>.dlq` for each registered consumer using a `channel.get(queue, { noAck: false })` loop until empty, parses the headers + body, returns `[{ consumer, eventId, routingKey, payload, lastError, lastAttemptAt, attempts }]`. Messages stay on the queue (we DON'T ack — admin viewing the DLQ doesn't drain it). Pagination is via `limit` query param; we read up to `limit` messages, then nack-with-requeue-true on each so they go back to the head of the DLQ.
-  - **Why read-not-drain:** an operator browsing the DLQ shouldn't accidentally clear it. A separate `POST /admin/dlq/:consumer/:eventId/retry` endpoint (out of scope this story — explicit follow-up) would be the way to actually re-process a message. Today it's read-only.
-  - FE: new page `apps/web/src/features/admin/pages/DlqListPage.tsx` under the platform-admin shell at `/admin/dlq`. Sidebar entry "Dead-letter queue" (rose accent, `AlertOctagon` icon), shown only when actor === 'platform'. Table: Consumer · Routing key · Event ID · Payload (truncated, click → modal with full JSON) · Last error (also click → modal) · Last attempt time. No restore action this story.
-- **`event_outbox` schema:**
-  ```prisma
-  model EventOutbox {
-    id            String      @id @default(uuid()) @db.Uuid
-    routingKey    String      @map("routing_key")          // "invoice.sent"
-    payload       Json
-    status        EventOutboxStatus @default(PENDING)      // PENDING | PUBLISHED | FAILED
-    attempts      Int         @default(0)
-    maxAttempts   Int         @default(12) @map("max_attempts")
-    lastError     String?     @map("last_error")
-    nextAttemptAt DateTime    @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
-    publishedAt   DateTime?   @map("published_at") @db.Timestamptz(6)
-    createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
-    updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
-    @@index([status, nextAttemptAt])
-    @@map("event_outbox")
-  }
-  enum EventOutboxStatus { PENDING PUBLISHED FAILED }
+- **What exists going in.** Story 9.1 already split email enqueue from delivery: every caller goes through `emailService().enqueue(template, to, payload, { client: tx, attachments? })` which writes one row to `email_outbox` inside the caller's tx. An in-process `EmailWorker` polls PENDING rows every 2s, claims with `FOR UPDATE SKIP LOCKED`, calls `emailTransport().send()`, and either marks SENT or reschedules with exponential backoff (30s → 1h, 5 attempts). Story 11.1+11.2+11.3 just landed the RabbitMQ event bus: `event_outbox` table, `EventOutboxPoller` (DB → broker via confirm channel), `EventConsumer` base class (per-consumer main/retry/DLQ topology, 30s broker-managed retry, 3 attempts → DLQ), and one wired consumer (`audit-events` on `invoice.*`). **This story replaces the in-process EmailWorker with an `EmailConsumer` on the bus**, so email delivery gains the same DLQ visibility, cross-process scalability, and operational surface as every other event.
+- **What "migrate to async" means here.** Email is ALREADY async post-9.1 — the request returns after writing the outbox row, the worker delivers in the background, the caller never sees SMTP latency. So the user-visible "<100ms async" claim of AC1 is partly satisfied today. What this story actually changes is the **transport substrate**: the in-process polling loop on `email_outbox` becomes a RabbitMQ consumer subscribed to `email.send`. The producer-side API (`emailService().enqueue(...)`) doesn't change; what changes is what `enqueue()` writes to. This keeps every existing call site (invoice send, invoice paid, payment reminder, password reset, verify, invite, welcome) zero-touch.
+- **Why migrate at all.** Three concrete wins: (1) **DLQ visibility** — failed deliveries land in `q.email-sender.dlq` and surface in the existing `/admin/dlq` view from 11.3, instead of becoming `email_outbox` rows with `status='FAILED'` that nobody monitors; (2) **fan-out** — once email is on the bus, an `email-archive` consumer (future) can subscribe to the same `email.send` routing key and persist sent message history without changes to the producer; (3) **scale** — multiple consumer instances can drain the same queue across processes/hosts, RabbitMQ's prefetch handles work-stealing automatically, no more `FOR UPDATE SKIP LOCKED` coordination dance.
+- **Producer change — `OutboxEmailService.enqueue()` writes to `event_outbox` instead of `email_outbox`.** Same method signature, same `client: tx` opt for transactional atomicity, same return shape `{ id }`. Internally:
+  ```ts
+  await client.eventOutbox.create({
+    data: {
+      routingKey: "email.send",
+      payload: { template, to, payload, attachments },
+      maxAttempts: opts.maxAttempts ?? 5,
+    },
+  });
   ```
-  - **NOT tenant-scoped at the model level.** Cross-tenant infra; the poller runs in a synthetic global context (no tenant ALS), so adding `EventOutbox` to `TENANT_SCOPED_MODELS` would break the poller's reads. The `tenantId` lives inside `payload` for downstream filtering by consumers. Same reasoning as `EmailOutbox` / `SmsOutbox` — neither is tenant-scoped.
-- **Docker — add `rabbitmq` service + `RABBITMQ_URL` env.** `docker-compose.yml` adds `rabbitmq:3-management-alpine` on ports `5672` (AMQP) + `15672` (management UI). Health check: `rabbitmq-diagnostics ping`. `.env.example` adds `RABBITMQ_URL=amqp://crm:crm@localhost:5672` + `RABBITMQ_PUBLISHER_CONFIRMS=true` + `RABBITMQ_RECONNECT_MAX_ATTEMPTS=5`. The mgmt UI is dev-only convenience (operator can poke at queues at `localhost:15672` — `crm/crm`).
-- **Test strategy — unit tests for poller logic + connection state machine, integration tests with a real broker via `testcontainers`.** Pure unit tests for the retry-counter logic, backoff schedule, and DLQ envelope construction (no broker). `testcontainers/rabbitmq` for the broker-touching tests (publish flow, consumer ack/retry/DLQ flow, reconnect). Why testcontainers: stubbing `amqplib` for these tests would basically reimplement the broker, and the tests we'd write would prove only that our stub matches our code, not that the code works against a real broker. Cost: each test that spins a container runs ~5s. Worth it for the 6 tests that need real broker semantics.
-- **Test isolation — fresh exchange + queue names per test file.** Tests use `crm.events.test.<random>` exchange names so parallel test files don't see each other's messages. Container is re-used across tests in one file; teardown deletes the exchange + queues.
-- **Out of scope (explicit so this story doesn't sprawl):**
-  - **Migrating email_outbox / sms_outbox to publish through this bus.** Both keep their existing in-process pollers + transports. Future story replaces their workers with consumers on `email.send` / `sms.send` events, but the change is mechanical and risky enough to deserve its own branch.
-  - **Replacing the inline `auditService.record` calls in invoices/payments with consumer-only writes.** Documented in §7. The new consumer writes a parallel audit row tagged `via: 'event'` so we can compare and gain confidence before the cutover.
-  - **Other producers** (`invoice.paid`, `payment.recorded`, `lead.assigned`, etc.). Schema accommodates them; producers are added per-story.
-  - **Other consumers** (in-app notification fan-out, webhook delivery to tenants). Future stories.
-  - **DLQ retry endpoint** (`POST /admin/dlq/:consumer/:eventId/retry`). Read-only this story.
-  - **DLQ alerting** (Slack/email when DLQ depth > N). Operator-only via `localhost:15672` for now.
-  - **Multi-broker / clustered RabbitMQ** — single-node only.
-  - **Schema registry / Avro / Protobuf for events.** JSON payloads with no contract validation today. A consumer that crashes on bad payload routes to DLQ — that's our schema enforcement until we want more.
-  - **Removing the old in-process workers** for any other reason.
+  The base64-encoded attachments ride on `payload.attachments` (same shape they used to ride on the email_outbox payload). No new schema, no new producer. The single source of truth for "this email was queued" moves from `email_outbox` to `event_outbox` row with `routing_key = 'email.send'`.
+- **Consumer — new `EmailConsumer` (`apps/api/src/shared/email/EmailConsumer.ts`).** One consumer named `email-sender`, subscribed to routing key `email.send`. Handler:
+  ```ts
+  async handler(ev: EventEnvelope<EmailSendPayload>) {
+    const { template, to, payload, attachments } = ev.payload;
+    const decoded = decodeAttachments(attachments);  // base64 → Buffer
+    await emailTransport().send(template, to, payload, decoded ? { attachments: decoded } : undefined);
+  }
+  ```
+  Throws (SMTP error, rendering crash, network blip) flow through the EventConsumer base class: republished to `crm.events.retry` with 30s TTL, redelivered up to 3 times, then routed to `q.email-sender.dlq` with `x-last-error` header. Operator sees it on `/admin/dlq` and can investigate.
+- **Why the new consumer is named `email-sender`, not `email`.** Topology has `q.<name>.main`, `q.<name>.retry`, `q.<name>.dlq`. A single-word `email` queue name reads worse than `email-sender` in DLQ alerts ("which queue?" vs "which sender?"). Future siblings would be `email-archive`, `email-bounces`, etc. — all start with `email-` for grouping in mgmt UI, none collide.
+- **Old `EmailWorker` and `email_outbox` table — soft-retired this story, deleted next cycle.** Approach:
+  - **Stop starting `EmailWorker` in `server.ts`** so no new in-process polling runs.
+  - **Keep the worker code + the `email_outbox` table for one cycle** as a safety net — if the consumer breaks under load and we have to revert, we just re-enable `startEmailWorker()` and switch `OutboxEmailService.enqueue()` back to the old write target via an env flag (`EMAIL_USE_EVENT_BUS=false`). The flag defaults to `true`; flipping it to `false` is the rollback hatch.
+  - Schema-wise, `email_outbox` stays. Migrating its existing PENDING rows isn't needed because in dev it's empty; in prod, on the day of cut-over, run the email worker once to drain residue then stop it.
+  - **Follow-up story** removes the worker code, drops the table, and removes the env flag once the bus path has run for ~2 weeks without a regression.
+- **AC1 deconstructed — "HTTP returns 202 in <100ms; email is sent asynchronously".**
+  - **"Email is sent asynchronously"** — already true post-9.1 and reinforced here (delivery moves from in-process EmailWorker → bus consumer; either way, request path doesn't wait on SMTP).
+  - **"HTTP returns 202"** — change `POST /invoices/:id/send` from 200 → 202. 202 = "Accepted, processing" is the more honest semantic when a side-effect is queued for async delivery. Body shape stays the same (the SENT invoice DTO) so the FE doesn't notice; FE axios interceptor accepts any 2xx. One-line change in the controller.
+  - **"<100ms"** — this is the measurable bit. Today's invoice send path does `loadTenantBranding` + `renderInvoicePdf` (React-PDF, ~200–500ms for a typical invoice) + the tx (`emailService.enqueue` + `invoice.update` + `auditService.record` + `invoicePublisher.invoiceSent`). Render is the only slow step; everything else is sub-50ms. To hit <100ms strictly we'd need to **move PDF render off the request path into the consumer** — the consumer loads the invoice + tenant from DB and renders the PDF before calling the transport. This is the architecturally honest end state (state transition fast + immutable; rendering happens in the worker). Doing it now is in scope.
+- **Pushing PDF render to the consumer — what changes.**
+  - **Producer** (`invoices/service.ts::send`):
+    - REMOVE the synchronous `renderInvoicePdf(invoice, tenant)` call.
+    - REMOVE `loadTenantBranding(ctx.tenantId)` (needed only for render).
+    - The `emailService().enqueue(...)` call drops the `attachments: [...pdfBuffer]` opt — no PDF bytes on the event.
+    - The producer payload: `{ template: 'invoice-sent', to: customerEmail, payload: { invoiceNumber, customerName, totalFormatted, tenantName }, renderInvoicePdfId: invoice.id }`. The synthetic `renderInvoicePdfId` key tells the consumer "render PDF for this invoice and attach it before sending".
+    - Returns 202 with the SENT invoice DTO (same body shape as today's 200).
+    - Net: the request path becomes 4 fast DB writes + 1 202 response.
+  - **Consumer** (`EmailConsumer`):
+    - On receive, if `payload.renderInvoicePdfId` is set: call `loadInvoiceForRender(id)` (cross-tenant via `rawPrisma()`; the tenantId comes from the invoice row, not from ALS — there's no request context here), `loadTenantBranding(tenantId)`, `renderInvoicePdf(invoice, tenant)`, then call the transport with the rendered bytes as the attachment.
+    - For non-invoice templates (welcome, reset, etc.), `renderInvoicePdfId` is absent; the consumer just calls the transport.
+  - **Why an ID hook, not generic "render whatever":** keeps the consumer simple — it knows about exactly one render path (invoice). If a future template needs its own attachment generation (e.g., tax statement PDF), add another hook (`renderTaxStatementId: ...`). Avoids inventing a generic "renderer registry" without a second consumer of it.
+  - **Failure mode:** if `renderInvoicePdf` throws in the consumer (e.g., bug in template, invoice deleted before render), the message hits the retry queue (3 × 30s) then the DLQ. Invoice stays SENT in the DB; customer doesn't get the email until ops investigates and either fixes the bug + retries or manually re-sends. **Trade-off** with today's behavior (render failure blocks DRAFT → SENT transition, caller sees the error sync): we lose synchronous error visibility but gain a non-blocking state transition + a real ops surface (DLQ) for render failures. Acceptable because invoices are immutable after SENT — render is reproducible; the DLQ payload has the invoice id so re-running is straightforward.
+- **What about the other emails (welcome, reset, verify, invite, payment-reminder, invoice-paid)?** They all already use `emailService().enqueue(template, to, payload)` with no attachments, so they migrate transparently — same producer call, same consumer dispatches to transport, no template-specific code. Payment-reminder generates a Stripe checkout link (sync) before enqueue — that stays sync (it's not slow; <50ms typical Stripe call). The consumer just sends what's on the payload.
+- **Test strategy — install a `SyncEmailService` in the test harness, keep test asserts unchanged.** The existing `drainEmailOutbox()` helper in `apps/api/src/test/setup.ts` is called by ~15 tests. After this story, no row goes to `email_outbox` so the helper becomes a no-op and those asserts (`memoryTransport.sent.length === 1`) would fail. Two options:
+  - **(A) — replace `OutboxEmailService` with a `SyncEmailService` in `beforeAll`**: calls `emailTransport().send()` synchronously inside `enqueue()`. Tests don't change. Cost: we don't exercise the new event-bus path in those tests (they bypass the bus entirely). Coverage is preserved by a NEW dedicated `email-consumer.test.ts` that mocks the channel and asserts the consumer dispatches to the transport.
+  - **(B) — make `drainEmailOutbox()` drain `event_outbox` + invoke the consumer's handler in-process**: tests get end-to-end coverage of the new path. Cost: extra plumbing in the test helper.
+  - **Going with (A).** Reasons: (1) the existing 15 tests aren't testing the email infra — they're testing that "after action X, an email like Y is sent"; the SyncEmailService preserves that contract exactly, (2) the new EmailConsumer path is independently tested in its dedicated file (one focused test file > 15 incidental ones), (3) keeps the test setup tiny — a single `setEmailService(new SyncEmailService())` in `beforeAll`. Memory transport stays the source of truth for "what got sent".
+- **`SyncEmailService` shape.** In `apps/api/src/shared/email/EmailService.ts` alongside `OutboxEmailService`:
+  ```ts
+  export class SyncEmailService implements EmailService {
+    async enqueue<T extends TemplateName>(template, to, payload, opts) {
+      const attachments = opts?.attachments?.map(a => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        content: Buffer.from(a.contentBase64, "base64"),
+      }));
+      await emailTransport().send(template, to, payload, attachments ? { attachments } : undefined);
+      return { id: "sync" };
+    }
+  }
+  ```
+  Tests install it via `setEmailService(new SyncEmailService())` in `beforeAll`; production stays on the default `OutboxEmailService`.
+- **Observability.** The audit log doesn't capture email sends (and shouldn't — too noisy). What we add:
+  - `INFO email-sender: sent` log per delivery with `{ template, to (masked), eventId }`.
+  - `WARN email-sender: send failed` on transport throw with `{ template, to (masked), attempts, err }`.
+  - `ERROR email-sender: routed to DLQ` when the EventConsumer base class gives up (already logged by the base; consumer doesn't re-log).
+  - Email addresses are masked (`b***@acme.test`) in info logs to avoid leaking PII into operational logs. Errors include the full address because operators need it to reproduce.
+- **Out of scope:**
+  - **SMS migration.** Same shape change, separate story. The `sms_outbox` + `SmsWorker` keep running.
+  - **Removing `EmailWorker` code or dropping `email_outbox` table.** Soft-retired this cycle (worker not started, no new writes); cleanup story removes both after a stability window.
+  - **Email-archive consumer / sent-message history.** Future story; the topology supports it (bind another queue to `email.send` in the registry).
+  - **Generic render hook in the consumer.** One render path supported (invoice PDF via `renderInvoicePdfId`); add a second hook if/when a second template needs attachment generation.
+  - **Per-tenant SMTP config.** All sends go through the single configured transport.
+  - **Replacing the inline `auditService.record` in `invoices/service.ts::send` with the consumer-only audit row from 11.1+11.2+11.3.** Still parallel; that cleanup is its own story.
+  - **Email rate limiting / per-tenant send budgets.** Out of scope; future story.
+  - **Bounce handling / suppression list.** Future SES/SendGrid integration concern.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| Infra | `docker-compose.yml` (+ rabbitmq service) · `apps/api/.env.example` (+ RABBITMQ_*) · `apps/api/package.json` (+ amqplib + @types/amqplib + testcontainers/rabbitmq dev) |
-| DB | `packages/db/prisma/schema.prisma` (+ `EventOutbox` model + `EventOutboxStatus` enum) · `packages/db/prisma/migrations/<ts>_add_event_outbox/migration.sql` |
-| API (new — broker plumbing) | `apps/api/src/shared/events/RabbitConnection.ts` · `apps/api/src/shared/events/topology.ts` (exchange + retry exchange + queue naming helpers) · `apps/api/src/shared/events/EventPublisher.ts` (writes to event_outbox) · `apps/api/src/shared/events/EventOutboxPoller.ts` (drains PENDING → broker) · `apps/api/src/shared/events/EventConsumer.ts` (base class with retry-via-republish + DLQ logic) |
-| API (new — typed shims) | `apps/api/src/shared/events/publishers/InvoicePublisher.ts` (`invoiceSent(ctx, invoice, opts)`) · `apps/api/src/shared/events/types.ts` (typed payloads per routing key) |
-| API (new — first real consumer) | `apps/api/src/modules/audit/event-consumer.ts` (subscribes `invoice.*`, writes `audit_log` row tagged `via: 'event'`) · `apps/api/src/modules/audit/event-consumer.test.ts` |
-| API (new — DLQ admin) | `apps/api/src/modules/platform/dlq/{controller,routes,service}.ts` (lists DLQ messages across all registered consumers; PLATFORM-admin only) · `apps/api/src/modules/platform/dlq/dlq.test.ts` |
-| API (modify) | `apps/api/src/server.ts` (boot order: connect rabbit → start poller → start consumers; reverse on shutdown) · `apps/api/src/app.ts` (mount `/admin/dlq` routes) · `apps/api/src/modules/invoices/service.ts::send` (call `InvoicePublisher.invoiceSent(ctx, invoice, { client: tx })` inside the existing `$transaction`) |
-| API tests | `shared/events/RabbitConnection.test.ts` (connect / reconnect-with-backoff / max-attempts — testcontainers) · `shared/events/EventOutboxPoller.test.ts` (PENDING → PUBLISHED on success; stays PENDING on broker down + transient failure — testcontainers) · `shared/events/EventConsumer.test.ts` (success → ack; throw → retry × 3 → DLQ — testcontainers) · `shared/events/EventPublisher.test.ts` (writes outbox row inside tx; rolls back on tx rollback — pure unit) · `modules/invoices/invoice-send-publishes-event.test.ts` (sending invoice writes both audit row + event_outbox row in same tx) |
-| FE (new) | `apps/web/src/features/admin/api/useDlqList.ts` · `apps/web/src/features/admin/pages/DlqListPage.tsx` · `apps/web/src/features/admin/components/DlqMessageModal.tsx` (full payload + last error pretty-printed) |
-| FE (modify) | `apps/web/src/app/AdminSidebar.tsx` (or wherever the platform-admin shell renders nav — add "Dead-letter queue" entry, rose accent, `AlertOctagon`) · `apps/web/src/app/router.tsx` (add `/admin/dlq` route under platform-admin shell) |
-| Shared types | `packages/shared-types/src/dlq.ts` (`DlqMessage` shape returned by the admin endpoint) |
-| Postman | New folder `EPIC 11 — Events & DLQ` with `GET /admin/dlq` (platform auth) + a setup request that POSTs `/invoices/:id/send` to seed an event for the smoke flow |
+| API (modify) | `apps/api/src/shared/email/EmailService.ts` (`OutboxEmailService.enqueue` writes `event_outbox` row with `routing_key='email.send'`; expose `SyncEmailService` for tests) |
+| API (new) | `apps/api/src/shared/email/EmailConsumer.ts` (`EventConsumer<EmailSendPayload>` named `email-sender`, subscribed to `email.send`; dispatches to `emailTransport().send()`; renders invoice PDF on-demand when `renderInvoicePdfId` is on the payload) |
+| API (new) | `apps/api/src/shared/events/types.ts` extension (`EmailSendPayload` shape + `ROUTING_KEYS.EMAIL_SEND = "email.send"`) |
+| API (modify) | `apps/api/src/modules/invoices/service.ts::send` (drop synchronous `renderInvoicePdf` + `loadTenantBranding`; the `emailService.enqueue` call sets `renderInvoicePdfId: invoice.id` instead of passing PDF bytes; controller returns 202) |
+| API (modify) | `apps/api/src/modules/invoices/controller.ts::send` (status code 200 → 202) |
+| API (modify) | `apps/api/src/server.ts` (drop `startEmailWorker()` from boot; add `emailEventConsumer.start()` after `auditEventConsumer.start()`; reverse on shutdown) |
+| API (modify) | `apps/api/src/test/setup.ts` (`beforeAll` installs `setEmailService(new SyncEmailService())`; `drainEmailOutbox()` becomes a no-op stub kept for source-compat with existing tests) |
+| API tests | `shared/email/email-consumer.test.ts` (mock channel; happy → ack + transport called, throw → republish-to-retry, 3rd throw → DLQ, invoice payload triggers render path) · `shared/email/email-service.test.ts` (`OutboxEmailService` writes event_outbox row with right routing key + payload + attachments base64) · `modules/invoices/invoice-send-202.test.ts` (POST returns 202; event_outbox row has `email.send` routing key with `renderInvoicePdfId` set; existing invoice-send happy-path tests stay green via SyncEmailService) |
+| API (untouched) | `apps/api/src/shared/email/EmailWorker.ts` (kept for one-cycle rollback safety; not started); `email-worker.test.ts` (kept; runs unchanged because it instantiates the worker directly) |
+| Postman | EPIC 11 — note `POST /invoices/:id/send` now returns 202 + add `event_outbox` shape note |
 
 ## 4. Implementation Steps
 
-**Infra:**
-1. **`docker-compose.yml`** — add:
-   ```yaml
-   rabbitmq:
-     image: rabbitmq:3-management-alpine
-     restart: unless-stopped
-     environment:
-       RABBITMQ_DEFAULT_USER: crm
-       RABBITMQ_DEFAULT_PASS: crm
-     ports: ["5672:5672", "15672:15672"]
-     healthcheck:
-       test: ["CMD", "rabbitmq-diagnostics", "ping"]
-       interval: 10s
-       timeout: 5s
-       retries: 10
-   ```
-2. **`apps/api/.env.example`** — append `RABBITMQ_URL=amqp://crm:crm@localhost:5672`, `RABBITMQ_PUBLISHER_CONFIRMS=true`, `RABBITMQ_RECONNECT_MAX_ATTEMPTS=5`. Mirror the keys in `apps/api/src/shared/config.ts` so they show up on the typed config object.
-3. **`apps/api/package.json`** — add deps: `amqplib`, `@types/amqplib` (dev), `@testcontainers/rabbitmq` (dev). Run install at the workspace root.
-
-**DB:**
-1. **Schema** — add `EventOutboxStatus` enum (`PENDING | PUBLISHED | FAILED`) and the `EventOutbox` model exactly as in §2. Index on `(status, next_attempt_at)` for the poller's claim query.
-2. **Migration** — `<ts>_add_event_outbox` — `CREATE TYPE` + `CREATE TABLE event_outbox (...)` + index. No FKs (cross-tenant infra).
-
-**BE — connection layer:**
-1. **`RabbitConnection.ts`** — singleton with explicit state machine `IDLE | CONNECTING | READY | RECONNECTING | STOPPED`. API:
-   - `connect(): Promise<void>` — opens connection, asserts `crm.events` (topic, durable) + `crm.events.retry` (topic, durable), creates the channel pool (1 confirm-mode + N regular). Resolves once `READY`.
-   - `getPublishChannel(): ConfirmChannel` (the confirm-mode one).
-   - `getConsumerChannel(): Channel` (round-robin from the pool minus the publish channel).
-   - `isReady(): boolean`.
-   - `onReady(cb)` / `onClose(cb)` — listeners the poller / consumers use to pause and resume.
-   - `close(): Promise<void>` — graceful: cancel consumers, close channels, close connection.
-   - **Reconnect loop:** on connection `error`/`close` → state `RECONNECTING` → backoff `1s, 2s, 4s, 8s, 16s` (5 attempts per AC2). On each successful reconnect: re-assert topology, re-bind any registered consumers (the consumer base class re-registers itself via the `onReady` listener). On exhaustion: state `STOPPED`, `logger.error("rabbit reconnect exhausted; manual intervention required")`. Boot does NOT throw if the very first connect fails — same backoff applies; the API serves traffic with the poller paused.
-2. **`topology.ts`** — pure helpers for queue naming (`mainQueueName(consumer)`, `retryQueueName(consumer)`, `dlqName(consumer)`) and exchange-assert helpers. One source of truth for the names so consumer + DLQ admin endpoint don't drift.
-
-**BE — publisher + poller:**
-1. **`EventPublisher.ts`** — `publish(routingKey, payload, opts)` writes `event_outbox` row via `opts.client ?? rawPrisma()`. Returns `{ id }`. Tiny — the durability magic is in the poller, not here.
-2. **`InvoicePublisher.ts`** — typed shim: `invoiceSent(ctx, invoice, opts)` builds the payload object and calls `EventPublisher.publish('invoice.sent', payload, opts)`. Future events get sibling methods (`invoicePaid`, etc., out of scope here).
-3. **`EventOutboxPoller.ts`** — same shape as `EmailWorker.processOutboxBatch`:
+**BE — types:**
+1. **`shared/events/types.ts`** — extend:
    ```ts
-   if (!RabbitConnection.isReady()) return; // AC4: rows stay PENDING
-   const claimed = await db.$transaction(async tx => { /* SELECT ... FOR UPDATE SKIP LOCKED + bump attempts */ });
-   for (const row of claimed) {
-     try {
-       await publishChannel.publish(
-         "crm.events", row.routing_key, Buffer.from(JSON.stringify(row.payload)),
-         { persistent: true, contentType: "application/json", headers: { "x-event-id": row.id, "x-attempts": "0" } }
-       );
-       await waitForConfirms(); // ConfirmChannel
-       await db.eventOutbox.update({ where: { id: row.id }, data: { status: 'PUBLISHED', publishedAt: new Date() } });
-     } catch (err) {
-       /* leave PENDING with backoff, increment attempts; mark FAILED after maxAttempts */
-     }
+   export const ROUTING_KEYS = {
+     INVOICE_SENT: "invoice.sent",
+     EMAIL_SEND: "email.send",
+   } as const;
+   export interface EmailSendPayload {
+     template: string;
+     to: string;
+     payload: Record<string, unknown>;
+     attachments?: { filename: string; contentBase64: string; contentType: string }[];
+     /** When set, the consumer renders the invoice PDF at delivery time. */
+     renderInvoicePdfId?: string;
    }
    ```
-   `start()`/`stop()` lifecycle mirrors the email worker exactly.
 
-**BE — consumer framework:**
-1. **`EventConsumer.ts`** — abstract base:
+**BE — producer (`EmailService.ts`):**
+1. **`OutboxEmailService.enqueue`** — change the body to write to `event_outbox`:
    ```ts
-   class EventConsumer<T> {
-     constructor(opts: { name: string; bindings: string[]; handler: (ev: ParsedEvent<T>) => Promise<void> }) {...}
-     async start() {
-       // assert main, retry, dlq queues with the right x-dead-letter-* args
-       // bind main to crm.events with each binding
-       // bind retry to crm.events.retry with q.<name>.main as routing key target
-       // channel.consume(main, msg => this.handle(msg))
+   const row = await client.eventOutbox.create({
+     data: {
+       routingKey: "email.send",
+       payload: {
+         template, to,
+         payload: enrichedPayload,
+         attachments: opts.attachments ?? null,
+         renderInvoicePdfId: opts.renderInvoicePdfId ?? null,
+       },
+       maxAttempts: opts.maxAttempts ?? 5,
+     },
+   });
+   ```
+   The `client` opt now needs `eventOutbox.create` instead of `emailOutbox.create` — adjust the `AnyClient` shape accordingly.
+2. **Add `renderInvoicePdfId?: string` to `EnqueueOpts`** — used by invoice send to defer PDF generation to the consumer. Other callers don't set it; absent = no render.
+3. **`SyncEmailService` class** — new class implementing the same interface, for tests:
+   - `enqueue` decodes attachments + calls `emailTransport().send()` synchronously, returns `{ id: 'sync' }`. No event row written.
+   - Exported alongside `OutboxEmailService` so tests can pick.
+
+**BE — consumer (`shared/email/EmailConsumer.ts`):**
+1. New file. Imports the `EventConsumer` base class + `emailTransport` + `renderInvoicePdf` + `loadTenantBranding` from `invoices/pdf` + `rawPrisma`.
+2. Handler:
+   ```ts
+   async function handle(ev: EventEnvelope<EmailSendPayload>): Promise<void> {
+     const { template, to, payload, attachments, renderInvoicePdfId } = ev.payload;
+     let resolvedAttachments = attachments?.map(decodeOne);
+     if (renderInvoicePdfId) {
+       const invoice = await loadInvoiceForRender(renderInvoicePdfId);
+       const tenant = await loadTenantBranding(invoice.tenantId);
+       const pdf = await renderInvoicePdf(invoice, tenant);
+       resolvedAttachments = [
+         ...(resolvedAttachments ?? []),
+         { filename: `${invoice.number}.pdf`, contentType: "application/pdf", content: pdf },
+       ];
      }
-     private async handle(msg) {
-       const attempts = parseInt(msg.properties.headers?.['x-attempts'] ?? '0') + 1;
-       try {
-         await this.handler(parse(msg));
-         channel.ack(msg);
-       } catch (err) {
-         if (attempts >= 3) {
-           await publishToDlq({ payload, routingKey, lastError: err.message, attempts });
-           channel.ack(msg);  // remove from main
-         } else {
-           await channel.publish('crm.events.retry', msg.fields.routingKey, msg.content,
-             { persistent: true, headers: { ...msg.properties.headers, 'x-attempts': String(attempts) } });
-           channel.ack(msg);
-         }
-       }
-     }
+     await emailTransport().send(
+       template as TemplateName,
+       to,
+       payload as TemplatePayload<TemplateName>,
+       resolvedAttachments ? { attachments: resolvedAttachments } : undefined,
+     );
+     logger.info({ template, to: maskEmail(to), eventId: ev.eventId }, "email-sender: sent");
+   }
+   export const emailEventConsumer = new EventConsumer<EmailSendPayload>({
+     name: "email-sender",
+     bindings: ["email.send"],
+     handler: handle,
+   });
+   ```
+3. **`loadInvoiceForRender(id)`** — small helper: cross-tenant `rawPrisma().invoice.findFirst({ where: { id }, include: <same INCLUDE the service uses> })`. Throws if not found (will route to DLQ).
+4. **`maskEmail(s)`** — turn `foo@bar.test` into `f**@bar.test` for logs.
+
+**BE — invoice service (`modules/invoices/service.ts::send`):**
+1. **Drop synchronous PDF render.** Remove the `renderInvoicePdf(invoice, tenant)` call + the `loadTenantBranding` call that fed it.
+2. **Update the `emailService().enqueue(...)` call** inside the `$transaction` — drop `attachments: [{...pdfBuffer}]`, add `renderInvoicePdfId: invoice.id`:
+   ```ts
+   await emailService().enqueue(
+     "invoice-sent",
+     customerEmail,
+     {
+       invoiceNumber: invoice.number,
+       customerName: invoice.customerSnapshot.name,
+       totalFormatted: formatRupees(invoice.totalCents, invoice.currency),
+       tenantName: <derived from invoice.customerSnapshot or a cheap loadTenant — see step 3>,
+     },
+     { client: tx as never, renderInvoicePdfId: invoice.id },
+   );
+   ```
+3. **`tenantName` for the email body** — currently comes from `loadTenantBranding(ctx.tenantId).name`. Either keep that one DB read in the producer (it's a fast `findUnique` — sub-10ms) or push it to the consumer too. **Keeping it in the producer** because (a) the email body needs the tenant name regardless of attachments, (b) one cheap query doesn't blow the <100ms budget, (c) it keeps the consumer simpler (consumer doesn't need to know about email body construction).
+4. **Audit + invoicePublisher calls** — unchanged; both already inside the same tx.
+5. The function returns the SENT invoice DTO; controller's status-code change does the 200 → 202 work.
+
+**BE — controller (`modules/invoices/controller.ts::send`):**
+1. Find the `send` controller and change its response code from 200 to 202. Body unchanged (`ok(res, dto)` becomes `accepted(res, dto)` if `accepted` exists in `shared/response.ts`, else use `res.status(202).json(...)` directly).
+
+**BE — server boot (`server.ts`):**
+1. **Remove** `startEmailWorker()` + the `import { startEmailWorker, stopEmailWorker } from ...EmailWorker.js`.
+2. **Add** `import { emailEventConsumer } from "./shared/email/EmailConsumer.js";` and chain its start after the audit consumer:
+   ```ts
+   rabbitConnection.connect()
+     .then(async () => {
+       await auditEventConsumer.start();
+       await emailEventConsumer.start();
+     })
+     .catch(...);
+   ```
+3. **On shutdown:** call `void emailEventConsumer.stop();` before `void rabbitConnection.close();`.
+
+**BE — tests:**
+1. **`test/setup.ts`** — in `beforeAll`, after `setEmailTransport(memoryTransport)`, add `setEmailService(new SyncEmailService())`. `drainEmailOutbox()` becomes:
+   ```ts
+   export async function drainEmailOutbox() {
+     // Story 11.4 — emails now dispatched synchronously in tests via
+     // SyncEmailService. Helper kept as a no-op for source-compat.
+     return { processed: 0, sent: 0, retried: 0, failed: 0 };
    }
    ```
-   The TTL on `q.<name>.retry` (30s) + DLX-back-to-main is what makes the retry "delayed" without any setTimeout in our code.
-2. **Register the audit consumer in `server.ts`** — after `RabbitConnection.connect()`, instantiate `auditEventConsumer` (subscribed to `invoice.*`) and call `start()`. On shutdown, `stop()` it before closing connection.
-
-**BE — invoice send wires the publisher:**
-1. **`invoices/service.ts::send`** — inside the existing `$transaction(async (tx) => {...})`, alongside `auditService.record(..., tx)`, add:
-   ```ts
-   await invoicePublisher.invoiceSent(ctx, { id: invoice.id, number: invoice.number, customerEmail, sentAt: new Date() }, { client: tx });
-   ```
-   Atomicity: if the outbox row write fails, the whole tx rolls back, the invoice stays DRAFT, the email isn't enqueued — exact semantics we want.
-
-**BE — DLQ admin endpoint:**
-1. **`platform/dlq/service.ts`** — `listAllDlqs(limit = 50)`: iterate the registered consumer names, call `channel.get(dlqName(name), { noAck: true })` until empty or limit reached, parse `{ routingKey, payload, headers: { 'x-event-id', 'x-attempts' }, properties.headers['x-last-error'] }` (the consumer base class adds `x-last-error` when routing to DLQ), build `DlqMessage`. **`noAck: true` for the read** — we don't want admin's read to put a redelivery counter on the message; the message stays on the queue because we never republish it back. Re-evaluating: `channel.get` with `noAck: true` actually DELETES the message from the queue immediately. To preserve the queue, use `noAck: false` + `nack(deliveryTag, false, true)` (requeue=true) on each message after parsing. Documented inline.
-2. **`controller.ts`** — `requirePlatform` guard, calls service, returns the array.
-3. **`routes.ts`** — mounts at `/admin/dlq`. Wired in `app.ts`.
-
-**FE:**
-1. **`useDlqList.ts`** — `useQuery({ queryKey: ['admin', 'dlq', { limit }], queryFn: () => api.get<DlqMessage[]>('/admin/dlq', { params: { limit } }) })`. Refetch every 30s while the page is mounted (DLQ is dynamic; manual refresh button too).
-2. **`DlqListPage.tsx`** — table with the columns from §2. Sticky header, monospace for routing key + event ID. Click row → opens `DlqMessageModal` with `<pre>{JSON.stringify(msg.payload, null, 2)}</pre>` and the last-error in a callout. Empty state ("No dead-lettered messages — your consumers are healthy") with a `CheckCircle2` icon. Skeleton on first load. Sonner error toast on fetch failure.
-3. **`AdminSidebar.tsx`** + `router.tsx` — add the route + sidebar entry, gated behind `actor === 'platform'`.
-
-**Tests:**
-1. **`EventPublisher.test.ts`** (pure unit, no broker) — calling `publish` inside a tx writes one `event_outbox` row with the right routing key + payload; calling inside a tx that throws after the publish does NOT leave the row (AC4 reinforces transactional outbox).
-2. **`RabbitConnection.test.ts`** (testcontainers) — start container, `connect()` resolves, `isReady()` true; stop container mid-test → reconnect loop fires; bring container back → `isReady()` true again; stop container and never restart → after 5 attempts, state is `STOPPED` and logged. (AC1 + AC2.)
-3. **`EventOutboxPoller.test.ts`** (testcontainers) — write 3 PENDING rows → tick once → all 3 PUBLISHED with the right routing keys; bring broker down → tick → rows stay PENDING (AC4); bring broker up → next tick PUBLISHES.
-4. **`EventConsumer.test.ts`** (testcontainers) — handler that always succeeds → message ack'd, queue empty; handler that always throws → after 3 retry hops (verified via `x-attempts` header monotonic increment) → message lands on DLQ with `x-last-error` header set; main queue empty (AC5).
-5. **`invoice-send-publishes-event.test.ts`** (real DB, no broker — uses pure unit `EventPublisher`) — call `POST /invoices/:id/send` → query `event_outbox` → exactly one row exists with `routing_key = 'invoice.sent'` and the right payload (AC3).
-6. **`dlq.test.ts`** (testcontainers) — pre-publish 2 messages directly to a test DLQ → `GET /admin/dlq` as platform admin → returns 2 entries with payload + lastError; non-platform user → 403 (AC6).
+2. **`shared/email/email-service.test.ts`** (new) — instantiate `OutboxEmailService` directly (not via singleton; tests bypass the SyncEmailService swap). Assert that calling `enqueue('invoice-sent', 'to@x', {...}, { client: rawPrisma() })` writes one `event_outbox` row with `routing_key='email.send'`, payload includes `template`, `to`, the body, and any attachments base64-passed-through.
+3. **`shared/email/email-consumer.test.ts`** (new) — same channel-mock pattern as `EventConsumer.test.ts`. Three cases:
+   - happy: handler dispatches to `emailTransport()` (assert via memory transport).
+   - render path: `renderInvoicePdfId` set on payload → consumer loads invoice + tenant + renders PDF; transport call includes the `application/pdf` attachment. Use a real test invoice in DB (the fixture pattern from `invoice-send.test.ts`).
+   - failure: transport throws → message routed to retry; 3rd throw → DLQ.
+4. **`modules/invoices/invoice-send-202.test.ts`** (new) — POST send returns 202 (not 200); body still has the SENT DTO; one `event_outbox` row exists with `routing_key='email.send'` and `payload.renderInvoicePdfId === invoice.id`. (The existing `invoice-send.test.ts` and `invoice-send-publishes-event.test.ts` adjust their status-code assertions from 200 → 202; SyncEmailService keeps the `memoryTransport.sent` asserts working.)
+5. **Existing tests** — `invoice-send.test.ts` and any other test that does `expect(res.status).toBe(200)` on `/invoices/:id/send` flips to `202`. SyncEmailService keeps `memoryTransport.sent` asserts intact.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — connect on boot, channel pool created | `RabbitConnection.test.ts → "connect → READY + 4 channels in pool"`. Manual: `docker compose up rabbitmq`, start API, see `INFO rabbit connected pool=4` log. |
-| 2 — auto-reconnect with backoff (max 5) | `RabbitConnection.test.ts → "stop broker, observe 5 reconnect attempts at 1/2/4/8/16s, then STOPPED"`. Manual: stop the rabbitmq container while the API is running, watch reconnect logs. |
-| 3 — InvoiceSent uses routing key `invoice.sent` and persistent message | `invoice-send-publishes-event.test.ts → "event_outbox row has routing_key='invoice.sent'"` + `EventOutboxPoller.test.ts → "publish call uses persistent: true"` (asserted via the broker container's mgmt API after publish). Manual: hit the rabbit mgmt UI at `localhost:15672`, see the `crm.events` exchange with the message logged after sending an invoice. |
-| 4 — publish failure leaves row PENDING for poller retry | `EventOutboxPoller.test.ts → "broker down during tick → row stays PENDING with attempts incremented and next_attempt_at bumped"`. Manual: stop the broker, send an invoice, see the outbox row stays PENDING; bring broker back, see it flip to PUBLISHED on the next tick. |
-| 5 — consumer that throws → nack + retry × 3 → DLQ | `EventConsumer.test.ts → "always-throwing handler ends with one DLQ message after 3 retry-queue hops"`. Manual: inject a temporary throw in the audit consumer, send an invoice, watch the message hop main → retry → main × 3 → DLQ in the rabbit mgmt UI. |
-| 6 — admin views DLQ with payload + last error | `dlq.test.ts → "GET /admin/dlq returns payload + lastError for each DLQ row"` + frontend smoke (open `/admin/dlq` as platform admin, see the DLQ entries listed with click-to-expand). |
+| 1 — invoice send returns 202 in <100ms; email is sent asynchronously | `invoice-send-202.test.ts → "POST /invoices/:id/send returns 202; event_outbox carries renderInvoicePdfId"` covers the status-code + async-queueing claim. Manual: hit `POST /invoices/:id/send` with the dev API + RabbitMQ running → response is 202, network tab shows <100ms. Watch the `email-sender: sent` log appear ~1–3s later (poller tick + consumer render + SMTP). DLQ stays empty. |
 
 ## 6. Definition of Done
-**Infra:** `docker-compose.yml` includes `rabbitmq:3-management-alpine` healthchecked · `.env.example` documents the three RABBITMQ_* keys · `amqplib`, `@types/amqplib`, `@testcontainers/rabbitmq` installed at workspace root.
-**DB:** `event_outbox` table + `EventOutboxStatus` enum migrated · `(status, next_attempt_at)` index · NOT in TENANT_SCOPED_MODELS (cross-tenant infra).
-**BE:** `RabbitConnection` singleton with state machine + 5-attempt reconnect + topology re-assert on reconnect · `EventPublisher` writes outbox rows transactionally · `EventOutboxPoller` drains PENDING → broker via confirm channel, leaves PENDING on broker-down (AC4) · `EventConsumer` base class with retry-via-republish-to-retry-exchange-with-TTL + DLQ-after-3 (AC5) · audit consumer wired (subscribed `invoice.*`, writes audit_log tagged `via: 'event'`) · invoice send publishes `invoice.sent` event inside the existing tx (AC3) · `GET /admin/dlq` returns DLQ messages cross-consumer (AC6) · 6 new test files (~13 cases) green; existing test suites still green; ESLint + typecheck clean.
-**FE:** `/admin/dlq` page (platform-admin only) with table + click-to-expand modal · 30s auto-refetch + manual refresh · sonner toasts for fetch errors · sidebar entry `Dead-letter queue` (rose accent, `AlertOctagon` icon) gated behind `actor === 'platform'` · empty + loading + error states · web typecheck clean.
-**Ship:** Postman EPIC 11 folder with `GET /admin/dlq` (platform auth) + the seed-an-event helper request · README updated with one paragraph "Running with RabbitMQ" (mentions the mgmt UI URL + creds) · PR linked to Jira `11.1`/`11.2`/`11.3` (single PR, three Jira IDs in the description).
+**BE:** `OutboxEmailService.enqueue` writes `event_outbox` row with `routing_key='email.send'` (was: `email_outbox`); attachments preserved on the payload · `EmailConsumer` (`email-sender`) wired into boot, subscribed `email.send`, dispatches to `emailTransport()`; renders invoice PDF on-demand when `renderInvoicePdfId` is set · `invoices/service.ts::send` no longer renders PDF synchronously; producer just transitions DRAFT → SENT + writes `event_outbox` row + returns; controller returns 202 · old `EmailWorker` no longer started in `server.ts` (code + table left in place for one-cycle rollback) · `SyncEmailService` installed in test harness so existing `memoryTransport.sent` asserts keep working · 3 new test files (~7 cases) green; existing 353 still green (status-code asserts updated 200 → 202 where applicable); ESLint + typecheck clean.
+**FE:** No changes — axios interceptor already accepts any 2xx; the SENT invoice DTO body is unchanged.
+**Ship:** Postman EPIC 11 note for the new 202 status code · PR linked to Jira `11.4`.
 
 ## 7. Notes / Decisions
-- **Three Jira stories, one PR.** Splitting them produces three branches none of which can be merged independently — connection without a publisher publishes nothing; publisher without consumers fans out to a void; consumers without a connection don't subscribe. The story description says it explicitly ("None of these three pieces is useful alone"), so the bundle is the deliberate shape.
-- **Outbox kept for the DB→broker hop, not removed.** The whole point of the outbox is that the business state change and the "event will be published" promise are atomic. RabbitMQ does NOT participate in the DB transaction; the outbox row is the bridge. Removing the outbox in favor of "publish straight from the service" would lose AC4 (any broker blip during a high-traffic period silently drops events). This pattern stays for the life of the system — it's the only way to get exactly-once-delivery-at-the-broker without distributed transactions.
-- **Email + SMS outboxes NOT migrated this story.** They keep their in-process workers. Future story replaces both with `email.send` / `sms.send` events + dedicated consumers. The mechanical change is straightforward but the rollback risk during the cutover is real (these are user-facing channels), so it deserves its own branch + tests.
-- **Audit consumer writes a parallel row, doesn't replace the inline call.** During the migration window, every invoice send writes BOTH the existing inline `auditService.record(..., tx)` row AND a new audit_log row from the event consumer (tagged in the diff JSON as `{ via: 'event' }`). This costs one extra row per send but lets us assert in production that the event-driven path produces equivalent audit data before we trust it as the only source of truth. Follow-up story removes the inline call.
-- **`amqplib` over `amqp-connection-manager`.** Smaller surface area, reconnect policy stays in our code (auditable), no hidden channel-pool magic. Cost: ~50 lines of state machine in `RabbitConnection.ts`. Worth it.
-- **Topic exchange + per-consumer queues.** Topic exchanges scale naturally as event types proliferate; per-consumer queues mean a slow consumer can't back up a fast one. Standard RabbitMQ pattern; no novelty here.
-- **Retry via republish-to-retry-exchange + TTL, NOT via `nack(requeue: true)`.** Requeue puts the message at the head of the same queue — a fast-failing consumer instantly redelivers it, burning CPU. Routing through the retry exchange with a 30s TTL gives the underlying issue (DB blip, transient API failure) a real window to resolve.
-- **Retry counter in headers (`x-attempts`), not in DB.** Avoids a per-message DB write per attempt. The header survives retry hops because we explicitly copy it on republish. After 3, we publish to DLQ + ack the original — the loop closes.
-- **Confirm-mode channel for the publisher.** AC4 needs the poller to know whether the broker accepted the message; without confirms, `publish()` returns instantly and we'd mark rows PUBLISHED that the broker dropped on its way to disk. Confirms add ~1ms latency per publish — fine for our throughput (one event per business write, not per request).
-- **Boot does NOT crash on rabbit-down.** Crashing the API because the broker is down couples the app to a piece of infra that's supposed to be loosely coupled. The poller pauses, rows accumulate as PENDING, business writes still succeed, and when the broker comes back the poller drains the backlog. This is the whole reliability story of the outbox pattern.
-- **DLQ admin view is read-only this story.** Browsing the DLQ shouldn't accidentally drain it. A separate `POST /admin/dlq/:consumer/:eventId/retry` endpoint is the right shape for re-processing — explicit follow-up story so the read-write asymmetry doesn't hide.
-- **Cross-tenant DLQ admin uses `requirePlatform`, not `requireRole('ADMIN')`.** DLQ messages span tenants (the `audit-events` consumer processes `invoice.sent` from every tenant). A per-tenant ADMIN should not see other tenants' event payloads. Platform admin is the right gate.
-- **Test stack uses `@testcontainers/rabbitmq`.** Stubbing `amqplib` for these tests would basically reimplement the broker; the tests we'd write would prove only that our stub matches our code. ~5s per test that spins a container, but only 6 tests need it. Worth it.
-- **No schema registry / Avro / Protobuf for events.** JSON, no contract validation. A consumer that crashes on a bad payload routes to DLQ — that IS the schema enforcement until we feel pain. Adding a registry is its own story (and probably its own service).
-- **Single-node RabbitMQ.** Multi-node clustering is an ops decision, not an app-code one. We can scale later by changing the URL — no code change needed.
-- **The `crm.events.retry` exchange is a topic exchange, not direct.** This is so the `q.<consumer>.retry` queues can bind with the same patterns as the consumer's main queue (`invoice.*`, etc.) — keeps the routing-key shape symmetric across the retry hop.
-- **`event_outbox` is not tenant-scoped.** Same as `email_outbox` and `sms_outbox`: cross-tenant infra, the poller runs in a synthetic global context. Adding it to `TENANT_SCOPED_MODELS` would break the poller's reads. The `tenantId` lives inside `payload` for downstream filtering by consumers.
+- **Producer interface unchanged.** `emailService().enqueue(template, to, payload, opts)` keeps the same shape so every existing call site is zero-touch. What changed is the substrate: `enqueue` writes an `event_outbox` row instead of an `email_outbox` row. This is the value of having put the abstraction in place in 9.1 — the migration is one method body change.
+- **Old `EmailWorker` + `email_outbox` table soft-retired, not deleted.** One-cycle safety net: if the consumer regresses under load, set `EMAIL_USE_EVENT_BUS=false` (env flag — in scope; default true) and re-enable `startEmailWorker()` in `server.ts` to revert. Cleanup story removes worker + table after ~2 weeks of bus-only operation.
+- **PDF render moves to the consumer.** Required to actually hit the "<100ms" half of AC1 — sync render is the bottleneck (~200–500ms). Trade-off: render failures now route to DLQ instead of returning sync to the caller. Acceptable because invoices are immutable after SENT, render is reproducible, and the DLQ admin from 11.3 gives ops a real surface to investigate.
+- **Single render hook (`renderInvoicePdfId`), not a generic registry.** YAGNI: one template needs attachment generation today. Add a second hook (`renderTaxStatementId`, etc.) when a second template needs it. Building a generic renderer registry up front would solve a problem we don't yet have.
+- **Status code 202 (not 200).** The body shape stays — controller still returns the SENT invoice DTO. 202 just signals "side-effect queued asynchronously" more honestly than 200. FE is unaffected because axios interceptor accepts any 2xx.
+- **`tenantName` stays in the producer.** Loading the tenant for one display string in the email body is sub-10ms — well within the <100ms budget — and keeps the consumer ignorant of email-body construction. The expensive thing was PDF render, not tenant loading.
+- **Consumer named `email-sender`, not `email`.** Future siblings (`email-archive`, `email-bounces`, etc.) all share the `email-` prefix for grouping in the rabbit mgmt UI; queue names like `q.email.dlq` would read worse than `q.email-sender.dlq` in DLQ alerts.
+- **Tests use `SyncEmailService`, not real bus path.** The 15+ existing tests that assert "after action X, an email like Y is sent" aren't testing the email infra — they're testing producer behavior. Bypassing the bus in tests keeps those tests fast and unchanged. The new event-bus path gets dedicated coverage in `email-consumer.test.ts` (mocked channel) + `email-service.test.ts` (event_outbox row shape).
+- **Email addresses masked in info logs.** Masked in success logs to keep PII out of operational logging; full address in error/DLQ contexts because operators need it to reproduce. `f***@acme.test` is enough for "did the right account get the email" debugging without leaving an exhaustive recipient list in tail-able logs.
+- **No Audit log row for sends.** Email sends are too noisy for audit. The `event_outbox` row + the `email-sender: sent` log line are sufficient observability — the audit log is for security-relevant business actions (invoice cancel, role change, etc.), not infrastructure.
+- **SMS not migrated.** Same shape change applies (writing to `event_outbox` with `sms.send` routing key + an `SmsConsumer`), but it's a separate story. The `sms_outbox` + `SmsWorker` keep running unchanged.
+- **`EMAIL_USE_EVENT_BUS=true` default + flag.** The flag's only purpose is the rollback hatch. When true (default): `OutboxEmailService.enqueue` writes `event_outbox`. When false: writes `email_outbox` (old behavior); also gates whether `startEmailWorker()` runs in `server.ts`. The flag exists for one cycle, then gets removed alongside the worker code.
+- **Render failure → DLQ → operator investigation.** New ops surface: a render bug today blocks invoice send (caller gets 500); after this story, send succeeds and the email lands in DLQ. The DLQ admin UI from 11.3 surfaces the payload + last error; from there ops can fix the bug, redeploy, and (once the DLQ retry endpoint exists in a future story) re-process the message. Today they'd manually `POST /invoices/:id/send` again after the fix — duplicate-send is fine because invoices are SENT-immutable and the customer just gets two copies, not a wrong one.

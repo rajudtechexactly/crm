@@ -1406,12 +1406,12 @@
       "name": "EPIC 11 — RabbitMQ & Event Bus",
       "item": [
         {
-          "name": "Send invoice → publishes invoice.sent event (11.1+11.2)",
+          "name": "Send invoice → 202 + publishes invoice.sent + email.send events (11.1+11.2+11.4)",
           "request": {
             "method": "POST",
             "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
             "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/send", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "send"] },
-            "description": "Setup helper. Sending an invoice transitions DRAFT → SENT inside a single Prisma transaction that ALSO writes one row to event_outbox with routing_key 'invoice.sent'. The EventOutboxPoller drains it on the next 2s tick and confirm-publishes to the crm.events topic exchange. AC3 + AC4 happy path."
+            "description": "Story 11.4 — returns 202 Accepted (was 200) because the email side-effect is queued, not delivered, when we respond. Same DTO body shape as before. Sending an invoice transitions DRAFT → SENT inside a single Prisma transaction that ALSO writes TWO rows to event_outbox: (1) routing_key='invoice.sent' (audit-events consumer) and (2) routing_key='email.send' with renderInvoicePdfId set to the invoice id (email-sender consumer renders PDF + delivers via SMTP). The EventOutboxPoller drains both on the next 2s tick and confirm-publishes to the crm.events topic exchange. PDF render is no longer on the request path → response is sub-100ms."
           },
           "response": []
         },

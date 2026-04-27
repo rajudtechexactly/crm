@@ -418,7 +418,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 11.4 — Migrate Email Sending to Async Worker
+### Story 11.4 — Migrate Email Sending to Async Worker (✅ Done!)
 **Description:** All emails published as events; an `EmailWorker` handles delivery (decouples request latency).
 **Acceptance Criteria:**
 - Given an invoice send action, When triggered, Then HTTP returns 202 in <100ms; email is sent asynchronously.
@@ -429,7 +429,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 12: Chat System
 
-### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages
+### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages / Group messages
 **Description:** Authenticated Socket.IO gateway with per-tenant rooms, plus the first chat feature it supports — direct messages persisted in `messages`. The gateway is plumbing with no user value alone, so it ships together with DMs.
 **Acceptance Criteria:**
 - Given a logged-in user, When the WS connects with a JWT, Then they are joined to the `tenant:{id}` room.

@@ -4,10 +4,6 @@ import { logger } from "./shared/logger.js";
 import { closeDb } from "./shared/db.js";
 import { closeRawDb } from "./shared/db-escape.js";
 import {
-  startEmailWorker,
-  stopEmailWorker,
-} from "./shared/email/EmailWorker.js";
-import {
   startSmsWorker,
   stopSmsWorker,
 } from "./shared/sms/SmsWorker.js";
@@ -22,12 +18,17 @@ import {
   stopEventOutboxPoller,
 } from "./shared/events/EventOutboxPoller.js";
 import { auditEventConsumer } from "./modules/audit/event-consumer.js";
+import { emailEventConsumer } from "./shared/email/EmailConsumer.js";
 
 const app = createApp();
 
 const server = app.listen(config.apiPort, () => {
   logger.info({ port: config.apiPort, env: config.env }, "API listening");
-  startEmailWorker();
+  // Story 11.4 — old in-process EmailWorker no longer started. Email
+  // delivery now flows through the bus: producer writes event_outbox
+  // (routing_key=email.send), poller publishes to broker, EmailConsumer
+  // (`email-sender`) calls EmailTransport. Worker code kept in-tree for
+  // one-cycle rollback; cleanup story removes it after a stability window.
   startSmsWorker();
   startOverdueScheduler();
   // Story 11.1+11.2+11.3 — connect rabbit (async, non-blocking), then start
@@ -37,7 +38,10 @@ const server = app.listen(config.apiPort, () => {
   // rabbitConnection.onReady when the connection is established.
   rabbitConnection
     .connect()
-    .then(() => auditEventConsumer.start())
+    .then(async () => {
+      await auditEventConsumer.start();
+      await emailEventConsumer.start();
+    })
     .catch((err) => logger.error({ err }, "rabbit boot failed"));
   startEventOutboxPoller();
   bootstrapPlatformAdmin().catch((err) =>
@@ -47,11 +51,11 @@ const server = app.listen(config.apiPort, () => {
 
 function shutdown(signal: string): void {
   logger.info({ signal }, "Shutting down");
-  stopEmailWorker();
   stopSmsWorker();
   stopOverdueScheduler();
   stopEventOutboxPoller();
   void auditEventConsumer.stop();
+  void emailEventConsumer.stop();
   void rabbitConnection.close();
   server.close(async () => {
     await closeDb();

@@ -535,6 +535,30 @@ async function loadTenantBranding(tenantId: string): Promise<TenantBranding> {
   return tenant;
 }
 
+/**
+ * Story 11.4 — cross-tenant invoice loader for the EmailConsumer's PDF
+ * render path. The consumer runs without a tenant context (it's bus
+ * infra), so it can't go through the tenant-scoped `byId(ctx, id)`. Tenant
+ * isolation is preserved because the caller passes only the invoice id;
+ * the returned DTO carries `tenantId` which the consumer uses for the
+ * tenant-branding load.
+ */
+export async function loadInvoiceForRender(id: string): Promise<Invoice> {
+  const row = await rawPrisma().invoice.findFirst({
+    where: { id },
+    include: INCLUDE,
+  });
+  if (!row) throw Errors.notFound("Invoice not found");
+  return toDto(row);
+}
+
+/** Story 11.4 — same shape as the file-local helper, exposed for the EmailConsumer. */
+export async function loadTenantBrandingForRender(
+  tenantId: string,
+): Promise<TenantBranding> {
+  return loadTenantBranding(tenantId);
+}
+
 function formatRupees(cents: number, currency = "INR"): string {
   const value = cents / 100;
   try {
@@ -564,14 +588,16 @@ export async function renderPdf(ctx: Ctx, id: string): Promise<{
 }
 
 /**
- * Send a DRAFT invoice. Atomic: the PDF render runs first (failure aborts
- * before any DB write); then a single tx enqueues the email outbox row WITH
- * the PDF base64'd on the payload AND flips status DRAFT→SENT + stamps
- * `sentAt`. If anything inside the tx fails, both roll back and status
- * stays DRAFT (AC4).
+ * Send a DRAFT invoice. Story 11.4 made this fast: PDF render is no longer
+ * synchronous on the request path — the EmailConsumer renders it on its
+ * own time when it picks up the `email.send` event. The producer side is
+ * just two reads + one tx (UPDATE invoice + INSERT 1× audit_log + INSERT
+ * 1× event_outbox for `invoice.sent` + INSERT 1× event_outbox for
+ * `email.send`). Controller returns 202 because the email side-effect is
+ * queued, not delivered, when we respond.
  *
- * Snapshot-on-enqueue is intentional — re-rendering at delivery time would
- * let post-enqueue edits leak to the customer (wrong for a sent invoice).
+ * Atomicity: if anything inside the tx fails, the invoice stays DRAFT and
+ * neither event is published. The customer never gets a half-sent invoice.
  */
 export async function send(ctx: Ctx, id: string): Promise<Invoice> {
   const invoice = await byId(ctx, id);
@@ -591,9 +617,10 @@ export async function send(ctx: Ctx, id: string): Promise<Invoice> {
     );
   }
 
+  // We still need the tenant name for the email body (greeting / sender
+  // line). One findUnique is sub-10ms — well inside the AC1 budget. The
+  // 200–500ms PDF render moves to the EmailConsumer.
   const tenant = await loadTenantBranding(ctx.tenantId);
-  // Render synchronously up front — a render failure must NOT touch the DB.
-  const pdfBuffer = await renderInvoicePdf(invoice, tenant);
 
   const updated = await prisma().$transaction(async (tx) => {
     await emailService().enqueue(
@@ -607,13 +634,12 @@ export async function send(ctx: Ctx, id: string): Promise<Invoice> {
       },
       {
         client: tx as never,
-        attachments: [
-          {
-            filename: `${invoice.number}.pdf`,
-            contentBase64: pdfBuffer.toString("base64"),
-            contentType: "application/pdf",
-          },
-        ],
+        // Story 11.4 — no PDF bytes on the event. The EmailConsumer loads
+        // the invoice + tenant + renders the PDF before calling the
+        // transport. Invoices are SENT-immutable so the rendered bytes
+        // match what existed at SEND time even if rendering happens
+        // seconds later.
+        renderInvoicePdfId: invoice.id,
       },
     );
     const row = await tx.invoice.update({

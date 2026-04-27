@@ -37,9 +37,13 @@ export async function pdf(req: Request, res: Response): Promise<void> {
   res.send(buffer);
 }
 
+// Story 11.4 — 202 Accepted: state transition committed, email side-effect
+// queued for the EmailConsumer (renders PDF + delivers via SMTP). The DTO
+// shape is unchanged; only the status code shifts to be honest about the
+// async tail.
 export async function send(req: Request, res: Response): Promise<void> {
   const result = await service.send(req.context!, req.params.id!);
-  ok(res, result);
+  ok(res, result, undefined, 202);
 }
 
 export async function cancel(req: Request, res: Response): Promise<void> {

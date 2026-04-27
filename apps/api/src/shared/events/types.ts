@@ -9,6 +9,7 @@
 
 export const ROUTING_KEYS = {
   INVOICE_SENT: "invoice.sent",
+  EMAIL_SEND: "email.send",
 } as const;
 
 export type RoutingKey = (typeof ROUTING_KEYS)[keyof typeof ROUTING_KEYS];
@@ -19,6 +20,30 @@ export interface InvoiceSentPayload {
   invoiceNumber: string;
   customerEmail: string | null;
   sentAt: string; // ISO8601
+}
+
+/**
+ * Story 11.4 — payload for `email.send` events. The producer (every
+ * `emailService().enqueue(...)` call site) writes one of these to
+ * `event_outbox`; the EmailConsumer dispatches to the configured
+ * EmailTransport.
+ *
+ * `attachments` carries already-rendered binary attachments (base64) — used
+ * for cases where the producer has the bytes to hand. `renderInvoicePdfId`
+ * tells the consumer to render the invoice PDF on its own time + attach it
+ * before sending — used for invoice-sent so the producer doesn't pay the
+ * 200–500ms render cost on the request path.
+ */
+export interface EmailSendPayload {
+  template: string;
+  to: string;
+  payload: Record<string, unknown>;
+  attachments?: Array<{
+    filename: string;
+    contentBase64: string;
+    contentType: string;
+  }> | null;
+  renderInvoicePdfId?: string | null;
 }
 
 export interface EventEnvelope<T = unknown> {

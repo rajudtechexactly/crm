@@ -5,6 +5,7 @@ import { createApp } from "../../app.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { signAccess } from "../../shared/jwt.js";
 import { createWithOwner } from "../tenants/repo.js";
+import { memoryTransport } from "../../test/setup.js";
 
 const app = createApp();
 
@@ -105,9 +106,9 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
     await payInFull(ownerToken, id, totalCents);
 
     // No invoice-paid email for the owner.
-    const ownerEmails = await rawPrisma().emailOutbox.findMany({
-      where: { template: "invoice-paid", toAddress: ownerEmail },
-    });
+    const ownerEmails = memoryTransport.sent.filter(
+      (s) => s.template === "invoice-paid" && s.to === ownerEmail,
+    );
     expect(ownerEmails).toHaveLength(0);
 
     // In-app row for the owner still exists.
@@ -136,9 +137,9 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
     });
     expect(ownerInApp).toHaveLength(0);
 
-    const ownerEmails = await rawPrisma().emailOutbox.findMany({
-      where: { template: "invoice-paid", toAddress: ownerEmail },
-    });
+    const ownerEmails = memoryTransport.sent.filter(
+      (s) => s.template === "invoice-paid" && s.to === ownerEmail,
+    );
     expect(ownerEmails).toHaveLength(1);
   });
 
@@ -154,9 +155,9 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
     });
     expect(ownerInApp).toHaveLength(1);
 
-    const ownerEmails = await rawPrisma().emailOutbox.findMany({
-      where: { template: "invoice-paid", toAddress: ownerEmail },
-    });
+    const ownerEmails = memoryTransport.sent.filter(
+      (s) => s.template === "invoice-paid" && s.to === ownerEmail,
+    );
     expect(ownerEmails).toHaveLength(1);
     const payload = ownerEmails[0]!.payload as Record<string, unknown>;
     expect(payload.invoiceNumber).toMatch(/^INV-/);
