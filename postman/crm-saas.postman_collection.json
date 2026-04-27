@@ -1492,7 +1492,7 @@
           "response": []
         },
         {
-          "name": "Send a message in a conversation (12.3)",
+          "name": "Send a message in a conversation (12.3 + 12.5)",
           "request": {
             "method": "POST",
             "header": [
@@ -1500,8 +1500,24 @@
               { "key": "Content-Type", "value": "application/json" }
             ],
             "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "messages"] },
-            "body": { "mode": "raw", "raw": "{\n  \"body\": \"hello from postman\"\n}" },
-            "description": "AC3 — persists the message + emits chat:message:new to the conversation:{id} room (every member's sockets). 201 + the persisted DTO. body > 4000 → 400; non-member same-tenant → 403 (Story 12.3 AC2); cross-tenant outsider → 404 (enumeration defense)."
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"check this attachment\",\n  \"attachmentUrl\": \"{{attachmentUrl}}\",\n  \"attachmentMimeType\": \"image/png\",\n  \"attachmentName\": \"screenshot.png\",\n  \"attachmentSizeBytes\": 5242880,\n  \"attachmentWidth\": 1024,\n  \"attachmentHeight\": 768\n}" },
+            "description": "AC3 — persists the message + emits chat:message:new to the conversation:{id} room (every member's sockets). 201 + the persisted DTO. body > 4000 → 400; non-member same-tenant → 403 (Story 12.3 AC2); cross-tenant outsider → 404 (enumeration defense). Story 12.5 — body OR attachment is required (refine guard). attachmentUrl + mimeType + name + sizeBytes are all required when an attachment is included; width/height are optional but recommended for images (used by the FE to reserve layout space)."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload chat attachment (12.5)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/uploads", "host": ["{{baseUrl}}"], "path": ["chat", "uploads"] },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "file", "type": "file", "src": "" }
+              ]
+            },
+            "description": "Story 12.5 AC1 — upload an image (PNG/JPG/WebP/GIF) or a PDF, get back { url, mimeType, name, sizeBytes, width?, height? }. The FE then embeds those fields in a subsequent /chat/conversations/:id/messages call. Cap: 10 MB. Bad mime (e.g. text/csv) → 422 ATTACHMENT_BAD_MIME. AC2: > 10 MB → 413 ATTACHMENT_TOO_LARGE. The attachment is stored under crm-saas/chat/{tenantId}/{uuid} on Cloudinary; the public_id is server-minted (never the user's filename) so user-controlled bytes don't end up in URLs."
           },
           "response": []
         },

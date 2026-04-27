@@ -24,6 +24,13 @@ const MESSAGE_SELECT = {
   senderId: true,
   body: true,
   createdAt: true,
+  // Story 12.5 — attachment fields (all nullable on the row).
+  attachmentUrl: true,
+  attachmentMimeType: true,
+  attachmentName: true,
+  attachmentSizeBytes: true,
+  attachmentWidth: true,
+  attachmentHeight: true,
   sender: { select: { id: true, name: true, email: true } },
 } satisfies Prisma.MessageSelect;
 
@@ -38,6 +45,12 @@ function toMessageDto(row: MessageRow): ChatMessage {
     senderEmail: row.sender?.email ?? null,
     body: row.body,
     createdAt: row.createdAt.toISOString(),
+    attachmentUrl: row.attachmentUrl,
+    attachmentMimeType: row.attachmentMimeType,
+    attachmentName: row.attachmentName,
+    attachmentSizeBytes: row.attachmentSizeBytes,
+    attachmentWidth: row.attachmentWidth,
+    attachmentHeight: row.attachmentHeight,
   };
 }
 
@@ -315,6 +328,14 @@ export async function send(
         conversationId,
         senderId: ctx.userId,
         body: input.body,
+        // Story 12.5 — attachment fields are optional; Zod refine
+        // ensures (body || attachment) is present.
+        attachmentUrl: input.attachmentUrl ?? null,
+        attachmentMimeType: input.attachmentMimeType ?? null,
+        attachmentName: input.attachmentName ?? null,
+        attachmentSizeBytes: input.attachmentSizeBytes ?? null,
+        attachmentWidth: input.attachmentWidth ?? null,
+        attachmentHeight: input.attachmentHeight ?? null,
       },
       select: MESSAGE_SELECT,
     });

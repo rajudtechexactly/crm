@@ -26,206 +26,223 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `12.4` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 5`
-**Title:** Read Receipts + Typing Indicators + Sound notifications
-**Description:** Show "seen" timestamps and "typing…" in real time. Sound with notification when a new message arrives at the receiver end.
+**Jira ID:** `12.5` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 5`
+**Title:** File Attachments + Voice Chat + Emojis
+**Description:** Upload images/PDFs; stored in Cloudinary, link shared in message.
 **Acceptance Criteria:**
-- AC1 — Given user B reads a message, When seen, Then user A sees "seen at HH:MM".
-- AC2 — Given user B starts typing, When the typing event fires, Then "typing…" shows for A within 500ms.
-- (Implicit, from the description) — Given user A receives a new message while NOT viewing the conversation (or the tab isn't focused), Then a short notification sound plays.
+- AC1 — Given a 5MB file, When uploaded, Then the Cloudinary URL is returned and embedded in the message.
+- AC2 — Given a >10MB file, When uploaded, Then 413 is returned.
 
 ---
 
 ## 2. Context Check
-- **What exists going in.** Story 12.3 left us with per-member `lastReadAt` on `ConversationMember` (foundation for read receipts), an HTTP `POST /chat/conversations/:id/read` endpoint that flips it, and an auto-mark-as-read effect on the FE that fires when a conversation opens. Real-time fan-out goes via per-conversation Socket.IO rooms; the gateway already handles `chat:message:new` + `chat:conversation:added` server-emit pushes. **No client-to-server WS events exist yet** — every interaction so far has been HTTP-driven, with WS push-only. This story changes that for typing (typing has no business reason to persist; writing a row + invalidating caches every keystroke would be wasteful).
-- **Three features, one story — bundled because they share infra.** Read receipts + typing both ride the per-conversation room. Sound is a tiny client-only side-effect on the existing `chat:message:new` event. Splitting them produces three branches none of which would feel done — read receipts without the WS push aren't real-time; typing without the bus add-on doesn't work; sound without the existing `chat:message:new` is impossible. Bundle is right at 5 SP.
-- **Read receipts (AC1) — push the read-marker change over WS.**
-  - Today: `POST /chat/conversations/:id/read` flips my member's `lastReadAt` to `NOW()` and returns 204. The FE invalidates the conversations query so my unread count drops to 0 — but the **other** member doesn't learn about it until their next refresh. AC1 fails because A doesn't see "seen" until they refresh.
-  - Fix: in `controller.ts::markRead`, after the service call succeeds, `emitToConversation(convoId, "chat:conversation:read", { conversationId, userId: ctx.userId, readAt: <timestamp> })`. Every member in the room (including the reader's other tabs) gets it.
-  - **DTO change:** `ChatConversation.members` gains `lastReadAt: string | null` per member. The FE needs the initial state to render "seen" status on initial load (not just from live WS pushes for messages sent during the session). One field added to the existing `loadMembers` SELECT — no schema change.
-  - **FE rendering — DMs vs groups.**
-    - DM: under my last own-message, show "Seen HH:MM" iff the other member's `lastReadAt >= that message.createdAt`. If they haven't seen it yet, show nothing (an absence is the right tell — no UI clutter for unseen messages). The marker shows on **the last own-message only**, not every own-message — Slack/iMessage convention.
-    - Group: show "Seen by N" under my last own-message where N = count of other members whose `lastReadAt >= message.createdAt`. Click → small popover with the names + their seen times. Out of scope per the AC ("user A sees 'seen at HH:MM'" — singular implies DM-style); we'll show "Seen by N" without the popover this story (cheap to render, doesn't sprout new components). Popover is a small follow-up.
-  - **Live update path:** WS handler in `MessagesPage` listens to `chat:conversation:read`; on receive, patches the conversations cache to bump that member's `lastReadAt`. The MessageThread re-renders and the "Seen at" marker appears under my last sent message.
-- **Typing indicators (AC2) — first client-to-server WS events in this codebase.**
-  - **Why WS, not HTTP.** Typing is fire-and-forget per-keystroke; an HTTP roundtrip per character would melt the API and make sub-500ms latency impossible. WS is the right substrate.
-  - **Two events:**
-    - Client → server: `chat:typing` with `{ conversationId }`. Sent on each keystroke after a 2s throttle (server's TTL is 5s, so re-emitting every 2s while typing keeps the indicator alive without chatter). The handler validates membership (defense in depth — a malicious client can't spoof a typing indicator into a conversation they don't belong to), then broadcasts `chat:typing:from` to the conversation room (excluding the sender's own sockets).
-    - Server → client: `chat:typing:from` with `{ conversationId, userId, name, expiresAt }`. The client renders "<name> is typing…" and auto-hides after `expiresAt` passes (typically 5s after the last event). New events from the same user just refresh the timer.
-  - **No `chat:typing:stop` event.** Time-based auto-hide is simpler and equivalently good — Slack/Discord both do it this way. The composer's "user stopped typing" signal is a no-event; receivers just see the indicator vanish after the TTL.
-  - **Membership check on every emit — wrap socket-event handlers in a defense-in-depth scope.** The plan from Story 12.1+12.2 noted this would land when we added WS-side handlers; this is the moment. The typing handler does an inline Zod parse + a `rawPrisma().conversationMember.findUnique({...})` membership check; if the validation or the check fails, the event is dropped + logged at `warn`. WS has no first-class error response — silent drop is the right shape.
-  - **Tenant context for handler-driven DB reads.** When the typing handler validates membership it filters by `(conversationId, userId)` which is uniquely owned — no tenant scope needed for this narrow path. If a future WS handler does a multi-row read on a tenant-scoped table (e.g. typing-broadcast-with-recipient-list), wrap the body in `tenantContext.run({ tenantId, userId, role }, ...)` (same pattern as `requireTenant`). Documented hook in `gateway.ts`.
-  - **Group typing UX — multi-typer composition.**
-    - 1 typer: `Alice is typing…`
-    - 2 typers: `Alice and Bob are typing…`
-    - 3+: `Alice, Bob, and 2 others are typing…`
-  - The `…` is animated (three pulsing dots) so it reads as live, not stuck.
-- **Sound notifications (implicit AC, from the description).**
-  - **Trigger logic:** play on `chat:message:new` arrival when ALL of: (a) the sender is NOT me, (b) the user hasn't muted via the in-page toggle, (c) EITHER the conversation isn't currently open OR `document.hasFocus() === false`. Open + focused = the user is obviously seeing it; no point chiming.
-  - **Asset:** a single short OGG file (~10 KB), bundled in `apps/web/public/chat-notification.ogg`. Pre-loaded into a single `Audio` instance at module load so playback is instant. Volume capped at 0.5 to avoid jump-scaring users.
-  - **Mute toggle:** small bell icon in the MessagesPage header, persisted in `localStorage` under `crm.chat.muted = "true"`. Toggling it shows a sonner toast confirming the change. Default = unmuted (chimes on).
-  - **Browser autoplay policy.** Modern browsers block `audio.play()` until the user has interacted with the page. We catch the rejection silently — first chime might be missed on a fresh page load, but every subsequent one works because by then the user has clicked something.
-  - **No browser Notifications API push.** Out of scope — the description says "sound", not desktop notifications. Adding `new Notification(...)` would need a permissions prompt + service-worker plumbing; separate story (call it 12.5).
+- **Three features in the title; only one (file attachments) has ACs + a coherent 5 SP shape.** The description only talks about uploads; the ACs only test uploads. **Voice chat** is a 21+ SP undertaking (WebRTC peer connections, signaling server, ICE/STUN/TURN, media stream UI, browser permissions UX, fallback polling) — it cannot honestly fit alongside a 5 SP attachment feature. **Emojis** is small enough to bundle (~1 SP) and lifts the chat UX visibly. This plan ships **attachments + a small emoji picker**; voice chat gets a stub note in §7 spelling out why it's a separate epic.
+- **What exists going in.**
+  - **Cloudinary file storage** is already wired in `shared/storage/FileStorage.ts` (Story 2.4 — tenant logo). The interface has one method (`uploadLogo`); we generalize it by adding a second method (`uploadChatAttachment`) that stores under a different folder + returns the URL + bytes + width/height (when image). The `MemoryFileStorage` test mock gets a parallel method.
+  - **Multer** is already wired in `shared/upload.ts` with two existing presets (`logoUpload`, `csvUpload`). Adding a third (`chatAttachmentUpload`) follows the same shape: memory storage + size limit + fileFilter on mime type.
+  - **`Message` model** has `body: VarChar(4000)` and no attachment fields. We add four nullable columns: `attachment_url`, `attachment_mime_type`, `attachment_name`, `attachment_size_bytes`. Plus `attachment_width` + `attachment_height` for inline image rendering. Single attachment per message — multi-attachment is a future normalize-to-table change if/when we feel the pain.
+  - **Chat send endpoint** today validates `body: z.string().min(1).max(4000)`. Needs to allow body to be empty when an attachment is present, AND allow attachment to be absent when body is present. New constraint: at least one of (body, attachment) must be present.
+- **Two-step upload flow — the right shape, vs one-shot multipart-send.** Two paths considered:
+  - **A)** One multipart `POST /chat/conversations/:id/messages` request with the file inline. Simpler client-side; one HTTP roundtrip.
+  - **B)** Separate `POST /chat/uploads` (multipart) → returns `{ url, mimeType, name, sizeBytes, width?, height? }` → then the existing `POST /chat/conversations/:id/messages` (JSON) accepts the attachment fields.
+  - **Going with B.** Reasons: (1) the upload can fail or be slow on flaky networks; the user shouldn't lose their typed body if the upload errors halfway through, (2) the message-send endpoint stays JSON (axios interceptor unchanged; WS emit shape unchanged), (3) re-using the same `/chat/uploads` endpoint for future "drag image into composer" UX is trivial without touching the message routes, (4) the upload is tenant-scoped via `requireTenant` but doesn't need a `conversationId` — we can pre-upload before the user picks a destination.
+- **Validation matrix.**
+  - Allowed mime types: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`. The story says "images/PDFs" — this is a tight list. Any other type → 422 `ATTACHMENT_BAD_MIME`.
+  - Size cap: `MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024` (10 MB). Multer's `LIMIT_FILE_SIZE` → mapped to **HTTP 413 Payload Too Large** with code `ATTACHMENT_TOO_LARGE` (per AC2 verbatim — 413 not 422). The other two existing presets return 422; this one is the exception, mandated by the spec.
+  - Filename sanitization: store the original name (capped at 255 chars) on the message row for display; the public_id Cloudinary uses is derived (`crm-saas/chat/{tenantId}/{messageId-or-uploadId}`) so we never bake user-controlled filenames into URLs.
+- **Cloudinary `resource_type`.** `image` for images; `raw` for PDFs (Cloudinary treats PDFs as raw assets unless you opt into PDF-as-image transformations — which we don't need). Single helper picks the resource type from the mime.
+- **DB shape — denormalized columns on `messages`, not a join table.**
+  ```prisma
+  model Message {
+    // ... existing fields ...
+    body                  String   @db.VarChar(4000)  // becomes effectively-nullable via service-side rules
+    attachmentUrl         String?  @map("attachment_url")
+    attachmentMimeType    String?  @map("attachment_mime_type") @db.VarChar(100)
+    attachmentName        String?  @map("attachment_name") @db.VarChar(255)
+    attachmentSizeBytes   Int?     @map("attachment_size_bytes")
+    attachmentWidth       Int?     @map("attachment_width")
+    attachmentHeight      Int?     @map("attachment_height")
+  }
+  ```
+  - `body` stays NOT NULL at the DB level (we set it to "" when attachment-only, which is cheaper than a nullable column + NULLs everywhere in code). Service guard rejects `body === "" && !attachment`.
+  - Six new columns, all nullable, no new indexes. Image dimensions enable the FE to render `<img>` without layout shift before the asset loads.
+- **Emoji picker (small bonus matching the title).**
+  - Plain CSS-only picker — no `emoji-mart` dep (~150 KB). A 60-emoji curated grid covering the most-used Unicode emoji (smileys, hands, hearts, common reactions). Smile-icon button next to the paperclip in the composer; click opens a popover; click an emoji inserts it at the textarea's cursor.
+  - Browser native picker (Win+. / Ctrl+Cmd+Space) keeps working — this is just a friendlier always-available alternative.
+  - **No message reactions** in this story (👍 emoji as a reaction tag on a message). Reactions need a `MessageReaction` table + per-reaction WS events + UI affordance. Future story.
+- **FE rendering of attachments in the bubble.**
+  - **Image:** `<img src={url} class="rounded-lg max-w-[400px] max-h-[400px]" loading="lazy" />` with `width`/`height` attrs from the DB (avoids cumulative layout shift). Click → opens in new tab. No lightbox this story.
+  - **PDF:** small "card" — paperclip icon + `attachmentName` + size formatted (`1.2 MB`) + a download icon. Click → opens the URL in a new tab; the browser handles PDF preview natively.
+  - The `body` (if any) renders ABOVE the attachment in the bubble. Layout: text first, then the attachment block.
+- **WS event shape.** No change — `chat:message:new` just carries the new attachment fields on the existing payload. Receivers' `MessageBubble` re-renders with the attachment block when present.
 - **Out of scope:**
-  - **Group "seen by" detail popover** (click → list of members + their seen times). Story shows "Seen by N" without click-through; popover is a small follow-up.
-  - **Browser desktop notifications API** (`Notification.permission`, `new Notification(...)`). Sound is the only out-of-app channel this story.
-  - **Per-conversation mute** ("mute #sales but not #engineering"). Today's mute is page-wide.
-  - **Typing throttle on the server** (rate-limit per socket). The 2s client-side throttle is sufficient at our scale; revisit if abuse appears.
-  - **Read-receipts opt-out** ("don't show others when I've read their messages"). Slack and iMessage have this; out of scope. Future preference under Story 9.5's `NotificationPreference` table.
-  - **Typing indicator persistence** (no DB rows ever).
-  - **Marking individual messages as seen** (marks are per-conversation only — opening reads everything in one shot).
-  - **Cross-conversation "all clear"** (no global "mark all seen" button).
-  - **Push notifications for offline users** (the existing in-app notification center 9.4 path — not extended for chat in this story).
+  - **Voice chat (audio calls / voice messages).** Either interpretation is a multi-week build:
+    - *Audio calls* = WebRTC peer connections + signaling server (the existing Socket.IO gateway can carry the SDP/ICE exchange but the media path needs STUN/TURN servers, ICE candidate handling, browser mic permissions, peer connection state machine, in-call UI, screen-share later). 21+ SP minimum.
+    - *Voice messages* (record audio, upload like a file, recipient plays it back) = MediaRecorder API + a player component + the same upload pipeline as files. Smaller (~5 SP) but still its own story because the recording UX deserves design attention.
+  - **Multiple attachments per message.** Single attachment now; normalize to a `MessageAttachment` table when we feel the constraint.
+  - **Drag-and-drop into the message thread.** Future polish — the paperclip picker covers the AC.
+  - **Inline video / audio file rendering.** Out — only image and PDF this story.
+  - **PDF first-page thumbnail** (Cloudinary can transform PDFs to images). Out; the file card is enough.
+  - **Lightbox / image gallery.** Out; click-to-open-in-new-tab is the MVP.
+  - **Server-side virus scanning.** Cloudinary doesn't scan; ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees.
+  - **Per-tenant storage quotas.** Out — Cloudinary's per-tenant subdir makes accounting easy when we need it.
+  - **Attachment delete cascade** (when a message is deleted, delete the Cloudinary asset). Messages don't have a delete endpoint yet (chat is append-only). Tackle when delete lands.
+  - **Message reactions.** Out — needs its own table + event flow.
+  - **Custom emoji upload.** Way out.
+  - **Image compression before upload** (browser-side resize). Out — the 10MB cap is the gate. If users complain about long uploads, add it as polish.
+  - **Drag-paste-from-clipboard image upload.** Out; paperclip picker is the MVP.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| API (modify) | `apps/api/src/modules/chat/service.ts` (`loadMembers` returns `lastReadAt`; `markRead` returns `{ readAt: Date }` so the controller can include it on the emit) · `apps/api/src/modules/chat/controller.ts::markRead` (emit `chat:conversation:read` to the room after the service call) · `apps/api/src/shared/chat/gateway.ts` (register `chat:typing` handler in `io.on('connection')`; small inline Zod parse + membership check + room broadcast excluding sender) |
-| Shared types | `packages/shared-types/src/chat.ts` (`ConversationMember.lastReadAt: string \| null`; new event names `CHAT_EVENTS.CONVERSATION_READ` + `TYPING` + `TYPING_FROM`) |
-| API tests | `modules/chat/chat-read-receipts.test.ts` (~3 cases: mark read populates lastReadAt; member.lastReadAt round-trips on conversation list; controller emits chat:conversation:read on read) · `shared/chat/gateway-typing.test.ts` (~3 cases — real Socket.IO server: A emits chat:typing → B receives chat:typing:from within 500ms; non-member's chat:typing → no broadcast + warn log; bad-payload → silently dropped) |
-| FE (new) | `apps/web/src/features/chat/utils/sound.ts` (preloaded `Audio` instance + `playMessageChime()` with autoplay-rejection swallowed) · `apps/web/src/features/chat/utils/muteStore.ts` (Zustand store backed by localStorage `crm.chat.muted`) · `apps/web/src/features/chat/components/TypingIndicator.tsx` (renders "<X> is typing…" with animated dots) · `apps/web/src/features/chat/components/SeenReceipt.tsx` (renders "Seen HH:MM" or "Seen by N" under the last own-message) · `apps/web/src/features/chat/socket/useTypingStore.ts` (per-conversation typers map, expires entries on TTL via 1s tick) · `apps/web/public/chat-notification.ogg` (small chime asset) |
-| FE (modify) | `apps/web/src/features/chat/socket/useChatSocket.ts` (expose `emit(event, payload)` so the composer can fire `chat:typing`) · `apps/web/src/features/chat/components/MessageComposer.tsx` (throttled `chat:typing` emit on keystroke; reset on send) · `apps/web/src/features/chat/components/MessageThread.tsx` (render `<TypingIndicator>` at the bottom of the message list; render `<SeenReceipt>` under the last own-message) · `apps/web/src/features/chat/pages/MessagesPage.tsx` (subscribe to `chat:conversation:read` + `chat:typing:from`; bell-icon mute toggle in the header; play sound on `chat:message:new` per the trigger rules) |
-| Postman | EPIC 12 — note that `/read` now also broadcasts WS event `chat:conversation:read`; no new HTTP routes |
+| DB | `packages/db/prisma/schema.prisma` (+ 6 nullable attachment columns on `Message`) · `packages/db/prisma/migrations/<ts>_chat_attachments/migration.sql` |
+| API (modify) | `apps/api/src/shared/storage/FileStorage.ts` (`uploadChatAttachment` method on `FileStorage` + `CloudinaryStorage` + `MemoryFileStorage`) · `apps/api/src/shared/upload.ts` (`chatAttachmentUpload` multer preset + `mapChatAttachmentMulterError` returning **413** for size; `MAX_CHAT_ATTACHMENT_BYTES` + `ALLOWED_CHAT_ATTACHMENT_MIME` constants) · `apps/api/src/modules/chat/schema.ts` (relax `sendMessageBodySchema`: body min 0; require at-least-one-of `body \| attachment`) · `apps/api/src/modules/chat/service.ts` (`send` accepts attachment fields + writes them on the row; `toMessageDto` includes them) · `apps/api/src/modules/chat/controller.ts` (new `uploadAttachment` handler; existing `send` accepts the new body fields) · `apps/api/src/modules/chat/routes.ts` (POST `/chat/uploads` with `chatAttachmentUpload.single("file")` middleware) |
+| Shared types | `packages/shared-types/src/chat.ts` (`ChatMessage` gains 6 attachment fields all `\| null`; new `ChatAttachmentUploadResult` shape returned by `/chat/uploads`) |
+| API tests | `modules/chat/chat-attachments.test.ts` (~5 cases: 5MB image upload returns Cloudinary URL → embed in send → DB row carries it; >10MB → 413; bad mime → 422; send with neither body nor attachment → 422; image attachment dimensions captured on response) |
+| FE (new) | `apps/web/src/features/chat/api/useUploadAttachment.ts` (multipart POST `/chat/uploads`) · `apps/web/src/features/chat/components/AttachmentChip.tsx` (preview chip in the composer for the picked file) · `apps/web/src/features/chat/components/AttachmentInBubble.tsx` (renders inline image OR PDF file card inside `MessageBubble`) · `apps/web/src/features/chat/components/EmojiPicker.tsx` (small popover with a curated 60-emoji grid; inserts at cursor) |
+| FE (modify) | `apps/web/src/features/chat/components/MessageComposer.tsx` (paperclip + smile buttons; file picker → upload → attach; emoji picker → insert) · `apps/web/src/features/chat/components/MessageBubble.tsx` (renders `<AttachmentInBubble>` when message has attachment) · `apps/web/src/features/chat/api/useSendMessage.ts` (POST body includes the attachment fields) |
+| Postman | EPIC 12 — new `Upload chat attachment` (multipart) + updated `Send message` body example showing attachment fields |
 
 ## 4. Implementation Steps
 
-**BE — service + controller:**
-1. **`service.ts::loadMembers`** — extend the SELECT to include `lastReadAt`; map to `lastReadAt: r.lastReadAt ? r.lastReadAt.toISOString() : null` in the DTO.
-2. **`service.ts::markRead`** — change the return type from `Promise<void>` to `Promise<{ readAt: Date }>`; capture the `new Date()` you set, return it. Existing callers that discard the result keep working.
-3. **`controller.ts::markRead`** — capture the returned `readAt`, then:
+**DB:**
+1. **Schema** — add the six nullable attachment columns to `Message`. No new indexes (we don't query by attachment fields).
+2. **Migration** `<ts>_chat_attachments` — six `ALTER TABLE messages ADD COLUMN ... NULL`. Backwards-compatible: existing rows have NULLs; readers tolerate NULLs.
+
+**BE — storage:**
+1. **`FileStorage` interface** — add a third method:
    ```ts
-   emitToConversation(req.params.id!, "chat:conversation:read", {
-     conversationId: req.params.id!,
-     userId: req.context!.userId,
-     readAt: readAt.toISOString(),
+   uploadChatAttachment(input: {
+     buffer: Buffer;
+     mimeType: string;
+     tenantId: string;
+     uploadId: string; // uuid for the public_id
+   }): Promise<{
+     url: string;
+     publicId: string;
+     bytes: number;
+     width: number | null;
+     height: number | null;
+   }>;
+   ```
+2. **`CloudinaryStorage`** — `resource_type` = `image` for `image/*`, `raw` for `application/pdf`. `public_id` = `crm-saas/chat/{tenantId}/{uploadId}`. No `overwrite: true` (each upload gets a fresh id; we never re-upload to the same public_id). Returns the secure URL + bytes from Cloudinary's response + width/height (NULL for PDFs).
+3. **`MemoryFileStorage`** — synthesizes a fake URL `memory://chat/{tenantId}/{uploadId}` + records the call so tests can assert.
+
+**BE — upload middleware:**
+1. **`shared/upload.ts`** — append:
+   ```ts
+   export const ALLOWED_CHAT_ATTACHMENT_MIME = [
+     "image/png", "image/jpeg", "image/webp", "image/gif",
+     "application/pdf",
+   ] as const;
+   export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+   // ...
+   export const chatAttachmentUpload = multer({
+     storage: memoryStorage,
+     limits: { fileSize: MAX_CHAT_ATTACHMENT_BYTES, files: 1 },
+     fileFilter: chatAttachmentFileFilter,
+   });
+   export function mapChatAttachmentMulterError(err: unknown): AppError {
+     if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
+       return new AppError("ATTACHMENT_TOO_LARGE", 413,  // ← AC2: 413, not 422
+         `Attachment must be ${MAX_CHAT_ATTACHMENT_BYTES / 1024 / 1024} MB or smaller`);
+     }
+     // ... shape mirrors the existing mapMulterError + mapCsvMulterError
+   }
+   ```
+2. **AppError + global error handler** — verify it honors the 413 status. If not, add a tiny mapping in `errorHandler.ts` so the response really is `413 Payload Too Large` (not 500).
+
+**BE — chat module:**
+1. **`schema.ts::sendMessageBodySchema`** — change to:
+   ```ts
+   export const sendMessageBodySchema = z.object({
+     body: z.string().trim().max(4000).optional().default(""),
+     attachmentUrl: z.string().url().optional(),
+     attachmentMimeType: z.string().max(100).optional(),
+     attachmentName: z.string().max(255).optional(),
+     attachmentSizeBytes: z.number().int().positive().optional(),
+     attachmentWidth: z.number().int().positive().nullable().optional(),
+     attachmentHeight: z.number().int().positive().nullable().optional(),
+   }).refine(
+     (v) => v.body.length > 0 || !!v.attachmentUrl,
+     { message: "Message must have a body or an attachment", path: ["body"] },
+   ).refine(
+     (v) => !v.attachmentUrl || (!!v.attachmentMimeType && !!v.attachmentName && !!v.attachmentSizeBytes),
+     { message: "Attachment requires url + mimeType + name + sizeBytes", path: ["attachmentUrl"] },
+   );
+   ```
+2. **`service.ts::send`** — pass the attachment fields through to the `tx.message.create({ data: ... })` call. `toMessageDto` returns them all (or null).
+3. **`service.ts::MESSAGE_SELECT`** — add the six attachment columns.
+4. **`controller.ts::uploadAttachment`** (new) — pulls `req.file` from multer, calls `fileStorage().uploadChatAttachment({ buffer, mimeType, tenantId, uploadId: randomUUID() })`, returns:
+   ```ts
+   ok(res, {
+     url, mimeType: req.file.mimetype, name: req.file.originalname,
+     sizeBytes: result.bytes, width: result.width, height: result.height,
    });
    ```
-4. No new HTTP routes.
+5. **`routes.ts`** — `POST /uploads` with `chatAttachmentUpload.single("file")` + `mapChatAttachmentMulterError` wrapper. Mounted under the existing `requireTenant` chain.
 
-**BE — gateway typing handler:**
-1. **`shared/chat/gateway.ts`** — inside `io.on('connection', (socket) => {...})` after the room joins, register the typing handler. Inline implementation (small, ad-hoc; no need to build a generic onAuthedSocketEvent helper for one event):
-   ```ts
-   socket.on("chat:typing", async (payload: unknown) => {
-     const parsed = z.object({ conversationId: z.string().uuid() }).safeParse(payload);
-     if (!parsed.success) return; // bad payload — silent drop
-     const { conversationId } = parsed.data;
-     const { userId } = socket.data as SocketAuthData;
-     // Membership check — defense in depth.
-     const member = await rawPrisma().conversationMember.findUnique({
-       where: { conversationId_userId: { conversationId, userId } },
-       select: { userId: true },
-     });
-     if (!member) {
-       logger.warn({ userId, conversationId }, "chat: typing from non-member dropped");
-       return;
-     }
-     // Cache name on the socket so we don't hit the DB per keystroke.
-     let name = (socket.data as { name?: string }).name;
-     if (!name) {
-       const u = await rawPrisma().user.findUnique({
-         where: { id: userId },
-         select: { name: true, email: true },
-       });
-       name = u?.name ?? u?.email ?? "Someone";
-       (socket.data as { name?: string }).name = name;
-     }
-     // socket.to() excludes the originator — what we want.
-     socket.to(`conversation:${conversationId}`).emit("chat:typing:from", {
-       conversationId,
-       userId,
-       name,
-       expiresAt: new Date(Date.now() + 5_000).toISOString(),
-     });
-   });
-   ```
+**Tests (`chat-attachments.test.ts`, ~5 cases):**
+1. **AC1 — happy path:** POST `/chat/uploads` with a 5MB synthetic image buffer → 200 with `{ url, mimeType, name, sizeBytes, width, height }`. Then POST `/chat/conversations/:id/messages` with the attachment fields → 201; assert `message.findUnique` returns a row with `attachment_url` populated.
+2. **AC2 — too large:** POST with an 11MB buffer → status **413** + code `ATTACHMENT_TOO_LARGE`. No row in storage's `uploaded` log.
+3. **Bad mime:** POST a 1KB `text/csv` → 422 + code `ATTACHMENT_BAD_MIME`.
+4. **Send guard — neither body nor attachment:** `POST /messages` with `{}` → 400 (Zod refine rejects).
+5. **Image dimensions captured:** synthetic 50×50 PNG → upload response carries `width: 50, height: 50` (memory mock returns parsed-from-buffer dims).
 
-**FE — utilities first:**
-1. **`utils/muteStore.ts`** — Zustand store with `{ muted: boolean, toggle() }`, initial state read from `localStorage.getItem("crm.chat.muted") === "true"`, toggle persists to localStorage.
-2. **`utils/sound.ts`**:
+**FE — upload hook:**
+1. **`useUploadAttachment.ts`** — `useMutation`:
    ```ts
-   const audio = typeof Audio !== "undefined" ? new Audio("/chat-notification.ogg") : null;
-   if (audio) { audio.volume = 0.5; audio.preload = "auto"; }
-   export function playMessageChime(): void {
-     if (!audio) return;
-     audio.currentTime = 0;
-     void audio.play().catch(() => {
-       // Autoplay rejected — first user interaction unblocks future plays.
+   async function upload(file: File) {
+     const fd = new FormData();
+     fd.append("file", file);
+     const res = await api.post("/chat/uploads", fd, {
+       headers: { "Content-Type": "multipart/form-data" },
      });
+     return res.data;
    }
    ```
-3. **`socket/useTypingStore.ts`** — per-conversation `Map<convoId, Map<userId, { name, expiresAt }>>` Zustand store; `setTyper(convoId, userId, name, expiresAt)` adds/refreshes; a 1s `setInterval` (started once at module load) prunes expired entries; selector hook `useTypers(convoId)` returns the active list, sorted by `name`.
 
-**FE — composer typing emit:**
-1. **`MessageComposer.tsx`** — add a throttled typing emitter:
-   ```ts
-   const emit = useChatSocket((s) => s.emit);
-   const lastEmitRef = useRef(0);
-   function maybeEmitTyping() {
-     const now = Date.now();
-     if (now - lastEmitRef.current < 2_000) return; // 1 emit per 2s max
-     lastEmitRef.current = now;
-     emit("chat:typing", { conversationId });
-   }
-   ```
-   Call from `onChange` (every change to the textarea). Reset `lastEmitRef.current = 0` on successful send so an immediate post-send keystroke triggers the next emit.
+**FE — composer:**
+1. **`MessageComposer.tsx`** — add three new state slots: `pickedFile: File | null`, `uploadResult: ChatAttachmentUploadResult | null`, `isUploading: boolean`. New paperclip button next to Send → opens a hidden `<input type="file" accept="image/*,application/pdf">` → on change: stash the file, fire `useUploadAttachment` → on success: show `<AttachmentChip file=... onRemove=...>` above the textarea.
+2. **Send wiring** — `submit()` builds the body to include `attachmentUrl`, `attachmentMimeType`, `attachmentName`, `attachmentSizeBytes`, `attachmentWidth`, `attachmentHeight` if `uploadResult` is set. After successful send, clear the picked file + upload result.
+3. **Disable Send while uploading** — `disabled={(!body.trim() && !uploadResult) || isUploading || send.isPending}`.
 
-**FE — useChatSocket emit method:**
-1. **`socket/useChatSocket.ts`** — extend the State type with `emit: (event: string, payload: unknown) => void`; implementation no-ops if no socket. Tiny addition.
+**FE — emoji picker:**
+1. **`EmojiPicker.tsx`** — popover with a 6×10 grid of curated emoji (smileys, hands, hearts, common reactions). Pure CSS + emoji unicode chars (no images). On click → `onSelect(char)`.
+2. **Composer integration** — Smile button next to the paperclip; clicking opens the picker; selecting inserts at the textarea's current cursor position via `setSelectionRange`.
 
-**FE — MessageThread renderers:**
-1. **`SeenReceipt.tsx`** (new) — props `{ message: ChatMessage, members: ConversationMember[], myUserId: string, isGroup: boolean }`. Returns null unless `message.senderId === myUserId`. For DM (`!isGroup`): show "Seen HH:MM" when other member's `lastReadAt >= message.createdAt`. For groups: count `members.filter(m => m.userId !== myUserId && m.lastReadAt && m.lastReadAt >= message.createdAt).length`; show "Seen by N" if N > 0. Returns null if N === 0.
-2. **`TypingIndicator.tsx`** (new) — props `{ typers: { userId: string, name: string }[] }`. Returns null if empty. Renders the composed string with three animated pulsing dots (CSS keyframes for the dot opacity).
-3. **`MessageThread.tsx`** — find the index of the LAST message I sent; render `<SeenReceipt>` under it only. Append `<TypingIndicator typers={...}>` at the bottom of the message list (positioned just above the composer; scrolls with the thread). Subscribe to the typing store with `useTypers(conversationId)` for the list.
-
-**FE — MessagesPage WS subscriptions + sound:**
-1. **`MessagesPage.tsx`** — extend the existing `chat:message:new` handler:
-   ```ts
-   const muted = useMuteStore((s) => s.muted);
-   // ... in the chat:message:new handler:
-   const isMine = msg.senderId === me?.id;
-   const inOpenConvo = msg.conversationId === conversationId;
-   const tabFocused = typeof document !== "undefined" && document.hasFocus();
-   if (!isMine && !muted && (!inOpenConvo || !tabFocused)) {
-     playMessageChime();
-   }
-   ```
-2. New subscriptions for `chat:conversation:read` (patches the conversations cache: bump that member's `lastReadAt`) and `chat:typing:from` (feeds the typing store via `setTyper`).
-3. Add a bell-icon mute toggle to the page header (next to the existing "Live"/"Connecting…" status pill). Sonner toast on toggle.
-
-**Tests:**
-1. **`chat-read-receipts.test.ts`** (~3 cases):
-   - `POST /chat/conversations/:id/read` populates my member's `lastReadAt` (already exists in `chat-messages.test.ts`; reframe under this story).
-   - `GET /chat/conversations` returns `members[].lastReadAt` (new field round-trip).
-   - The controller emits `chat:conversation:read` on read — verified via real-Socket.IO integration: A connected, B sends, A reads → A's other tab + B's socket both receive `chat:conversation:read`. Asserted via the same shape as `gateway-integration.test.ts`.
-2. **`gateway-typing.test.ts`** (~3 cases — real Socket.IO + 2 clients):
-   - **AC2**: A and B both connected; A emits `chat:typing` for the shared convo → B receives `chat:typing:from` within 500ms with `{ conversationId, userId: A.id, name: A.name, expiresAt }`. A's own socket does NOT receive its own typing event back.
-   - Non-member emits `chat:typing` → no broadcast (no events received by anyone in the room) + the dropped event logged at `warn`.
-   - Bad payload (missing `conversationId`) → silently ignored, no broadcast.
+**FE — bubble:**
+1. **`AttachmentInBubble.tsx`** — props `{ message }`; returns null if no `attachmentUrl`. Switches on `attachmentMimeType.startsWith("image/")`:
+   - **Image:** `<a href={url} target="_blank"><img src={url} width={attachmentWidth ?? undefined} height={attachmentHeight ?? undefined} className="block rounded-lg max-w-[360px] max-h-[360px] object-contain" loading="lazy" /></a>`. Width/height attrs reserve layout space before the asset loads (no CLS).
+   - **PDF / other:** small card — paperclip icon + filename + formatted size + download icon, all inside an `<a target="_blank">`.
+2. **`MessageBubble.tsx`** — render the existing body div, then `<AttachmentInBubble message={message} />` below it. Body renders even when empty if there's an attachment (so the bubble has something to anchor) — but if body is empty AND there's an attachment, skip the empty `<div>` for cleaner layout.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — B reads A's message → A sees "Seen HH:MM" | `chat-read-receipts.test.ts → "controller emits chat:conversation:read"` + `chat-read-receipts.test.ts → "members[].lastReadAt round-trips on list"` give the BE proof. FE manual: log in as A and B in two tabs; A sends to B; B opens the conversation → A's tab shows "Seen HH:MM" under their last sent message within ~200ms. |
-| 2 — B types → A sees "typing…" within 500ms | `gateway-typing.test.ts → "AC2 — A→B typing within 500ms"` proves the WS transit. FE manual: open the same convo in two tabs; type in one → "<name> is typing…" appears in the other within visible-instant. |
-| (implicit) — sound on new message when not viewing | Manual: open the convo in tab 1 (focused) → no chime when you receive (you're seeing it). Switch focus away (cmd-tab) → next message chimes. Open `/chat-notification.ogg` in DevTools → asset loads. Toggle the bell-mute → no chime. |
+| 1 — 5MB upload → Cloudinary URL embedded in message | `chat-attachments.test.ts → "AC1: 5MB upload → URL → embed in message"`. Manual: open the chat composer, click the paperclip, pick a 5MB JPG → preview chip appears → type something → Send → bubble shows the inline image. Refresh → image is still there (persisted). |
+| 2 — >10MB upload → 413 | `chat-attachments.test.ts → "AC2: 11MB → 413 ATTACHMENT_TOO_LARGE"`. Manual: pick an 11MB file → toast "Attachment must be 10 MB or smaller" + chip never appears. |
 
 ## 6. Definition of Done
-**BE:** `loadMembers` returns `lastReadAt`; `markRead` controller broadcasts `chat:conversation:read`; gateway registers a `chat:typing` handler with Zod validation + membership check + room broadcast (excluding sender) + cached display-name lookup; ~6 new tests + existing 400 still green; ESLint + typecheck clean.
-**FE:** throttled `chat:typing` emit on keystroke (2s throttle); `<TypingIndicator>` composing 1/2/3+ typers with animated dots; `<SeenReceipt>` under the last own-message (DM: "Seen HH:MM"; group: "Seen by N"); pre-loaded chime plays on `chat:message:new` per the trigger rules (not mine, not muted, not in-focus-and-open); bell icon mute toggle in the chat header (localStorage-persisted, sonner toast on toggle); web typecheck clean.
-**Ship:** Postman EPIC 12 description for `/read` notes the WS broadcast (no new routes); `chat-notification.ogg` asset added to `apps/web/public/`; PR linked to Jira `12.4`.
+**DB:** six nullable attachment columns added to `messages` table; migration applied to dev + test DBs.
+**BE:** `FileStorage.uploadChatAttachment` on Cloudinary + memory implementations · `chatAttachmentUpload` multer preset (10MB cap, image/PDF mime allowlist) · `mapChatAttachmentMulterError` returns **413** for size · `POST /chat/uploads` returns the result shape · `POST /chat/conversations/:id/messages` accepts attachment fields with Zod refine guarding "body or attachment required" · ~5 new tests + existing 406 still green · ESLint + typecheck clean.
+**FE:** paperclip button on the composer → file picker → upload → preview chip → send embeds the attachment · smile button → 60-emoji popover → inserts at cursor · `MessageBubble` renders inline image (max 360×360, lazy-loaded, click-to-open) or PDF file card · sonner errors on upload failure · web typecheck clean.
+**Ship:** Postman EPIC 12 + `Upload chat attachment` (multipart) entry + updated `Send message` example with attachment fields · PR linked to Jira `12.5` with a note that voice chat is deferred (see §7).
 
 ## 7. Notes / Decisions
-- **First client-to-server WS events.** Until now, the gateway has been push-only — every client-initiated state change went via HTTP. Typing breaks that pattern because per-keystroke HTTP would melt the API and the latency would blow AC2's <500ms. The inline Zod-validate + membership-check pattern in this story is the seam every future client→server event will use — typing today, presence pings tomorrow, message-edit acks later. If a third such handler arrives, refactor into an `onAuthedSocketEvent(socket, event, schema, handler)` helper at that point — premature abstraction now.
-- **Typing throttled at 2s on the client; TTL'd at 5s on the receiver.** The 3s window between "last emit" and "TTL expiry" means stopped-typing auto-clears within ~5s of the last keystroke without any explicit "stopped typing" event. Slack/Discord both use this pattern. Cheaper than tracking precise stop events and equivalently good UX.
-- **Read receipts under the last own-message only.** Showing "Seen at" under every read message is visual noise; iMessage and Slack both anchor it to your most recent. The read-marker is per-conversation anyway (one `lastReadAt`), so per-message receipts would just be derived from the same data with extra clutter.
-- **Group "Seen by N" ships without click-through this story.** A popover that lists names + their seen times is a worthwhile follow-up but not in the AC. Adding it now ships UI we'd otherwise sit on while the test suite catches up.
-- **Sound only plays when not-mine AND (not-open OR not-focused).** The "I'm clearly looking at this" case is muted; the "I'm in another tab / on another conversation" case chimes. The bell mute is the override for users who hate ambient sound.
-- **Asset: single bundled OGG.** ~10 KB. Inlined into `/public/`. No CDN, no streaming — chimes need to play instantly, network round-trip would defeat the purpose.
-- **Autoplay rejection swallowed.** Browsers gate `audio.play()` on prior user interaction. The first chime on a freshly-loaded tab might be missed; every subsequent one works. We don't surface this — sonner toasts about silently-failing audio would be more annoying than the missed chime.
-- **No browser Notifications API push (separate story).** Adds permissions UX, service-worker plumbing, and a different threat model (notifications fire even when the SPA tab is closed). Story 12.5 territory.
-- **No per-conversation mute.** Today's mute is global per-tab. Per-channel mute slots into the `NotificationPreference` table from Story 9.5 — slot it in when noisy channels start hurting.
-- **Read-receipts opt-out — not in this story.** Slack/iMessage offer "don't tell others when I've read their messages" toggles. Useful and worth adding, but it's a preference UI + a per-tenant policy question, not a chat-infra question. Future story.
-- **Tenant context for WS handlers — narrow path used here.** The typing handler does ONE membership check via `rawPrisma()` filtered by `(conversationId, userId)`. No tenant ALS needed for that path. When a future WS handler does a multi-row read on a tenant-scoped table, wrap it in `tenantContext.run({ tenantId, userId, role }, ...)` (same pattern as `requireTenant` middleware).
-- **Sender excluded from typing broadcast.** `socket.to('room').emit(...)` excludes the originating socket; the typer's other tabs/devices don't see "I am typing…" loops back to themselves. Standard Socket.IO pattern.
-- **`lastReadAt` on the conversation DTO, not a separate endpoint.** One join (members) returning the field eliminates a per-render N+1 the FE would otherwise need. The DTO grows by one nullable string per member.
-- **Typing store as Zustand, not React Query.** React Query is for server state with persistence; typing is purely ephemeral and per-conversation, lifetime ~5s. Zustand singleton with a 1s prune tick is simpler and avoids polluting the query cache.
+- **Voice chat is deferred to its own epic.** The story title bundles it, but the description, ACs, and 5 SP estimate cover only attachments. Honest scoping: *audio calls* require WebRTC + signaling + STUN/TURN + permissions UX + connection state machine (~21 SP minimum); *voice messages* require MediaRecorder UX + a player component + the same upload pipeline as files (~5 SP on its own). Pretending either fits inside this story alongside file attachments would deliver something half-built. PR description names this explicitly.
+- **Two-step upload (POST /chat/uploads → JSON send) over one-shot multipart-send.** Survives flaky uploads without losing the typed body; keeps the message-send endpoint JSON (axios + WS shape unchanged); enables future drag-paste-image without touching the message routes.
+- **413 (not 422) for attachment-too-large.** AC2 names 413 verbatim. The two existing multer presets in the codebase return 422 for size — this one is the spec-mandated exception. Documented in `mapChatAttachmentMulterError`.
+- **Single attachment per message; six denormalized columns; no join table.** YAGNI on multi-attachment until we actually want to ship it. The columns are all nullable, the migration is forward-only and additive.
+- **Image dimensions captured at upload + stored on the message row.** Lets the FE render `<img width=... height=...>` and reserve layout space before the asset loads — eliminates cumulative layout shift in the thread. Cloudinary returns these dimensions in its upload response for free.
+- **`resource_type: image` for images, `raw` for PDFs.** Cloudinary's `image` pipeline does auto-format / auto-quality optimization; `raw` is a passthrough. PDFs as `image` would let us request a first-page thumbnail later but adds latency now and we don't need it for this story.
+- **No filename in the URL.** Cloudinary's `public_id` uses our generated UUID, not the user's filename. Avoids URL-encoding issues and prevents leaking weird filenames into logs.
+- **Body is allowed to be empty when an attachment is present.** Zod refine guards "at least one of (body, attachment) required". An attachment-only message (image with no caption) is the common WhatsApp/Slack pattern.
+- **Emoji picker is hand-rolled CSS + Unicode, not a library.** A 60-emoji curated grid covers the most-used reactions (😀 👍 ❤️ 🎉 🔥 🙌 🚀 + faces, hearts, hands). Saves ~150 KB vs `emoji-mart`. Browser native picker (Win+. / Cmd+Ctrl+Space) keeps working; this is just a friendly always-available alternative.
+- **Reactions to messages — out of scope.** `MessageReaction` table + per-reaction WS events + UI affordance is its own story. The emoji picker only inserts text into the composer; it doesn't tag existing messages.
+- **No virus scanning.** Cloudinary doesn't scan. ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees who already trust each other; we'd revisit if we ever opened external uploads.
+- **No attachment delete cascade.** Messages don't have a delete endpoint yet (chat is append-only). When delete lands, the cleanup story will (a) delete the Cloudinary asset and (b) hard-delete the message row OR set a tombstone — TBD then.
+- **PDF preview = native browser tab.** Click → opens the URL with `target="_blank"`; the browser's built-in PDF viewer handles it. A custom inline preview (PDF.js, etc.) is heavyweight and the click-to-open pattern matches Slack/Linear/Discord.
+- **Lightbox / image gallery — out.** Clicking an inline image opens the asset in a new tab. A proper lightbox (zoom, prev/next, swipe on mobile) is its own polish story.
+- **`uploadId` is a UUID minted server-side, not from the client.** Prevents a client from supplying a colliding id that overwrites another tenant's asset (defense in depth on top of the per-tenant Cloudinary subdir).
+- **`MAX_CHAT_ATTACHMENT_BYTES = 10 MB` is the gate; no client-side compression.** If users complain about long uploads on slow connections, a future polish story can add browser-side image resize before upload (canvas drawImage to a smaller dimension). Out for now.

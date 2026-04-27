@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@crm/shared-types";
 import { cn } from "@/shared/utils/cn";
+import { AttachmentInBubble } from "./AttachmentInBubble";
 
 function formatTime(iso: string): string {
   const d = new Date(iso);
@@ -17,6 +18,8 @@ interface Props {
 }
 
 export function MessageBubble({ message, fromMe, showSender }: Props) {
+  const hasBody = message.body.length > 0;
+  const hasAttachment = message.attachmentUrl !== null;
   return (
     <div
       className={cn(
@@ -37,9 +40,14 @@ export function MessageBubble({ message, fromMe, showSender }: Props) {
             : "bg-slate-100 text-slate-900 rounded-tl-md",
         )}
       >
-        <div className="whitespace-pre-wrap break-words leading-relaxed">
-          {message.body}
-        </div>
+        {hasBody && (
+          <div className="whitespace-pre-wrap break-words leading-relaxed">
+            {message.body}
+          </div>
+        )}
+        {hasAttachment && (
+          <AttachmentInBubble message={message} fromMe={fromMe} />
+        )}
         <div
           className={cn(
             "mt-1 text-right text-[10px] tabular-nums",

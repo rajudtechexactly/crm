@@ -39,6 +39,24 @@ export interface ChatMessage {
   senderEmail: string | null;
   body: string;
   createdAt: string;
+  // Story 12.5 — single optional attachment per message. All six are
+  // null when the message is text-only.
+  attachmentUrl: string | null;
+  attachmentMimeType: string | null;
+  attachmentName: string | null;
+  attachmentSizeBytes: number | null;
+  attachmentWidth: number | null;
+  attachmentHeight: number | null;
+}
+
+/** Story 12.5 — response shape from POST /chat/uploads. */
+export interface ChatAttachmentUploadResult {
+  url: string;
+  mimeType: string;
+  name: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
 }
 
 /** Server-emitted Socket.IO event names. */

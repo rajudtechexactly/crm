@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import { ok, created } from "../../shared/response.js";
 import { paged } from "../../shared/paging.js";
@@ -6,6 +7,8 @@ import {
   emitToUser,
   joinUserToConversation,
 } from "../../shared/chat/gateway.js";
+import { fileStorage } from "../../shared/storage/FileStorage.js";
+import { AppError } from "../../shared/errors.js";
 import * as service from "./service.js";
 
 export async function createConversation(
@@ -92,6 +95,34 @@ export async function addMember(req: Request, res: Response): Promise<void> {
     conversation,
   );
   ok(res, conversation);
+}
+
+/**
+ * Story 12.5 — POST /chat/uploads (multipart). Multer middleware in routes.ts
+ * has already validated the mime + size cap; this handler just hands the
+ * buffer to FileStorage and returns the result the FE then embeds in a
+ * subsequent /chat/conversations/:id/messages call.
+ */
+export async function uploadAttachment(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const file = req.file;
+  if (!file) throw new AppError("ATTACHMENT_REQUIRED", 400, "File required");
+  const result = await fileStorage().uploadChatAttachment({
+    buffer: file.buffer,
+    mimeType: file.mimetype,
+    tenantId: req.context!.tenantId,
+    uploadId: randomUUID(),
+  });
+  ok(res, {
+    url: result.url,
+    mimeType: file.mimetype,
+    name: file.originalname,
+    sizeBytes: result.bytes,
+    width: result.width,
+    height: result.height,
+  });
 }
 
 export async function removeMember(

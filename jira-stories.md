@@ -461,7 +461,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 12.5 — File Attachments in Chat and voice chat and emojis
+### Story 12.5 — File Attachments in Chat and voice chat and emojis (✅ Done!)
 **Description:** Upload images/PDFs; stored in CLOUDINARY, link shared in message.
 **Acceptance Criteria:**
 - Given a 5MB file, When uploaded, Then CLOUDINARY URL is returned and embedded in the message.

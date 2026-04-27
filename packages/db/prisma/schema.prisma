@@ -415,6 +415,17 @@ model Message {
   body           String   @db.VarChar(4000)
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
+  // Story 12.5 — single optional attachment per message. Six denormalized
+  // columns (no join table) — YAGNI on multi-attachment until we feel the
+  // pain. Width/height stored at upload time so the bubble can render
+  // <img width=... height=...> and reserve layout space (no CLS).
+  attachmentUrl       String? @map("attachment_url")
+  attachmentMimeType  String? @map("attachment_mime_type") @db.VarChar(100)
+  attachmentName      String? @map("attachment_name") @db.VarChar(255)
+  attachmentSizeBytes Int?    @map("attachment_size_bytes")
+  attachmentWidth     Int?    @map("attachment_width")
+  attachmentHeight    Int?    @map("attachment_height")
+
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender       User?        @relation("messagesSent", fields: [senderId], references: [id], onDelete: SetNull)
 

@@ -26,9 +26,36 @@ export const createConversationBodySchema = z.discriminatedUnion("type", [
 ]);
 export type CreateConversationBody = z.infer<typeof createConversationBodySchema>;
 
-export const sendMessageBodySchema = z.object({
-  body: z.string().trim().min(1).max(4000),
-});
+/**
+ * Story 12.5 — body OR attachment is required (not both, not neither).
+ * Body is optional/empty when attachment-only (image with no caption is
+ * the common WhatsApp/Slack pattern). Attachment is optional but, when
+ * present, requires the full set of fields the FE needs to render
+ * (url + mimeType + name + sizeBytes).
+ */
+export const sendMessageBodySchema = z
+  .object({
+    body: z.string().trim().max(4000).optional().default(""),
+    attachmentUrl: z.string().url().optional(),
+    attachmentMimeType: z.string().max(100).optional(),
+    attachmentName: z.string().max(255).optional(),
+    attachmentSizeBytes: z.number().int().positive().optional(),
+    attachmentWidth: z.number().int().positive().nullable().optional(),
+    attachmentHeight: z.number().int().positive().nullable().optional(),
+  })
+  .refine((v) => v.body.length > 0 || !!v.attachmentUrl, {
+    message: "Message must have a body or an attachment",
+    path: ["body"],
+  })
+  .refine(
+    (v) =>
+      !v.attachmentUrl ||
+      (!!v.attachmentMimeType && !!v.attachmentName && !!v.attachmentSizeBytes),
+    {
+      message: "Attachment requires url + mimeType + name + sizeBytes",
+      path: ["attachmentUrl"],
+    },
+  );
 export type SendMessageBody = z.infer<typeof sendMessageBodySchema>;
 
 export const messageListQuerySchema = z.object({
