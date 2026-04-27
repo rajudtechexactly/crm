@@ -34,6 +34,15 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   "Notification",
   "NotificationPreference",
   "AuditLog",
+  // Story 12.1+12.2+12.3 — chat. Auto-filter ensures a tenant can't read or
+  // write another tenant's conversations / members / messages even via a
+  // buggy where clause.
+  "Conversation",
+  "Message",
+  // ConversationMember intentionally NOT scoped — it has no `tenantId`
+  // column (the membership row carries only conversationId + userId; the
+  // tenant comes from the parent Conversation). Service code reads it
+  // through Conversation joins which ARE scoped.
 ]);
 
 // Story 10.2 — models with `deletedAt` soft-delete columns. The extension

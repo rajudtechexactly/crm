@@ -13,3 +13,4 @@ export * from "./payment.js";
 export * from "./notification.js";
 export * from "./audit.js";
 export * from "./dlq.js";
+export * from "./chat.js";

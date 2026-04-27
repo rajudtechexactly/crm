@@ -429,7 +429,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 12: Chat System
 
-### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages / Group messages
+### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages / Group messages (✅ Done!)
 **Description:** Authenticated Socket.IO gateway with per-tenant rooms, plus the first chat feature it supports — direct messages persisted in `messages`. The gateway is plumbing with no user value alone, so it ships together with DMs.
 **Acceptance Criteria:**
 - Given a logged-in user, When the WS connects with a JWT, Then they are joined to the `tenant:{id}` room.

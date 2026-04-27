@@ -19,6 +19,7 @@ import { invoicePaymentsRouter, paymentsRouter } from "./modules/payments/routes
 import { notificationsRouter } from "./modules/notifications/routes.js";
 import { notificationPreferencesRouter } from "./modules/notification-preferences/routes.js";
 import { auditRouter } from "./modules/audit/routes.js";
+import { chatRouter } from "./modules/chat/routes.js";
 import { handleStripeWebhook } from "./modules/payments/stripe/webhook.js";
 import { asyncHandler } from "./shared/middleware/asyncHandler.js";
 import { platformAuthRouter } from "./modules/platform/auth/routes.js";
@@ -91,6 +92,7 @@ export function createApp(): Application {
   app.use("/notifications", notificationsRouter);
   app.use("/me/notification-preferences", notificationPreferencesRouter);
   app.use("/audit-log", auditRouter);
+  app.use("/chat", chatRouter);
 
   // Tail-mount: anything not matched above lands here as a JSON 404 envelope.
   app.use(notFoundHandler);

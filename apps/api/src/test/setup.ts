@@ -91,6 +91,11 @@ beforeEach(async () => {
   await db.lead.updateMany({ data: { convertedContactId: null } });
   await db.$transaction([
     db.auditLog.deleteMany(),
+    // Story 12.3 — order matters: messages reference conversationId; members
+    // reference conversationId; both before conversations themselves.
+    db.message.deleteMany(),
+    db.conversationMember.deleteMany(),
+    db.conversation.deleteMany(),
     db.notificationPreference.deleteMany(),
     db.notification.deleteMany(),
     db.dealStageHistory.deleteMany(),

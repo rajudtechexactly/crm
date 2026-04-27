@@ -1432,7 +1432,115 @@
         }
       ]
     },
-    { "name": "EPIC 12 — Chat", "item": [] },
+    {
+      "name": "EPIC 12 — Chat",
+      "item": [
+        {
+          "name": "Start a DM conversation (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "body": { "mode": "raw", "raw": "{\n  \"type\": \"DIRECT\",\n  \"otherUserId\": \"{{recipientUserId}}\"\n}" },
+            "description": "Find-or-create a 2-person DIRECT conversation with another user in your tenant. Idempotent — calling twice returns the same id. Self → 422 RECIPIENT_INVALID; cross-tenant otherUserId → 404 (no leakage)."
+          },
+          "response": []
+        },
+        {
+          "name": "Create a group conversation (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "body": { "mode": "raw", "raw": "{\n  \"type\": \"GROUP\",\n  \"name\": \"Engineering\",\n  \"memberIds\": [\"{{recipientUserId}}\"]\n}" },
+            "description": "Always creates a NEW group (groups aren't deduplicated like DMs). Creator is auto-added; memberIds containing the creator is dedup'd. Empty after dedup → 422 GROUP_NO_MEMBERS. Cross-tenant member id → 404 + no convo created."
+          },
+          "response": []
+        },
+        {
+          "name": "List my conversations (12.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "description": "All conversations (DIRECT + GROUP) where I'm a member, with members + last-message preview + unreadCount (messages newer than my member.lastReadAt, excluding my own). DIRECT title is derived from the other member; GROUP title is the explicit name. Capped at 100."
+          },
+          "response": []
+        },
+        {
+          "name": "Conversation history (12.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages?page=1&limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["chat", "conversations", "{{conversationId}}", "messages"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "50" }
+              ]
+            },
+            "description": "AC4 — paginated messages in a conversation I'm a member of, ORDER BY createdAt DESC. Non-member → 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Send a message in a conversation (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "messages"] },
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"hello from postman\"\n}" },
+            "description": "AC3 — persists the message + emits chat:message:new to the conversation:{id} room (every member's sockets). 201 + the persisted DTO. body > 4000 → 400; non-member → 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark conversation read (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/read", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "read"] },
+            "description": "Sets my member.lastReadAt = NOW(). All messages in the conversation become 'read for me' (unread = createdAt > lastReadAt). Idempotent."
+          },
+          "response": []
+        },
+        {
+          "name": "Add member to group (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/members", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "members"] },
+            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{newMemberUserId}}\"\n}" },
+            "description": "Adds a tenant teammate to a GROUP. Idempotent. Server pulls the new member's connected sockets into the conversation:{id} room (no reconnect needed) and emits chat:conversation:added to them. DIRECT convo → 422 ADD_MEMBER_NOT_GROUP."
+          },
+          "response": []
+        },
+        {
+          "name": "Remove member / leave group (12.3)",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/members/{{userIdToRemove}}", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "members", "{{userIdToRemove}}"] },
+            "description": "Only the group creator can remove other members; anyone can remove themselves (leave). Returns 204. DIRECT convo → 422 REMOVE_MEMBER_NOT_GROUP."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },
     { "name": "EPIC 14 — Analytics", "item": [] },
     { "name": "EPIC 15 — Microservices", "item": [] },
