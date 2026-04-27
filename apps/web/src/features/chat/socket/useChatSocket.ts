@@ -1,13 +1,20 @@
 import { create } from "zustand";
 import { io, type Socket } from "socket.io-client";
+import { useAuthStore } from "@/shared/auth/store";
 
 /**
  * Story 12.1+12.2 — singleton Socket.IO connection, bound to the auth
- * lifecycle. Components subscribe via `useChatSocket()` and call `on(event,
- * cb)` (returns an unsubscribe function suitable for useEffect cleanup).
+ * store via a module-level `subscribe` (NOT a React effect). Subscribing
+ * inside a useEffect made StrictMode's mount → cleanup → mount cycle
+ * disconnect the in-flight socket mid-handshake, producing
+ * "WebSocket is closed before the connection is established" in dev.
+ * The store-level subscription runs once at module load and survives
+ * StrictMode's effect double-fire because it isn't part of React's
+ * reconciliation at all.
  *
- * The store is intentionally tiny — connect/disconnect are imperative
- * actions wired to login/logout, not derived from the store's react state.
+ * Components subscribe to message events via `useChatSocket((s) => s.on)`
+ * and call `on(event, cb)` (returns an unsubscribe function suitable for
+ * useEffect cleanup).
  */
 
 export type ChatSocketStatus = "idle" | "connecting" | "connected" | "error";
@@ -26,10 +33,10 @@ export const useChatSocket = create<State>((set, get) => ({
 
   connect: (token: string) => {
     const existing = get().socket;
-    if (existing && existing.connected) return;
-    if (existing) {
-      existing.disconnect();
-    }
+    // Idempotent — if we already have a socket (connected, connecting, or
+    // about to retry) for this same auth, no-op. The auth-store subscriber
+    // explicitly disconnects + reconnects on token change.
+    if (existing) return;
     set({ status: "connecting" });
     // Same-origin connection — Vite proxies /socket.io to the API in dev;
     // production deploys would terminate WS at the same load balancer that
@@ -69,3 +76,28 @@ export const useChatSocket = create<State>((set, get) => ({
     };
   },
 }));
+
+// Module-level subscription wires the socket to auth WITHOUT React effects.
+// Survives StrictMode's effect double-fire because it runs once at import
+// and isn't part of any component's lifecycle.
+let _lastAuthToken: string | null = null;
+
+function syncSocketToAuth(token: string | null): void {
+  if (token === _lastAuthToken) return;
+  _lastAuthToken = token;
+  const { connect, disconnect } = useChatSocket.getState();
+  if (token) {
+    // Token changed (login or rotation) — drop any old socket first.
+    disconnect();
+    connect(token);
+  } else {
+    disconnect();
+  }
+}
+
+// Initial run on module load — picks up an already-stored token from
+// sessionStorage / localStorage.
+syncSocketToAuth(useAuthStore.getState().accessToken);
+
+// React to subsequent login / logout / token rotation.
+useAuthStore.subscribe((state) => syncSocketToAuth(state.accessToken));
