@@ -288,7 +288,21 @@ export async function send(
   conversationId: string,
   input: SendMessageBody,
 ): Promise<{ message: ChatMessage; memberIds: string[] }> {
-  await loadConversationOrThrow(ctx, conversationId);
+  // Story 12.3 AC2 — non-member POST → 403, not 404. Reads + management
+  // routes still 404 (defense against enumeration); send is the path the
+  // AC names explicitly. Two-step check: convo-exists-in-my-tenant → 404
+  // miss; exists-but-not-a-member → 403.
+  const convo = await prisma().conversation.findFirst({
+    where: { id: conversationId },
+    select: {
+      id: true,
+      members: { where: { userId: ctx.userId }, select: { userId: true } },
+    },
+  });
+  if (!convo) throw Errors.notFound("Conversation not found");
+  if (convo.members.length === 0) {
+    throw Errors.forbidden("Not a member of this conversation");
+  }
 
   const result = await prisma().$transaction(async (tx) => {
     const row = await tx.message.create({

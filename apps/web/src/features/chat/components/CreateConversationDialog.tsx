@@ -145,11 +145,15 @@ export function CreateConversationDialog({ open, onOpenChange }: Props) {
               Group name
             </label>
             <FieldInput
-              placeholder="Engineering, #general, project-alpha…"
+              placeholder="sales, engineering, #general…"
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
               maxLength={100}
             />
+            <p className="mt-1 text-[10px] text-slate-400">
+              Channels render with a `#` prefix automatically — type
+              `sales` or `#sales`, both work.
+            </p>
           </div>
         )}
 

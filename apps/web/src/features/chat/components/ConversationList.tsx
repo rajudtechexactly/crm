@@ -4,6 +4,7 @@ import type { ChatConversation } from "@crm/shared-types";
 import { useAuthStore } from "@/shared/auth/store";
 import { cn } from "@/shared/utils/cn";
 import { useConversations } from "../api/useConversations";
+import { displayConversationTitle } from "../utils/displayTitle";
 
 function relTime(iso: string | null): string {
   if (!iso) return "";
@@ -43,6 +44,7 @@ interface ItemProps {
 function Row({ conv, active, myUserId }: ItemProps) {
   const isGroup = conv.type === "GROUP";
   const lastFromMe = conv.lastMessageSenderId === myUserId;
+  const displayTitle = displayConversationTitle(conv);
   return (
     <Link
       to={`/messages/${conv.id}`}
@@ -57,7 +59,7 @@ function Row({ conv, active, myUserId }: ItemProps) {
           isGroup ? "bg-emerald-600" : "bg-brand-600",
         )}
       >
-        {isGroup ? <Users className="h-4 w-4" /> : initials(conv.title)}
+        {isGroup ? <Users className="h-4 w-4" /> : initials(displayTitle)}
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-2">
@@ -67,7 +69,7 @@ function Row({ conv, active, myUserId }: ItemProps) {
               active ? "text-brand-700" : "text-slate-900",
             )}
           >
-            {conv.title}
+            {displayTitle}
             {isGroup && (
               <span className="ml-1.5 text-[10px] font-normal text-slate-400">
                 · {conv.members.length}

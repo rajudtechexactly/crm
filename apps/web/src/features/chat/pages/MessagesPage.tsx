@@ -13,6 +13,7 @@ import { CreateConversationDialog } from "../components/CreateConversationDialog
 import { useChatSocket } from "../socket/useChatSocket";
 import { useConversations } from "../api/useConversations";
 import { useMarkConversationRead } from "../api/useMarkMessageRead";
+import { displayConversationTitle } from "../utils/displayTitle";
 
 function EmptyChatPane({ onNew }: { onNew: () => void }) {
   return (
@@ -173,7 +174,7 @@ export function MessagesPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-semibold text-slate-900">
-                    {activeConversation.title}
+                    {displayConversationTitle(activeConversation)}
                   </div>
                   <div className="truncate text-[11px] text-slate-500">
                     {activeConversation.type === "GROUP" ? (
@@ -196,12 +197,12 @@ export function MessagesPage() {
               </div>
               <MessageThread
                 conversationId={conversationId}
-                conversationTitle={activeConversation.title}
+                conversationTitle={displayConversationTitle(activeConversation)}
                 isGroup={activeConversation.type === "GROUP"}
               />
               <MessageComposer
                 conversationId={conversationId}
-                conversationTitle={activeConversation.title}
+                conversationTitle={displayConversationTitle(activeConversation)}
               />
             </>
           ) : (

@@ -144,7 +144,7 @@ describe("POST /chat/conversations/:id/messages — send", () => {
     expect(res.status).toBe(400);
   });
 
-  it("non-member → 404 (can't send into someone else's convo)", async () => {
+  it("AC2 (Story 12.3) — non-member same-tenant → 403", async () => {
     const { aToken, bId } = await seedTwoUsersSameTenant();
     const convoId = await startDirect(aToken, bId);
     // Third user in same tenant
@@ -171,7 +171,7 @@ describe("POST /chat/conversations/:id/messages — send", () => {
       .post(`/chat/conversations/${convoId}/messages`)
       .set("Authorization", `Bearer ${cToken}`)
       .send({ body: "intruder" });
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(403);
   });
 });
 
