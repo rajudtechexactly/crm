@@ -172,15 +172,15 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
           }}
         />
       )}
-      <div className="relative flex items-end gap-2">
+      <div className="relative">
         {recorder.status === "recording" ? (
-          <div className="flex w-full items-center gap-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5">
-            <span className="relative flex h-2.5 w-2.5">
+          <div className="flex w-full items-center gap-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 shadow-sm">
+            <span className="relative flex h-3 w-3">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-rose-600" />
+              <span className="relative inline-flex h-3 w-3 rounded-full bg-rose-600" />
             </span>
-            <span className="text-sm font-medium text-rose-700">Recording…</span>
-            <span className="text-xs tabular-nums text-rose-600">
+            <span className="text-sm font-semibold text-rose-700">Recording</span>
+            <span className="text-sm tabular-nums text-rose-600">
               {formatElapsed(recorder.elapsedMs)}
             </span>
             <div className="ml-auto flex items-center gap-2">
@@ -204,7 +204,7 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
             </div>
           </div>
         ) : (
-          <>
+          <div className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm transition-colors focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-500/20">
             <input
               ref={fileInputRef}
               type="file"
@@ -212,36 +212,39 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
               onChange={onFileInputChange}
               className="hidden"
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Attach a file"
-              title="Attach a file (PNG, JPG, WebP, GIF, or PDF · max 10 MB)"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-              disabled={uploadMutation.isPending}
-            >
-              <Paperclip className="h-4 w-4" />
-            </button>
-            <button
-              ref={smileButtonRef}
-              type="button"
-              onClick={() => setEmojiOpen((v) => !v)}
-              aria-label="Insert emoji"
-              title="Insert emoji"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-            >
-              <Smile className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void onMicClick()}
-              aria-label="Record voice message"
-              title="Record a voice message (max 5 min)"
-              disabled={uploadMutation.isPending || recorder.status === "permission"}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
-            >
-              <Mic className="h-4 w-4" />
-            </button>
+            {/* Toolbar — paperclip + smile + mic grouped to the left */}
+            <div className="flex items-center gap-0.5 pb-0.5 pl-1">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach a file"
+                title="Attach a file (PNG, JPG, WebP, GIF, or PDF · max 10 MB)"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+                disabled={uploadMutation.isPending}
+              >
+                <Paperclip className="h-4 w-4" />
+              </button>
+              <button
+                ref={smileButtonRef}
+                type="button"
+                onClick={() => setEmojiOpen((v) => !v)}
+                aria-label="Insert emoji"
+                title="Insert emoji"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+              >
+                <Smile className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void onMicClick()}
+                aria-label="Record voice message"
+                title="Record a voice message (max 5 min)"
+                disabled={uploadMutation.isPending || recorder.status === "permission"}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+              >
+                <Mic className="h-4 w-4" />
+              </button>
+            </div>
             <textarea
               ref={textareaRef}
               value={body}
@@ -253,13 +256,18 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
               placeholder={`Message ${conversationTitle}…`}
               rows={1}
               maxLength={4000}
-              className="flex-1 resize-none rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-5 text-slate-900 placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+              // Inline overflow:hidden defeats the browser's auto-scrollbar
+              // arrows that were leaking through the auto-grow logic;
+              // resize:none belt-and-suspenders against drag handles.
+              style={{ resize: "none", overflow: "hidden" }}
+              className="flex-1 self-stretch border-0 bg-transparent px-2 py-1.5 text-sm leading-5 text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-0"
             />
             <Button
               type="button"
               onClick={() => void submit()}
               disabled={!canSend}
               aria-label="Send message"
+              className="shrink-0"
             >
               <Send className="mr-1 h-4 w-4" />
               Send
@@ -270,7 +278,7 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
               onSelect={insertEmoji}
               anchorRef={smileButtonRef}
             />
-          </>
+          </div>
         )}
       </div>
       <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-slate-400">

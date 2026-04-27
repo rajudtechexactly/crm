@@ -20,6 +20,9 @@ interface Props {
 export function MessageBubble({ message, fromMe, showSender }: Props) {
   const hasBody = message.body.length > 0;
   const hasAttachment = message.attachmentUrl !== null;
+  const mime = message.attachmentMimeType ?? "";
+  const isAudio = hasAttachment && mime.startsWith("audio/");
+  const isImage = hasAttachment && mime.startsWith("image/");
   return (
     <div
       className={cn(
@@ -34,14 +37,27 @@ export function MessageBubble({ message, fromMe, showSender }: Props) {
       )}
       <div
         className={cn(
-          "max-w-[75%] rounded-2xl px-3.5 py-2 text-sm shadow-sm",
+          // Bubble shape — short text gets a sensible min-width so it
+          // doesn't visually shrink. Audio + image bubbles drop horizontal
+          // padding so the player / image fills the bubble cleanly.
+          "rounded-2xl text-sm shadow-sm",
+          isAudio
+            ? "w-full max-w-[380px] p-1.5"
+            : isImage
+              ? "max-w-[420px] p-1.5"
+              : "min-w-[88px] max-w-[75%] px-4 py-2.5",
           fromMe
             ? "bg-brand-600 text-white rounded-tr-md"
             : "bg-slate-100 text-slate-900 rounded-tl-md",
         )}
       >
         {hasBody && (
-          <div className="whitespace-pre-wrap break-words leading-relaxed">
+          <div
+            className={cn(
+              "whitespace-pre-wrap break-words leading-relaxed",
+              (isAudio || isImage) && "px-2.5 pt-1.5",
+            )}
+          >
             {message.body}
           </div>
         )}
@@ -51,7 +67,8 @@ export function MessageBubble({ message, fromMe, showSender }: Props) {
         <div
           className={cn(
             "mt-1 text-right text-[10px] tabular-nums",
-            fromMe ? "text-brand-100" : "text-slate-400",
+            (isAudio || isImage) && "px-2 pb-0.5",
+            fromMe ? "text-brand-100/90" : "text-slate-400",
           )}
         >
           {formatTime(message.createdAt)}

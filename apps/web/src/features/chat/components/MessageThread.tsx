@@ -114,9 +114,9 @@ export function MessageThread({
     <div
       ref={scrollRef}
       onScroll={onScroll}
-      className="flex-1 overflow-y-auto px-4 py-5"
+      className="flex-1 overflow-y-auto px-6 py-6"
     >
-      <div className="flex flex-col gap-2">
+      <div className="mx-auto flex max-w-3xl flex-col gap-3">
         {rows.map((msg, i) => {
           const day = dayKey(msg.createdAt);
           const showDayDivider = day !== lastDay;
@@ -131,12 +131,10 @@ export function MessageThread({
           return (
             <div key={msg.id}>
               {showDayDivider && (
-                <div className="my-3 flex items-center gap-3">
-                  <div className="h-px flex-1 bg-slate-200" />
-                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <div className="my-4 flex justify-center">
+                  <span className="rounded-full bg-white/80 px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 shadow-sm ring-1 ring-slate-200/70 backdrop-blur">
                     {formatDate(msg.createdAt)}
-                  </div>
-                  <div className="h-px flex-1 bg-slate-200" />
+                  </span>
                 </div>
               )}
               <MessageBubble

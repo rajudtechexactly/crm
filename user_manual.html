@@ -382,6 +382,15 @@
       <a href="#getting-started">Getting started</a>
       <a href="#roles">Roles &amp; permissions</a>
 
+      <div class="toc-section">Setup &amp; installation</div>
+      <a href="#setup-overview">Stack overview</a>
+      <a href="#setup-prereqs">Prerequisites</a>
+      <a href="#setup-install">Install &amp; first run</a>
+      <a href="#setup-services">Services (Postgres, RabbitMQ)</a>
+      <a href="#setup-env">Environment variables</a>
+      <a href="#setup-commands">Run commands</a>
+      <a href="#setup-test">Tests &amp; troubleshooting</a>
+
       <div class="toc-section">Account &amp; team</div>
       <a href="#signup">Sign up</a>
       <a href="#login">Log in &amp; out</a>
@@ -414,6 +423,15 @@
       <a href="#payments-stripe">Stripe payment link</a>
       <a href="#payments-history">History &amp; receipts</a>
       <a href="#payments-reminder">Send a reminder</a>
+
+      <div class="toc-section">Communication (chat)</div>
+      <a href="#chat-overview">Chat overview</a>
+      <a href="#chat-dms">Direct messages</a>
+      <a href="#chat-groups">Group channels</a>
+      <a href="#chat-realtime">Read receipts &amp; typing</a>
+      <a href="#chat-sound">Sound notifications</a>
+      <a href="#chat-attachments">Files &amp; voice messages</a>
+      <a href="#chat-emojis">Emojis</a>
 
       <div class="toc-section">Notifications &amp; activity</div>
       <a href="#bell">In-app bell</a>
@@ -467,6 +485,293 @@
       <div class="callout note">
         <span class="ico">i</span>
         <p>Throughout this manual you'll see role badges next to features that need a specific role. Anything without a badge is available to all signed-in users.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <!-- SETUP &amp; INSTALLATION GUIDE                                  -->
+    <!-- ============================================================ -->
+    <section id="setup-overview">
+      <h2>Stack overview</h2>
+      <p>The application is a <strong>monorepo</strong> with three workspaces:</p>
+      <ul>
+        <li><span class="path">apps/api</span> — Express + Prisma + Socket.IO backend (<code>:4000</code>).</li>
+        <li><span class="path">apps/web</span> — React 18 + Vite + Tailwind frontend (<code>:5173</code>).</li>
+        <li><span class="path">packages/db</span> — Prisma schema + migrations.</li>
+        <li><span class="path">packages/shared-types</span> — TypeScript types shared by api &amp; web.</li>
+      </ul>
+      <p>Major runtime dependencies:</p>
+      <ul>
+        <li><strong>PostgreSQL 16</strong> — primary datastore (one DB per environment, tenant-scoped via Prisma extension).</li>
+        <li><strong>RabbitMQ 3.x</strong> — event bus for async fan-out (audit log, email delivery, future workers).</li>
+        <li><strong>SMTP</strong> — outgoing email (Gmail SMTP / SendGrid / Mailtrap; see env vars).</li>
+        <li><strong>Cloudinary</strong> — tenant logos &amp; chat attachments (images / PDFs / voice messages).</li>
+        <li><strong>Stripe</strong> — hosted Checkout for invoice payments (optional in dev).</li>
+        <li><strong>Twilio</strong> — SMS (optional; falls back to console logging without creds).</li>
+      </ul>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Everything except PostgreSQL and RabbitMQ is optional in dev — the API boots fine if SMTP / Cloudinary / Stripe / Twilio creds are missing; those features just become no-ops with console logs.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-prereqs">
+      <h2>Prerequisites</h2>
+      <p>Install these before cloning the repo:</p>
+      <ol class="steps">
+        <li>
+          <strong>Node.js 20.x LTS</strong> (or higher) — <a href="https://nodejs.org" target="_blank" rel="noreferrer">nodejs.org</a>. Verify:
+<pre><code>node --version
+npm --version</code></pre>
+        </li>
+        <li>
+          <strong>PostgreSQL 16</strong> — installed locally. Defaults expected by the app: <code>localhost:5432</code>, user <code>postgres</code>, password set in <code>.env</code>. Two databases needed: <code>crm</code> (dev) and <code>crm_test</code> (test harness — required, the test setup refuses to run if the DB name doesn't end in <code>_test</code>).
+        </li>
+        <li>
+          <strong>RabbitMQ 3.x</strong> — installed as a Windows service (Chocolatey: <code>choco install rabbitmq -y</code>) or via the official Windows installer. The management UI (<a href="http://localhost:15672" target="_blank" rel="noreferrer">localhost:15672</a>) is bundled. Default user is <code>guest/guest</code> (localhost-only); the app uses <code>crm/crm</code> by default — create the user via the management UI <em>or</em> the HTTP API:
+<pre><code>curl -u guest:guest -X PUT http://localhost:15672/api/users/crm \
+  -H "Content-Type: application/json" \
+  -d "{\"password\":\"crm\",\"tags\":\"administrator\"}"
+
+curl -u guest:guest -X PUT "http://localhost:15672/api/permissions/%2F/crm" \
+  -H "Content-Type: application/json" \
+  -d "{\"configure\":\".*\",\"write\":\".*\",\"read\":\".*\"}"</code></pre>
+        </li>
+        <li>
+          <strong>Git</strong> — to clone the repo.
+        </li>
+      </ol>
+      <div class="callout tip">
+        <span class="ico">!</span>
+        <p>If you'd rather avoid installing RabbitMQ locally and you have Docker Desktop, you can use <code>docker compose up -d rabbitmq</code> instead — the repo ships a <span class="path">docker-compose.yml</span> with both Postgres and RabbitMQ healthchecked.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-install">
+      <h2>Install &amp; first run</h2>
+      <ol class="steps">
+        <li>
+          <strong>Clone the repo</strong> and enter the directory:
+<pre><code>git clone &lt;repo-url&gt; crm
+cd crm</code></pre>
+        </li>
+        <li>
+          <strong>Install dependencies</strong> at the workspace root (npm workspaces installs all sub-projects in one shot):
+<pre><code>npm install</code></pre>
+        </li>
+        <li>
+          <strong>Create <span class="path">.env</span></strong> in the repo root by copying <span class="path">.env.example</span>:
+<pre><code>cp .env.example .env</code></pre>
+          Fill in the values you need (see <a href="#setup-env">Environment variables</a>). At minimum: <code>DATABASE_URL</code>, <code>DATABASE_URL_TEST</code>, <code>JWT_ACCESS_SECRET</code>, <code>RABBITMQ_URL</code>.
+        </li>
+        <li>
+          <strong>Create the databases</strong> (one-time, in psql or pgAdmin):
+<pre><code>CREATE DATABASE crm;
+CREATE DATABASE crm_test;</code></pre>
+        </li>
+        <li>
+          <strong>Apply database migrations</strong> to both:
+<pre><code>npm run db:migrate
+DATABASE_URL=postgres://postgres:&lt;pw&gt;@localhost:5432/crm_test \
+  npm -w @crm/db exec -- prisma migrate deploy</code></pre>
+        </li>
+        <li>
+          <strong>Generate the Prisma client</strong> (most installs do this automatically):
+<pre><code>npm -w @crm/db exec -- prisma generate</code></pre>
+        </li>
+        <li>
+          <strong>Start the API</strong> (in one terminal):
+<pre><code>npm run api:dev</code></pre>
+          You should see boot logs like:
+<pre><code>API listening (port 4000)
+sms worker started
+overdue scheduler started
+event-outbox poller started
+rabbit connected pool=4
+event consumer started (audit-events)
+event consumer started (email-sender)</code></pre>
+        </li>
+        <li>
+          <strong>Start the web app</strong> (in another terminal):
+<pre><code>npm run web:dev</code></pre>
+          Open <a href="http://localhost:5173" target="_blank" rel="noreferrer">localhost:5173</a> — you'll see the signup screen.
+        </li>
+        <li>
+          <strong>Sign up</strong> as the first user. The org you create becomes a tenant; you become its OWNER.
+        </li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>If <code>rabbit connected</code> never appears, the API still boots (chat &amp; events are gracefully degraded). Check the management UI at <a href="http://localhost:15672" target="_blank" rel="noreferrer">localhost:15672</a> and verify the <code>crm</code> user can log in there.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-services">
+      <h2>External services</h2>
+      <h3>PostgreSQL</h3>
+      <p>The Prisma client connects via <code>DATABASE_URL</code>. Tests use a separate <code>DATABASE_URL_TEST</code> — the test harness refuses to run if the DB name doesn't end in <code>_test</code> (defense against truncating the dev DB).</p>
+      <h3>RabbitMQ (event bus)</h3>
+      <p>The API's <code>event-outbox</code> table buffers all outbound events. A poller ticks every 2s, publishes them to the broker, and consumers do the rest:</p>
+      <ul>
+        <li><strong>audit-events</strong> — listens for <code>invoice.*</code> and writes audit log rows.</li>
+        <li><strong>email-sender</strong> — listens for <code>email.send</code>, calls SMTP. (Replaces the earlier in-process EmailWorker.)</li>
+      </ul>
+      <p>If a consumer fails 3× the message lands in a dead-letter queue. Inspect from the platform admin <span class="path">/admin/dlq</span> page (login as platform admin) or the rabbit management UI.</p>
+      <h3>Cloudinary</h3>
+      <p>Used for tenant logos (Workspace settings → upload) and chat attachments (images / PDFs / voice messages). Without creds, those features will throw 503 on first attempt — set <code>CLOUDINARY_CLOUD_NAME</code> + <code>CLOUDINARY_API_KEY</code> + <code>CLOUDINARY_API_SECRET</code> in <span class="path">.env</span> to fix.</p>
+      <h3>SMTP (email)</h3>
+      <p>Any SMTP relay works — <strong>Mailtrap</strong> for safe local testing, <strong>Gmail SMTP</strong> for low-volume real delivery, <strong>SendGrid</strong> for production. Without SMTP creds the EmailTransport falls back to a Console transport (logs the email body to the API logs instead of sending it).</p>
+      <h3>Stripe</h3>
+      <p>Optional — Stripe powers the <em>Pay invoice</em> link. Without creds the Pay button throws <code>STRIPE_NOT_CONFIGURED</code>; manual payment recording still works. For local webhook testing: <code>stripe listen --forward-to localhost:4000/webhooks/stripe</code>.</p>
+      <h3>Twilio (SMS)</h3>
+      <p>Optional — without creds, the SMS transport falls back to console logging. Set <code>TWILIO_ACCOUNT_SID</code> + <code>TWILIO_AUTH_TOKEN</code> + <code>TWILIO_FROM_NUMBER</code> for real SMS delivery.</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-env">
+      <h2>Environment variables</h2>
+      <p>Edit <span class="path">.env</span> at the repo root. Defaults are fine for local dev; production needs real values.</p>
+      <h3>Required</h3>
+<pre><code>DATABASE_URL=postgres://postgres:&lt;pw&gt;@localhost:5432/crm
+DATABASE_URL_TEST=postgres://postgres:&lt;pw&gt;@localhost:5432/crm_test
+JWT_ACCESS_SECRET=&lt;long-random-string&gt;
+APP_URL=http://localhost:5173
+API_URL=http://localhost:4000
+API_PORT=4000
+CORS_ORIGIN=http://localhost:5173</code></pre>
+      <h3>RabbitMQ (chat + events)</h3>
+<pre><code>RABBITMQ_URL=amqp://crm:crm@localhost:5672
+RABBITMQ_PUBLISHER_CONFIRMS=true
+RABBITMQ_RECONNECT_MAX_ATTEMPTS=5
+RABBITMQ_ENABLED=true</code></pre>
+      <h3>Email (SMTP)</h3>
+<pre><code># Mailtrap (dev)
+SMTP_HOST=sandbox.smtp.mailtrap.io
+SMTP_PORT=2525
+SMTP_USER=&lt;mailtrap-user&gt;
+SMTP_PASS=&lt;mailtrap-pass&gt;
+EMAIL_FROM="CRM SaaS &lt;no-reply@crm.local&gt;"
+
+# Gmail SMTP (low-volume real)
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=465
+# SMTP_USER=you@gmail.com
+# SMTP_PASS=&lt;app-password&gt;
+
+# SendGrid (production)
+# SMTP_HOST=smtp.sendgrid.net
+# SMTP_PORT=587
+# SMTP_USER=apikey
+# SMTP_PASS=&lt;sendgrid-api-key&gt;</code></pre>
+      <h3>Cloudinary (logos + chat attachments)</h3>
+<pre><code>CLOUDINARY_CLOUD_NAME=&lt;cloud-name&gt;
+CLOUDINARY_API_KEY=&lt;api-key&gt;
+CLOUDINARY_API_SECRET=&lt;api-secret&gt;
+CLOUDINARY_FOLDER=crm-saas/logos</code></pre>
+      <h3>Optional — Stripe / Twilio / Platform admin bootstrap</h3>
+<pre><code>STRIPE_SECRET_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+
+TWILIO_ACCOUNT_SID=
+TWILIO_AUTH_TOKEN=
+TWILIO_FROM_NUMBER=
+
+# Used ONCE on first boot to create the platform admin (bypassed thereafter)
+PLATFORM_ADMIN_BOOTSTRAP_EMAIL=admin@platform.local
+PLATFORM_ADMIN_BOOTSTRAP_PASSWORD=Admin1!Pass</code></pre>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Never commit a real <span class="path">.env</span>. Only commit <span class="path">.env.example</span> with empty values + comments.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-commands">
+      <h2>Run commands</h2>
+      <p>All commands run from the repo root unless noted. The repo uses npm workspaces so the same commands work cross-platform.</p>
+      <h3>Day-to-day development</h3>
+      <table style="width:100%; border-collapse:collapse; margin-top:8px;">
+        <thead>
+          <tr style="text-align:left; border-bottom:1px solid var(--slate-200);">
+            <th style="padding:6px 4px;">Command</th>
+            <th style="padding:6px 4px;">What it does</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-bottom:1px solid var(--slate-100);">
+            <td style="padding:6px 4px;"><code>npm run api:dev</code></td>
+            <td style="padding:6px 4px;">Start the API on <code>:4000</code> with hot-reload via tsx-watch.</td>
+          </tr>
+          <tr style="border-bottom:1px solid var(--slate-100);">
+            <td style="padding:6px 4px;"><code>npm run web:dev</code></td>
+            <td style="padding:6px 4px;">Start the React SPA on <code>:5173</code> via Vite.</td>
+          </tr>
+          <tr style="border-bottom:1px solid var(--slate-100);">
+            <td style="padding:6px 4px;"><code>npm run api:test</code></td>
+            <td style="padding:6px 4px;">Run the full vitest suite (~400 tests, ~3 minutes).</td>
+          </tr>
+          <tr style="border-bottom:1px solid var(--slate-100);">
+            <td style="padding:6px 4px;"><code>npm run db:migrate</code></td>
+            <td style="padding:6px 4px;">Apply pending Prisma migrations to <code>DATABASE_URL</code> (dev DB).</td>
+          </tr>
+          <tr style="border-bottom:1px solid var(--slate-100);">
+            <td style="padding:6px 4px;"><code>npm -w @crm/db exec -- prisma generate</code></td>
+            <td style="padding:6px 4px;">Regenerate the Prisma client (after schema changes).</td>
+          </tr>
+          <tr>
+            <td style="padding:6px 4px;"><code>npm -w @crm/db exec -- prisma studio</code></td>
+            <td style="padding:6px 4px;">Open Prisma Studio (DB browser) at <code>:5555</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>Docker (optional)</h3>
+<pre><code># Start Postgres + RabbitMQ together
+npm run docker:up
+
+# Stop them
+npm run docker:down</code></pre>
+      <h3>Web typecheck / build</h3>
+<pre><code>cd apps/web
+npx tsc -b              # typecheck only
+npm run build           # production bundle
+npm run preview         # preview the prod bundle locally</code></pre>
+      <h3>Linting</h3>
+<pre><code>npm -w @crm/api run lint</code></pre>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="setup-test">
+      <h2>Tests &amp; troubleshooting</h2>
+      <h3>Running tests</h3>
+      <p>Vitest hits a real Postgres at <code>DATABASE_URL_TEST</code> — the test harness truncates business tables in <code>beforeEach</code> and refuses to run if the DB name doesn't end in <code>_test</code>.</p>
+<pre><code>npm run api:test                                    # full suite
+npm -w @crm/api exec -- vitest run src/modules/chat # one folder
+npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
+      <h3>Common issues</h3>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p><strong><code>EADDRINUSE: address already in use :::4000</code></strong> — a previous API process didn't shut down cleanly. On Windows: <code>netstat -ano | findstr :4000</code> to find the PID, then <code>taskkill /F /PID &lt;pid&gt;</code>.</p>
+      </div>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p><strong>Prisma <code>EPERM</code> on Windows</strong> — query engine DLL is locked by a running Node process. Stop the API/test, then re-run <code>prisma generate</code>.</p>
+      </div>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p><strong>Rabbit <code>ECONNREFUSED 127.0.0.1:5672</code></strong> — RabbitMQ service not running. On Windows: <code>sc.exe query RabbitMQ</code> to check; restart with <code>sc.exe start RabbitMQ</code> if it's stopped. The API will still boot and reconnect on its own (5 attempts with backoff).</p>
+      </div>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p><strong>Migration "advisory lock" timeout</strong> — a previous Prisma command hung. Find the orphan node process holding it (<code>tasklist | findstr node</code>) and kill it.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>The first chat sound on a fresh tab might be silent — browser autoplay policy requires a user interaction first. Click anywhere in the app once and subsequent chimes work.</p>
       </div>
     </section>
 
@@ -811,6 +1116,156 @@
       <div class="callout warn">
         <span class="ico">!</span>
         <p>If the invoice's customer snapshot has no email, the button surfaces "Set a customer email on the invoice before sending a reminder." Edit the invoice to add one.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <!-- COMMUNICATION (CHAT)                                         -->
+    <!-- ============================================================ -->
+    <section id="chat-overview">
+      <h2>Chat overview</h2>
+      <p>Sidebar → <strong>Messages</strong> (under the <em>Communicate</em> section). Real-time team chat — direct messages, group channels, file attachments, voice messages, emojis. Powered by Socket.IO over the API's WebSocket gateway.</p>
+      <ul>
+        <li><strong>Live</strong> badge in the page header confirms the WebSocket is connected.</li>
+        <li>Sidebar entry shows an <strong>unread badge</strong> summing across all conversations.</li>
+        <li>The chime mute toggle (bell icon in the header) silences the notification sound; persisted in your browser's <code>localStorage</code>.</li>
+      </ul>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Chat is per-tenant — you can only message teammates in the same workspace. Cross-tenant chat is not allowed by design.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-dms">
+      <h2>Direct messages</h2>
+      <p>One-on-one chat with another teammate. Find-or-create — starting a DM with someone you've already chatted with reopens the existing conversation.</p>
+      <h3>Start a DM</h3>
+      <ol class="steps">
+        <li>Click <strong>+ New</strong> at the top of the conversation list.</li>
+        <li>Make sure <strong>Direct</strong> is selected (default).</li>
+        <li>Pick a teammate from the list (or search by name / email).</li>
+        <li>Click <strong>Start chat</strong> — you land in the conversation, ready to type.</li>
+      </ol>
+      <h3>Reading &amp; sending</h3>
+      <ul>
+        <li>Messages render newest-at-the-bottom; the thread auto-scrolls when a new one arrives, unless you've scrolled up to read history (it respects you).</li>
+        <li><strong>Enter</strong> sends · <strong>Shift+Enter</strong> inserts a newline.</li>
+        <li>Body cap is 4000 characters; the counter at the bottom-right warns when you're close.</li>
+        <li>Opening a conversation marks it read automatically — your unread badge drops to 0.</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-groups">
+      <h2>Group channels</h2>
+      <p>Multi-member conversations — like Slack channels. The same model as DMs (a 2-person DM is just a 2-member group), but with a name (e.g. <code>#sales</code>) and explicit member management.</p>
+      <h3>Create a channel</h3>
+      <ol class="steps">
+        <li>Click <strong>+ New</strong>.</li>
+        <li>Switch the toggle to <strong>Group</strong>.</li>
+        <li>Type a name — e.g. <code>sales</code> or <code>engineering</code>. The UI prefixes <code>#</code> automatically (typing <code>#general</code> stays <code>#general</code>).</li>
+        <li>Pick one or more teammates from the list.</li>
+        <li>Click <strong>Create group</strong>.</li>
+      </ol>
+      <h3>Group conversation thread</h3>
+      <ul>
+        <li>Sender's name renders above each new sender's run of messages (DMs don't show this — you know who you're talking to).</li>
+        <li>Header shows the channel name + member count + a preview of member names.</li>
+      </ul>
+      <h3>Member management</h3>
+      <ul>
+        <li>Anyone in the group can read, send, and leave.</li>
+        <li>Only the channel <strong>creator</strong> can remove other members. (Not enforced via the UI yet — use Postman or the dev API directly: <code>DELETE /chat/conversations/:id/members/:userId</code>.)</li>
+        <li>Leaving a channel is a soft no-return — to rejoin you need someone in the channel to add you back.</li>
+      </ul>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Non-members trying to post into a channel they're not in get a <strong>403 Forbidden</strong> response (defense in depth — the FE doesn't show the channel to non-members in the first place).</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-realtime">
+      <h2>Read receipts &amp; typing indicators</h2>
+      <h3>Read receipts</h3>
+      <p>Under your most-recent sent message:</p>
+      <ul>
+        <li><strong>DM</strong> — "Seen 14:32" (with a double-check icon) appears once the other person opens the conversation.</li>
+        <li><strong>Group</strong> — "Seen by 3" (or "Seen by 3 of 5") tells you how many members have opened the conversation since you sent.</li>
+        <li>Only the latest own-message gets the receipt — keeping the thread clean (the iMessage / Slack convention).</li>
+        <li>Absence of a receipt = nobody's seen it yet.</li>
+      </ul>
+      <h3>Typing indicators</h3>
+      <ul>
+        <li>"<strong>Alice is typing…</strong>" appears at the bottom of the thread within 500ms of the other side hitting a key.</li>
+        <li>Multi-typer composition: <em>"Alice and Bob are typing…"</em> (2 people) or <em>"Alice, Bob, and 2 others are typing…"</em> (3+).</li>
+        <li>Auto-clears after ~5 seconds of no activity (no explicit "stopped typing" event).</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-sound">
+      <h2>Sound notifications</h2>
+      <p>A short two-tone <em>"bing"</em> plays in the browser when a new message arrives that isn't yours and the chime isn't muted.</p>
+      <h3>Mute toggle</h3>
+      <p>The bell icon in the Messages page header (next to the <em>Live</em> status pill) toggles the chime page-wide. Muted state shows a <em>BellOff</em> icon with a slate background; persisted in <code>localStorage</code> so it survives page reloads. A sonner toast confirms the change. Clicking the bell to unmute also plays a <strong>preview chime</strong> so you can verify the audio path works in your browser.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Browser autoplay policy: the very first chime on a freshly-loaded tab might be silently swallowed because the browser hasn't seen a user interaction yet. Click anywhere in the app once — every subsequent chime works.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>If you're in a tenant where chat is busy and the chime gets annoying, mute it. A future enhancement will add per-conversation mute (today's mute is page-wide).</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-attachments">
+      <h2>Files &amp; voice messages</h2>
+      <h3>Attaching a file</h3>
+      <ol class="steps">
+        <li>In the composer, click the <strong>paperclip icon</strong> to open the file picker.</li>
+        <li>Pick an image (PNG / JPG / WebP / GIF) or a PDF — max 10 MB.</li>
+        <li>An attachment chip appears above the textarea showing the thumbnail (image) or paperclip + filename (PDF) + a status (<em>uploading…</em> → <em>ready</em>).</li>
+        <li>Optionally type a caption.</li>
+        <li>Click <strong>Send</strong>.</li>
+      </ol>
+      <p>The receiver's bubble renders:</p>
+      <ul>
+        <li><strong>Image</strong> — inline up to 360×360 px, lazy-loaded. Click to open the full-size original in a new tab.</li>
+        <li><strong>PDF</strong> — a small file card (paperclip + name + size + download icon). Click to open in a new tab; the browser's native PDF viewer handles preview.</li>
+      </ul>
+      <h3>Recording a voice message</h3>
+      <ol class="steps">
+        <li>Click the <strong>microphone icon</strong> in the composer.</li>
+        <li>Grant microphone permission when the browser prompts (one-time per origin).</li>
+        <li>The composer flips to a recording state — red pulsing dot, "Recording…" text, elapsed timer (<code>0:05</code>).</li>
+        <li>Click <strong>Stop</strong> to finish, or <strong>Cancel</strong> to discard. Max recording length is 5 minutes (auto-stops at the cap to stay under the 10 MB upload limit).</li>
+        <li>The recorded clip uploads automatically and a chip with an inline player appears — hit play to preview before sending.</li>
+        <li>Click <strong>Send</strong>.</li>
+      </ol>
+      <p>The receiver sees a native <code>&lt;audio&gt;</code> player in the bubble — play / pause / seek / volume all work via the browser's controls.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Voice messages use whatever codec your browser's <code>MediaRecorder</code> produces — Chrome/Edge → WebM/Opus, Firefox → OGG/Opus, Safari → MP4/AAC. Modern browsers (Safari 16+, Chrome, Firefox, Edge) all play these formats back. Older Safari versions can't play WebM — if that's a concern, we can add Cloudinary on-the-fly transcoding in a follow-up.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Files / voice messages don't need a caption — sending an attachment-only message is allowed (the empty body case).</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-emojis">
+      <h2>Emojis</h2>
+      <p>Click the <strong>smile icon</strong> in the composer to open a small picker — 60 curated emojis (smileys, hands, hearts, common reactions like 👍 ❤️ 🎉 🔥 ✅). Click any emoji to insert it at the textarea cursor; the picker stays open so you can pick a few in a row. Click outside or press <kbd>Esc</kbd> to close.</p>
+      <p>Your OS's native emoji picker also keeps working (<kbd>Win</kbd>+<kbd>.</kbd> on Windows, <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>Space</kbd> on Mac) — the in-app picker is just a friendly always-available alternative.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Emoji <strong>reactions</strong> on existing messages (👍 tag) aren't shipped yet — the picker only inserts emoji into your composed message. Reactions are a planned future enhancement.</p>
       </div>
     </section>
 

@@ -50,13 +50,14 @@ export function AttachmentInBubble({ message, fromMe }: Props) {
   if (isAudio) {
     // Voice message — browser native player handles play/pause/seek.
     // preload="metadata" lets duration show in the controls without
-    // downloading the whole asset until the user actually plays.
+    // downloading the whole asset until the user actually plays. Fills
+    // the bubble width so the controls are comfortably tappable.
     return (
       <audio
         controls
         preload="metadata"
         src={message.attachmentUrl}
-        className="mt-1.5 block w-full max-w-[300px]"
+        className="mt-1 block h-10 w-full rounded-md"
       />
     );
   }

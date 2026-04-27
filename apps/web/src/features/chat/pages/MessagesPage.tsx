@@ -247,28 +247,43 @@ export function MessagesPage() {
           </div>
         </aside>
 
-        <main className="flex flex-1 flex-col bg-slate-50">
+        <main
+          className="flex flex-1 flex-col"
+          style={{
+            // Subtle dot grid — fills the empty space so the conversation
+            // doesn't feel like it's floating in a vacuum.
+            backgroundColor: "#f8fafc",
+            backgroundImage:
+              "radial-gradient(circle, rgba(148, 163, 184, 0.18) 1px, transparent 1px)",
+            backgroundSize: "20px 20px",
+          }}
+        >
           {conversationId && activeConversation ? (
             <>
-              <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3">
-                <div
-                  className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold text-white ${
-                    activeConversation.type === "GROUP"
-                      ? "bg-emerald-600"
-                      : "bg-brand-600"
-                  }`}
-                >
-                  {activeConversation.type === "GROUP" ? (
-                    <Users className="h-4 w-4" />
-                  ) : (
-                    activeConversation.title.slice(0, 2).toUpperCase()
-                  )}
+              <div className="flex items-center gap-3 border-b border-slate-200 bg-white px-5 py-3.5 shadow-[0_1px_0_rgba(0,0,0,0.02)]">
+                <div className="relative">
+                  <div
+                    className={`flex h-10 w-10 items-center justify-center rounded-full text-sm font-semibold text-white shadow-sm ring-2 ring-white ${
+                      activeConversation.type === "GROUP"
+                        ? "bg-gradient-to-br from-emerald-500 to-emerald-700"
+                        : "bg-gradient-to-br from-brand-500 to-brand-700"
+                    }`}
+                  >
+                    {activeConversation.type === "GROUP" ? (
+                      <Users className="h-4 w-4" />
+                    ) : (
+                      activeConversation.title.slice(0, 2).toUpperCase()
+                    )}
+                  </div>
+                  {/* Online dot — pure cosmetic for now (no real presence
+                      service). Future enhancement to wire to actual status. */}
+                  <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold text-slate-900">
+                  <div className="truncate text-[15px] font-semibold text-slate-900">
                     {displayConversationTitle(activeConversation)}
                   </div>
-                  <div className="truncate text-[11px] text-slate-500">
+                  <div className="truncate text-xs text-slate-500">
                     {activeConversation.type === "GROUP" ? (
                       <>
                         {activeConversation.members.length} members ·{" "}
