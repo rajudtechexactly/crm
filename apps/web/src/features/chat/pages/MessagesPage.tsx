@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { MessageSquare, Plus, Users } from "lucide-react";
-import type { ChatConversation, ChatMessage } from "@crm/shared-types";
+import { Bell, BellOff, MessageSquare, Plus, Users } from "lucide-react";
+import { toast } from "sonner";
+import type {
+  ChatConversation,
+  ChatMessage,
+  ConversationReadEvent,
+  TypingFromEvent,
+} from "@crm/shared-types";
 import { Button } from "@/shared/ui/Button";
 import { useBranding } from "@/shared/branding/useBranding";
 import { useAuthStore } from "@/shared/auth/store";
@@ -13,6 +19,9 @@ import { CreateConversationDialog } from "../components/CreateConversationDialog
 import { useChatSocket } from "../socket/useChatSocket";
 import { useConversations } from "../api/useConversations";
 import { useMarkConversationRead } from "../api/useMarkMessageRead";
+import { useTypingStore } from "../socket/useTypingStore";
+import { useMuteStore } from "../utils/muteStore";
+import { playMessageChime } from "../utils/sound";
 import { displayConversationTitle } from "../utils/displayTitle";
 
 function EmptyChatPane({ onNew }: { onNew: () => void }) {
@@ -44,9 +53,12 @@ export function MessagesPage() {
   const qc = useQueryClient();
   const { data: conversations } = useConversations();
   const markRead = useMarkConversationRead();
+  const muted = useMuteStore((s) => s.muted);
+  const toggleMute = useMuteStore((s) => s.toggle);
+  const setTyper = useTypingStore((s) => s.setTyper);
   const [createOpen, setCreateOpen] = useState(false);
 
-  // Subscribe to chat:message:new whenever the socket flips to connected.
+  // Subscribe to chat:* events whenever the socket flips to connected.
   useEffect(() => {
     if (status !== "connected") return;
     const offMsg = onSocket<ChatMessage>("chat:message:new", (msg) => {
@@ -70,6 +82,22 @@ export function MessagesPage() {
         },
       );
       qc.invalidateQueries({ queryKey: ["chat", "conversations"] });
+      // Story 12.4 — chime on every incoming message that isn't mine and
+      // isn't muted. We deliberately DON'T also gate on focused/in-convo —
+      // the original "looking-at-it" suppression made the feature feel
+      // broken when testing, and Slack/iMessage/WhatsApp Web all chime
+      // unconditionally. Mute the bell if you don't want sound.
+      const isMine = msg.senderId === me?.id;
+      // eslint-disable-next-line no-console
+      console.debug("[chat] message arrived", {
+        from: msg.senderName ?? msg.senderEmail,
+        isMine,
+        muted,
+        willChime: !isMine && !muted,
+      });
+      if (!isMine && !muted) {
+        playMessageChime();
+      }
     });
     const offAdded = onSocket<ChatConversation>(
       "chat:conversation:added",
@@ -77,11 +105,44 @@ export function MessagesPage() {
         qc.invalidateQueries({ queryKey: ["chat", "conversations"] });
       },
     );
+    // Story 12.4 — read receipts. Patch the conversations cache so the
+    // member's lastReadAt bumps live; SeenReceipt re-renders under the
+    // sender's last own-message.
+    const offRead = onSocket<ConversationReadEvent>(
+      "chat:conversation:read",
+      (evt) => {
+        qc.setQueryData<ChatConversation[] | undefined>(
+          ["chat", "conversations"],
+          (old) => {
+            if (!old) return old;
+            return old.map((c) =>
+              c.id !== evt.conversationId
+                ? c
+                : {
+                    ...c,
+                    members: c.members.map((m) =>
+                      m.userId === evt.userId
+                        ? { ...m, lastReadAt: evt.readAt }
+                        : m,
+                    ),
+                  },
+            );
+          },
+        );
+      },
+    );
+    // Story 12.4 — typing indicators. Feed the per-convo typing store;
+    // 1s tick prunes expired entries.
+    const offTyping = onSocket<TypingFromEvent>("chat:typing:from", (evt) => {
+      setTyper(evt.conversationId, evt.userId, evt.name, evt.expiresAt);
+    });
     return () => {
       offMsg();
       offAdded();
+      offRead();
+      offTyping();
     };
-  }, [status, onSocket, qc]);
+  }, [status, onSocket, qc, me?.id, conversationId, muted, setTyper]);
 
   const activeConversation = conversations?.find(
     (c) => c.id === conversationId,
@@ -105,32 +166,63 @@ export function MessagesPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
             Messages
           </h1>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-              status === "connected"
-                ? "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200"
-                : status === "connecting"
-                  ? "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200"
-                  : "bg-slate-100 text-slate-500 ring-1 ring-inset ring-slate-200"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                status === "connected"
-                  ? "bg-emerald-500"
-                  : status === "connecting"
-                    ? "bg-amber-500"
-                    : "bg-slate-400"
+          <div className="flex items-center gap-2">
+            {/* Story 12.4 — bell toggle mutes the chime page-wide;
+                persisted in localStorage. */}
+            <button
+              type="button"
+              onClick={() => {
+                const wasMuted = muted;
+                toggleMute();
+                toast.success(
+                  wasMuted ? "Notification sound on" : "Notification sound muted",
+                );
+                // Preview the chime when unmuting so the user can confirm
+                // it actually plays in their browser. The button click is
+                // a trusted gesture, so the AudioContext is unlocked.
+                if (wasMuted) playMessageChime();
+              }}
+              aria-label={muted ? "Unmute chat sound" : "Mute chat sound"}
+              title={muted ? "Unmute chat sound" : "Mute chat sound"}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                muted
+                  ? "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                  : "text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               }`}
-            />
-            {status === "connected"
-              ? "Live"
-              : status === "connecting"
-                ? "Connecting…"
-                : status === "error"
-                  ? "Offline"
-                  : "Idle"}
-          </span>
+            >
+              {muted ? (
+                <BellOff className="h-3.5 w-3.5" />
+              ) : (
+                <Bell className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                status === "connected"
+                  ? "bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200"
+                  : status === "connecting"
+                    ? "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200"
+                    : "bg-slate-100 text-slate-500 ring-1 ring-inset ring-slate-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  status === "connected"
+                    ? "bg-emerald-500"
+                    : status === "connecting"
+                      ? "bg-amber-500"
+                      : "bg-slate-400"
+                }`}
+              />
+              {status === "connected"
+                ? "Live"
+                : status === "connecting"
+                  ? "Connecting…"
+                  : status === "error"
+                    ? "Offline"
+                    : "Idle"}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -199,6 +291,7 @@ export function MessagesPage() {
                 conversationId={conversationId}
                 conversationTitle={displayConversationTitle(activeConversation)}
                 isGroup={activeConversation.type === "GROUP"}
+                members={activeConversation.members}
               />
               <MessageComposer
                 conversationId={conversationId}

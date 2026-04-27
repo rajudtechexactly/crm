@@ -8,6 +8,8 @@ export interface ConversationMember {
   name: string | null;
   email: string;
   joinedAt: string;
+  /** Story 12.4 — when this member last opened the convo (per-member read marker). */
+  lastReadAt: string | null;
 }
 
 /** Full conversation summary for the list + thread header. */
@@ -45,6 +47,27 @@ export const CHAT_EVENTS = {
   MESSAGE_NEW: "chat:message:new",
   /** I was added to a new conversation; my socket should join the room. */
   CONVERSATION_ADDED: "chat:conversation:added",
+  /** Story 12.4 — a member of this conversation just marked it read. */
+  CONVERSATION_READ: "chat:conversation:read",
+  /** Story 12.4 — client → server: typing in this conversation. */
+  TYPING: "chat:typing",
+  /** Story 12.4 — server → room: this user is typing (excludes the sender). */
+  TYPING_FROM: "chat:typing:from",
 } as const;
 
 export type ChatEventName = (typeof CHAT_EVENTS)[keyof typeof CHAT_EVENTS];
+
+/** Story 12.4 — payload for `chat:conversation:read`. */
+export interface ConversationReadEvent {
+  conversationId: string;
+  userId: string;
+  readAt: string;
+}
+
+/** Story 12.4 — payload for `chat:typing:from`. */
+export interface TypingFromEvent {
+  conversationId: string;
+  userId: string;
+  name: string;
+  expiresAt: string;
+}

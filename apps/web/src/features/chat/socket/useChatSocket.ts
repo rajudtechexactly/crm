@@ -25,6 +25,8 @@ type State = {
   connect: (token: string) => void;
   disconnect: () => void;
   on: <T = unknown>(event: string, cb: (payload: T) => void) => () => void;
+  /** Story 12.4 — client → server WS emit (e.g., chat:typing). No-op if not connected. */
+  emit: (event: string, payload: unknown) => void;
 };
 
 export const useChatSocket = create<State>((set, get) => ({
@@ -74,6 +76,12 @@ export const useChatSocket = create<State>((set, get) => ({
     return () => {
       sock.off(event, wrapped);
     };
+  },
+
+  emit: (event: string, payload: unknown) => {
+    const sock = get().socket;
+    if (!sock || !sock.connected) return;
+    sock.emit(event, payload);
   },
 }));
 

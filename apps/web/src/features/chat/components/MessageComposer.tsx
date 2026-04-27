@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@/shared/ui/Button";
 import { ApiClientError } from "@/shared/api/client";
 import { useSendMessage } from "../api/useSendMessage";
+import { useChatSocket } from "../socket/useChatSocket";
 
 interface Props {
   conversationId: string;
@@ -13,7 +14,19 @@ interface Props {
 export function MessageComposer({ conversationId, conversationTitle }: Props) {
   const [body, setBody] = useState("");
   const send = useSendMessage();
+  const emit = useChatSocket((s) => s.emit);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Story 12.4 — throttle chat:typing emits to 1 per 2s while the user
+  // keeps typing. Server's TTL is 5s so this comfortably keeps the
+  // indicator alive without per-keystroke chatter.
+  const lastTypingEmitRef = useRef(0);
+
+  function maybeEmitTyping() {
+    const now = Date.now();
+    if (now - lastTypingEmitRef.current < 2_000) return;
+    lastTypingEmitRef.current = now;
+    emit("chat:typing", { conversationId });
+  }
 
   useEffect(() => {
     const ta = textareaRef.current;
@@ -35,6 +48,10 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
     try {
       await send.mutateAsync({ conversationId, body: trimmed });
       setBody("");
+      // Reset throttle so an immediate post-send keystroke fires a fresh
+      // typing event (otherwise the user could type, send, then resume
+      // typing in the dead 2s window with no indicator on the recipient).
+      lastTypingEmitRef.current = 0;
       textareaRef.current?.focus();
     } catch (err) {
       toast.error(
@@ -56,7 +73,10 @@ export function MessageComposer({ conversationId, conversationTitle }: Props) {
         <textarea
           ref={textareaRef}
           value={body}
-          onChange={(e) => setBody(e.target.value)}
+          onChange={(e) => {
+            setBody(e.target.value);
+            if (e.target.value.length > 0) maybeEmitTyping();
+          }}
           onKeyDown={onKeyDown}
           placeholder={`Message ${conversationTitle}…`}
           rows={1}

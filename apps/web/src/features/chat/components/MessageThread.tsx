@@ -1,13 +1,19 @@
 import { useEffect, useRef } from "react";
 import { MessageSquareText } from "lucide-react";
+import type { ConversationMember } from "@crm/shared-types";
 import { useMessages } from "../api/useMessages";
 import { MessageBubble } from "./MessageBubble";
+import { SeenReceipt } from "./SeenReceipt";
+import { TypingIndicator } from "./TypingIndicator";
+import { useTypers } from "../socket/useTypingStore";
 import { useAuthStore } from "@/shared/auth/store";
 
 interface Props {
   conversationId: string;
   conversationTitle: string;
   isGroup: boolean;
+  /** Story 12.4 — passed in from MessagesPage so SeenReceipt can render. */
+  members: ConversationMember[];
 }
 
 function formatDate(iso: string): string {
@@ -27,9 +33,11 @@ export function MessageThread({
   conversationId,
   conversationTitle,
   isGroup,
+  members,
 }: Props) {
   const me = useAuthStore((s) => s.user);
   const { data, isLoading, isError } = useMessages(conversationId, 1, 50);
+  const typers = useTypers(conversationId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const userPinnedToBottom = useRef(true);
 
@@ -92,6 +100,15 @@ export function MessageThread({
 
   let lastDay = "";
   let lastSenderId: string | null = null;
+  // Story 12.4 — find the index of my LAST own-message so we can render
+  // SeenReceipt under it only (Slack/iMessage convention; per-message
+  // receipts are visual noise).
+  const lastOwnIdx = (() => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (rows[i]!.senderId === me?.id) return i;
+    }
+    return -1;
+  })();
 
   return (
     <div
@@ -100,7 +117,7 @@ export function MessageThread({
       className="flex-1 overflow-y-auto px-4 py-5"
     >
       <div className="flex flex-col gap-2">
-        {rows.map((msg) => {
+        {rows.map((msg, i) => {
           const day = dayKey(msg.createdAt);
           const showDayDivider = day !== lastDay;
           if (showDayDivider) lastSenderId = null;
@@ -127,9 +144,18 @@ export function MessageThread({
                 fromMe={msg.senderId === me?.id}
                 showSender={showSender}
               />
+              {i === lastOwnIdx && me?.id && (
+                <SeenReceipt
+                  message={msg}
+                  members={members}
+                  myUserId={me.id}
+                  isGroup={isGroup}
+                />
+              )}
             </div>
           );
         })}
+        <TypingIndicator typers={typers} />
       </div>
     </div>
   );

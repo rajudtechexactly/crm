@@ -1,9 +1,15 @@
 import type { Server as HttpServer } from "node:http";
 import { Server, type Socket } from "socket.io";
+import { z } from "zod";
 import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { verifyAccess } from "../jwt.js";
 import { rawPrisma } from "../db-escape.js";
+
+// Story 12.4 — payload validator for client-emitted chat:typing events.
+const typingPayloadSchema = z.object({
+  conversationId: z.string().uuid(),
+});
 
 /**
  * Story 12.1+12.2+12.3 — Socket.IO gateway with per-tenant, per-user, AND
@@ -114,6 +120,46 @@ export function initGateway(httpServer: HttpServer): Server {
       // still receive per-user pushes and refresh later.
       logger.error({ err, userId }, "chat: failed to load memberships on connect");
     }
+
+    // Story 12.4 — first client-to-server WS event in this codebase.
+    // Inline Zod parse + membership check + cached display-name lookup +
+    // broadcast to room (excluding sender). When a third such handler
+    // arrives, refactor into an onAuthedSocketEvent helper; one handler
+    // doesn't justify the abstraction yet.
+    socket.on("chat:typing", async (payload: unknown) => {
+      const parsed = typingPayloadSchema.safeParse(payload);
+      if (!parsed.success) return; // bad payload — silent drop
+      const { conversationId } = parsed.data;
+      const member = await rawPrisma().conversationMember.findUnique({
+        where: { conversationId_userId: { conversationId, userId } },
+        select: { userId: true },
+      });
+      if (!member) {
+        logger.warn(
+          { userId, conversationId },
+          "chat: typing from non-member dropped",
+        );
+        return;
+      }
+      // Cache the typer's display name on the socket so we don't hit the
+      // DB once per keystroke.
+      const data = socket.data as SocketAuthData & { name?: string };
+      if (!data.name) {
+        const u = await rawPrisma().user.findUnique({
+          where: { id: userId },
+          select: { name: true, email: true },
+        });
+        data.name = u?.name ?? u?.email ?? "Someone";
+      }
+      socket
+        .to(`conversation:${conversationId}`)
+        .emit("chat:typing:from", {
+          conversationId,
+          userId,
+          name: data.name,
+          expiresAt: new Date(Date.now() + 5_000).toISOString(),
+        });
+    });
 
     socket.on("disconnect", (reason) => {
       logger.info(

@@ -1511,7 +1511,7 @@
             "method": "POST",
             "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
             "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/read", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "read"] },
-            "description": "Sets my member.lastReadAt = NOW(). All messages in the conversation become 'read for me' (unread = createdAt > lastReadAt). Idempotent."
+            "description": "Sets my member.lastReadAt = NOW(). All messages in the conversation become 'read for me' (unread = createdAt > lastReadAt). Idempotent. Story 12.4 — also broadcasts WS event chat:conversation:read { conversationId, userId, readAt } to the conversation room so the other side renders 'Seen at HH:MM' under the sender's last own-message live."
           },
           "response": []
         },

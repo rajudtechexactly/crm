@@ -87,6 +87,7 @@ async function loadMembers(
     select: {
       userId: true,
       joinedAt: true,
+      lastReadAt: true,
       user: { select: { id: true, name: true, email: true } },
     },
     orderBy: { userId: "asc" },
@@ -96,6 +97,9 @@ async function loadMembers(
     name: r.user?.name ?? null,
     email: r.user?.email ?? "",
     joinedAt: r.joinedAt.toISOString(),
+    // Story 12.4 — read receipt. The FE compares to message.createdAt to
+    // decide whether to render "Seen at" under your last own-message.
+    lastReadAt: r.lastReadAt ? r.lastReadAt.toISOString() : null,
   }));
 }
 
@@ -337,14 +341,16 @@ export async function send(
 export async function markRead(
   ctx: Ctx,
   conversationId: string,
-): Promise<void> {
+): Promise<{ readAt: Date }> {
   await loadConversationOrThrow(ctx, conversationId);
+  const readAt = new Date();
   await rawPrisma().conversationMember.update({
     where: {
       conversationId_userId: { conversationId, userId: ctx.userId },
     },
-    data: { lastReadAt: new Date() },
+    data: { lastReadAt: readAt },
   });
+  return { readAt };
 }
 
 export async function addMember(

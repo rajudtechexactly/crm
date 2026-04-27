@@ -451,7 +451,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 12.4 — Read Receipts & Typing Indicators & sound with notification
+### Story 12.4 — Read Receipts & Typing Indicators & sound with notification (✅ Done!)
 **Description:** Show "seen" timestamps and "typing..." in real time. sound with notification when a new message arrived to the receiver end.
 **Acceptance Criteria:**
 - Given user B reads a message, When seen, Then user A sees "seen at HH:MM".

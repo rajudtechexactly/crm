@@ -26,108 +26,206 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `12.3` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P1 | 8` (effective ~2 SP — most of this is already shipped; see §2)
-**Title:** Group Channels — create channels (e.g., #sales) with members; broadcast messages
-**Description:** Create channels (e.g., `#sales`) with members; broadcast messages.
+**Jira ID:** `12.4` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 5`
+**Title:** Read Receipts + Typing Indicators + Sound notifications
+**Description:** Show "seen" timestamps and "typing…" in real time. Sound with notification when a new message arrives at the receiver end.
 **Acceptance Criteria:**
-- AC1 — Given a channel with 5 members, When a user posts, Then all 5 receive the message.
-- AC2 — Given a non-member, When attempting to post, Then 403 is returned.
+- AC1 — Given user B reads a message, When seen, Then user A sees "seen at HH:MM".
+- AC2 — Given user B starts typing, When the typing event fires, Then "typing…" shows for A within 500ms.
+- (Implicit, from the description) — Given user A receives a new message while NOT viewing the conversation (or the tab isn't focused), Then a short notification sound plays.
 
 ---
 
 ## 2. Context Check
-- **Most of this story is already shipped.** Yesterday's Conversation-as-primitive refactor (the "make this conversation for group for better scalability" change that landed alongside Story 12.1+12.2) introduced `ConversationType.GROUP` + `Conversation` + `ConversationMember` + per-conversation Socket.IO rooms. That refactor delivers exactly what AC1 asks for: a group conversation with N members, one HTTP send, broadcast via the `conversation:{id}` room to every member's sockets in real time. AC2 is partially delivered — non-members already can't post, they just get **404** (not 403). So this story is two narrow deltas, not a fresh build.
-- **AC1 verification — already passing.** `gateway-integration.test.ts → "group send reaches all 3 members in real time with one emit"` proves a 3-member group; the test trivially generalizes to 5. `chat-groups.test.ts → "everyone in the group can see the same thread"` covers the persistence half. **No code change needed for AC1.**
-- **AC2 — flip the non-member status code from 404 → 403.** Today's behavior in `service.ts::loadConversationOrThrow` returns 404 when the caller isn't a member. The story explicitly names 403. Two ways to read this:
-  - **Take the spec literally** — flip to 403. Pro: matches the AC verbatim. Con: leaks existence (a 403 confirms "this conversation exists, you just can't see it"; 404 doesn't reveal whether the id is real).
-  - **Keep 404 for security** — argue the AC's "403" is intent-shorthand for "rejected", and our 404 satisfies the *spirit* (non-member is rejected) while being more defensive about enumeration.
-  - **Going with: 403 specifically for the SEND endpoint, 404 everywhere else.** The send path is the one the AC names; flipping it tells callers "this id is real, you're not a member" which they already know if they have the id (they got it from the FE somehow). The READ paths stay 404 to keep enumeration costly. Two-byte status code change in the service; one line in `chat-messages.test.ts` adjusts the assertion. Documented in §7.
-- **Channel-flavor UX polish — `#` prefix on titles and an optional Channels tab.** Cosmetic but cheap and matches the "#sales" example in the story description. Two small FE additions:
-  - `ChatConversation.title` for `GROUP` rendered as `#engineering` (lowercase + `#` prefix) anywhere we display the title — sidebar, conversation header, conversation list, dialog confirmation. The DB stores the human-typed name unchanged; the prefix is presentation-only, computed in the FE.
-  - The conversation list groups already render with the `Users` icon and emerald accent (vs DM brand-tinted with initials) — that's enough visual separation that a separate "Channels" tab adds clutter without a real win. **Skipping the tab.** If users complain, easy to add later.
-- **No schema changes.** `Conversation.name` already exists with `VARCHAR(100)`, which is plenty for any channel name we'd allow. We don't need a `slug` column for routing — we route by id, and the FE shows the name for humans.
-- **No new endpoints.** All four channel operations the story implies — create, post, list, list members — are already wired:
-  - Create: `POST /chat/conversations { type: "GROUP", name, memberIds }`.
-  - Post: `POST /chat/conversations/:id/messages`.
-  - List my channels: `GET /chat/conversations` (returns DMs + groups; FE filters if a Channels-only view is added).
-  - Members: returned inside each `ChatConversation.members` array on list/get.
-- **What about access control beyond membership?** Today: anyone in a group can post; only the creator can remove other members; anyone can leave. The story doesn't ask for moderation tiers (admins, mute, kick-without-leave), so we don't add them. Future story.
+- **What exists going in.** Story 12.3 left us with per-member `lastReadAt` on `ConversationMember` (foundation for read receipts), an HTTP `POST /chat/conversations/:id/read` endpoint that flips it, and an auto-mark-as-read effect on the FE that fires when a conversation opens. Real-time fan-out goes via per-conversation Socket.IO rooms; the gateway already handles `chat:message:new` + `chat:conversation:added` server-emit pushes. **No client-to-server WS events exist yet** — every interaction so far has been HTTP-driven, with WS push-only. This story changes that for typing (typing has no business reason to persist; writing a row + invalidating caches every keystroke would be wasteful).
+- **Three features, one story — bundled because they share infra.** Read receipts + typing both ride the per-conversation room. Sound is a tiny client-only side-effect on the existing `chat:message:new` event. Splitting them produces three branches none of which would feel done — read receipts without the WS push aren't real-time; typing without the bus add-on doesn't work; sound without the existing `chat:message:new` is impossible. Bundle is right at 5 SP.
+- **Read receipts (AC1) — push the read-marker change over WS.**
+  - Today: `POST /chat/conversations/:id/read` flips my member's `lastReadAt` to `NOW()` and returns 204. The FE invalidates the conversations query so my unread count drops to 0 — but the **other** member doesn't learn about it until their next refresh. AC1 fails because A doesn't see "seen" until they refresh.
+  - Fix: in `controller.ts::markRead`, after the service call succeeds, `emitToConversation(convoId, "chat:conversation:read", { conversationId, userId: ctx.userId, readAt: <timestamp> })`. Every member in the room (including the reader's other tabs) gets it.
+  - **DTO change:** `ChatConversation.members` gains `lastReadAt: string | null` per member. The FE needs the initial state to render "seen" status on initial load (not just from live WS pushes for messages sent during the session). One field added to the existing `loadMembers` SELECT — no schema change.
+  - **FE rendering — DMs vs groups.**
+    - DM: under my last own-message, show "Seen HH:MM" iff the other member's `lastReadAt >= that message.createdAt`. If they haven't seen it yet, show nothing (an absence is the right tell — no UI clutter for unseen messages). The marker shows on **the last own-message only**, not every own-message — Slack/iMessage convention.
+    - Group: show "Seen by N" under my last own-message where N = count of other members whose `lastReadAt >= message.createdAt`. Click → small popover with the names + their seen times. Out of scope per the AC ("user A sees 'seen at HH:MM'" — singular implies DM-style); we'll show "Seen by N" without the popover this story (cheap to render, doesn't sprout new components). Popover is a small follow-up.
+  - **Live update path:** WS handler in `MessagesPage` listens to `chat:conversation:read`; on receive, patches the conversations cache to bump that member's `lastReadAt`. The MessageThread re-renders and the "Seen at" marker appears under my last sent message.
+- **Typing indicators (AC2) — first client-to-server WS events in this codebase.**
+  - **Why WS, not HTTP.** Typing is fire-and-forget per-keystroke; an HTTP roundtrip per character would melt the API and make sub-500ms latency impossible. WS is the right substrate.
+  - **Two events:**
+    - Client → server: `chat:typing` with `{ conversationId }`. Sent on each keystroke after a 2s throttle (server's TTL is 5s, so re-emitting every 2s while typing keeps the indicator alive without chatter). The handler validates membership (defense in depth — a malicious client can't spoof a typing indicator into a conversation they don't belong to), then broadcasts `chat:typing:from` to the conversation room (excluding the sender's own sockets).
+    - Server → client: `chat:typing:from` with `{ conversationId, userId, name, expiresAt }`. The client renders "<name> is typing…" and auto-hides after `expiresAt` passes (typically 5s after the last event). New events from the same user just refresh the timer.
+  - **No `chat:typing:stop` event.** Time-based auto-hide is simpler and equivalently good — Slack/Discord both do it this way. The composer's "user stopped typing" signal is a no-event; receivers just see the indicator vanish after the TTL.
+  - **Membership check on every emit — wrap socket-event handlers in a defense-in-depth scope.** The plan from Story 12.1+12.2 noted this would land when we added WS-side handlers; this is the moment. The typing handler does an inline Zod parse + a `rawPrisma().conversationMember.findUnique({...})` membership check; if the validation or the check fails, the event is dropped + logged at `warn`. WS has no first-class error response — silent drop is the right shape.
+  - **Tenant context for handler-driven DB reads.** When the typing handler validates membership it filters by `(conversationId, userId)` which is uniquely owned — no tenant scope needed for this narrow path. If a future WS handler does a multi-row read on a tenant-scoped table (e.g. typing-broadcast-with-recipient-list), wrap the body in `tenantContext.run({ tenantId, userId, role }, ...)` (same pattern as `requireTenant`). Documented hook in `gateway.ts`.
+  - **Group typing UX — multi-typer composition.**
+    - 1 typer: `Alice is typing…`
+    - 2 typers: `Alice and Bob are typing…`
+    - 3+: `Alice, Bob, and 2 others are typing…`
+  - The `…` is animated (three pulsing dots) so it reads as live, not stuck.
+- **Sound notifications (implicit AC, from the description).**
+  - **Trigger logic:** play on `chat:message:new` arrival when ALL of: (a) the sender is NOT me, (b) the user hasn't muted via the in-page toggle, (c) EITHER the conversation isn't currently open OR `document.hasFocus() === false`. Open + focused = the user is obviously seeing it; no point chiming.
+  - **Asset:** a single short OGG file (~10 KB), bundled in `apps/web/public/chat-notification.ogg`. Pre-loaded into a single `Audio` instance at module load so playback is instant. Volume capped at 0.5 to avoid jump-scaring users.
+  - **Mute toggle:** small bell icon in the MessagesPage header, persisted in `localStorage` under `crm.chat.muted = "true"`. Toggling it shows a sonner toast confirming the change. Default = unmuted (chimes on).
+  - **Browser autoplay policy.** Modern browsers block `audio.play()` until the user has interacted with the page. We catch the rejection silently — first chime might be missed on a fresh page load, but every subsequent one works because by then the user has clicked something.
+  - **No browser Notifications API push.** Out of scope — the description says "sound", not desktop notifications. Adding `new Notification(...)` would need a permissions prompt + service-worker plumbing; separate story (call it 12.5).
 - **Out of scope:**
-  - **Public / discoverable channels** ("anyone in the tenant can join #general"). Today every group is invite-only. Public channels need a `visibility` enum + a `GET /chat/conversations/discoverable` endpoint + a join action. Separate story.
-  - **Channel descriptions / topics / pinned messages.** Future story.
-  - **Channel slug / vanity URL** (`/messages/c/sales`). We route by uuid; matching by slug needs uniqueness + reservation + collision handling. Future story.
-  - **Channel-only roles** (admin/owner inside a group, vs the tenant role). Out of scope.
-  - **Convert DM → group** (add a third member to a 2-person DM). Out of scope; today the user creates a fresh group with the third person + posts a "carrying conversation over from" message manually if they want.
-  - **Channel notifications preferences** ("mute this channel"). Future — would slot into the Story 9.5 NotificationPreference table by adding per-conversation rows.
+  - **Group "seen by" detail popover** (click → list of members + their seen times). Story shows "Seen by N" without click-through; popover is a small follow-up.
+  - **Browser desktop notifications API** (`Notification.permission`, `new Notification(...)`). Sound is the only out-of-app channel this story.
+  - **Per-conversation mute** ("mute #sales but not #engineering"). Today's mute is page-wide.
+  - **Typing throttle on the server** (rate-limit per socket). The 2s client-side throttle is sufficient at our scale; revisit if abuse appears.
+  - **Read-receipts opt-out** ("don't show others when I've read their messages"). Slack and iMessage have this; out of scope. Future preference under Story 9.5's `NotificationPreference` table.
+  - **Typing indicator persistence** (no DB rows ever).
+  - **Marking individual messages as seen** (marks are per-conversation only — opening reads everything in one shot).
+  - **Cross-conversation "all clear"** (no global "mark all seen" button).
+  - **Push notifications for offline users** (the existing in-app notification center 9.4 path — not extended for chat in this story).
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| API (modify) | `apps/api/src/modules/chat/service.ts` (`send` throws 403 specifically when caller isn't a member; other read paths keep 404 via `loadConversationOrThrow`) |
-| API tests (modify) | `apps/api/src/modules/chat/chat-messages.test.ts` (the existing "non-member → 404" assertion on `POST /chat/conversations/:id/messages` flips to 403; rename the test) |
-| API tests (new) | `apps/api/src/modules/chat/chat-channels.test.ts` (~3 cases: 5-member channel broadcast verifies AC1 cleanly; non-member POST → 403 verifies AC2; channel name with leading `#` round-trips through create+list unchanged) |
-| FE (modify) | `apps/web/src/features/chat/components/ConversationList.tsx` (`#` prefix on group titles in the row) · `apps/web/src/features/chat/pages/MessagesPage.tsx` (`#` prefix in the conversation header for groups) · `apps/web/src/features/chat/components/CreateConversationDialog.tsx` (placeholder updated to suggest channel-style names: `sales`, `engineering`, `#general`) |
-| FE (new — small util) | `apps/web/src/features/chat/utils/displayTitle.ts` (`displayConversationTitle(c)` — applies the `#` prefix iff GROUP; one-line helper used in the three render sites above) |
-| Postman | EPIC 12 — update the "Create a group conversation" example body to use `name: "sales"` (no extra entries) |
+| API (modify) | `apps/api/src/modules/chat/service.ts` (`loadMembers` returns `lastReadAt`; `markRead` returns `{ readAt: Date }` so the controller can include it on the emit) · `apps/api/src/modules/chat/controller.ts::markRead` (emit `chat:conversation:read` to the room after the service call) · `apps/api/src/shared/chat/gateway.ts` (register `chat:typing` handler in `io.on('connection')`; small inline Zod parse + membership check + room broadcast excluding sender) |
+| Shared types | `packages/shared-types/src/chat.ts` (`ConversationMember.lastReadAt: string \| null`; new event names `CHAT_EVENTS.CONVERSATION_READ` + `TYPING` + `TYPING_FROM`) |
+| API tests | `modules/chat/chat-read-receipts.test.ts` (~3 cases: mark read populates lastReadAt; member.lastReadAt round-trips on conversation list; controller emits chat:conversation:read on read) · `shared/chat/gateway-typing.test.ts` (~3 cases — real Socket.IO server: A emits chat:typing → B receives chat:typing:from within 500ms; non-member's chat:typing → no broadcast + warn log; bad-payload → silently dropped) |
+| FE (new) | `apps/web/src/features/chat/utils/sound.ts` (preloaded `Audio` instance + `playMessageChime()` with autoplay-rejection swallowed) · `apps/web/src/features/chat/utils/muteStore.ts` (Zustand store backed by localStorage `crm.chat.muted`) · `apps/web/src/features/chat/components/TypingIndicator.tsx` (renders "<X> is typing…" with animated dots) · `apps/web/src/features/chat/components/SeenReceipt.tsx` (renders "Seen HH:MM" or "Seen by N" under the last own-message) · `apps/web/src/features/chat/socket/useTypingStore.ts` (per-conversation typers map, expires entries on TTL via 1s tick) · `apps/web/public/chat-notification.ogg` (small chime asset) |
+| FE (modify) | `apps/web/src/features/chat/socket/useChatSocket.ts` (expose `emit(event, payload)` so the composer can fire `chat:typing`) · `apps/web/src/features/chat/components/MessageComposer.tsx` (throttled `chat:typing` emit on keystroke; reset on send) · `apps/web/src/features/chat/components/MessageThread.tsx` (render `<TypingIndicator>` at the bottom of the message list; render `<SeenReceipt>` under the last own-message) · `apps/web/src/features/chat/pages/MessagesPage.tsx` (subscribe to `chat:conversation:read` + `chat:typing:from`; bell-icon mute toggle in the header; play sound on `chat:message:new` per the trigger rules) |
+| Postman | EPIC 12 — note that `/read` now also broadcasts WS event `chat:conversation:read`; no new HTTP routes |
 
 ## 4. Implementation Steps
 
-**BE — service tweak:**
-1. **`modules/chat/service.ts::send`** — replace the implicit 404 path with an explicit membership check that throws 403:
+**BE — service + controller:**
+1. **`service.ts::loadMembers`** — extend the SELECT to include `lastReadAt`; map to `lastReadAt: r.lastReadAt ? r.lastReadAt.toISOString() : null` in the DTO.
+2. **`service.ts::markRead`** — change the return type from `Promise<void>` to `Promise<{ readAt: Date }>`; capture the `new Date()` you set, return it. Existing callers that discard the result keep working.
+3. **`controller.ts::markRead`** — capture the returned `readAt`, then:
    ```ts
-   export async function send(ctx, conversationId, input): Promise<...> {
-     // Story 12.3 AC2 — non-member post returns 403, not 404. Other read
-     // paths keep 404 to avoid leaking conversation existence; send is
-     // explicitly named in the AC and the caller already has the id.
-     const isMember = await prisma().conversation.findFirst({
-       where: { id: conversationId, members: { some: { userId: ctx.userId } } },
-       select: { id: true },
+   emitToConversation(req.params.id!, "chat:conversation:read", {
+     conversationId: req.params.id!,
+     userId: req.context!.userId,
+     readAt: readAt.toISOString(),
+   });
+   ```
+4. No new HTTP routes.
+
+**BE — gateway typing handler:**
+1. **`shared/chat/gateway.ts`** — inside `io.on('connection', (socket) => {...})` after the room joins, register the typing handler. Inline implementation (small, ad-hoc; no need to build a generic onAuthedSocketEvent helper for one event):
+   ```ts
+   socket.on("chat:typing", async (payload: unknown) => {
+     const parsed = z.object({ conversationId: z.string().uuid() }).safeParse(payload);
+     if (!parsed.success) return; // bad payload — silent drop
+     const { conversationId } = parsed.data;
+     const { userId } = socket.data as SocketAuthData;
+     // Membership check — defense in depth.
+     const member = await rawPrisma().conversationMember.findUnique({
+       where: { conversationId_userId: { conversationId, userId } },
+       select: { userId: true },
      });
-     if (!isMember) throw Errors.forbidden("Not a member of this conversation");
-     // ... rest unchanged (insert message + bump updatedAt + return)
+     if (!member) {
+       logger.warn({ userId, conversationId }, "chat: typing from non-member dropped");
+       return;
+     }
+     // Cache name on the socket so we don't hit the DB per keystroke.
+     let name = (socket.data as { name?: string }).name;
+     if (!name) {
+       const u = await rawPrisma().user.findUnique({
+         where: { id: userId },
+         select: { name: true, email: true },
+       });
+       name = u?.name ?? u?.email ?? "Someone";
+       (socket.data as { name?: string }).name = name;
+     }
+     // socket.to() excludes the originator — what we want.
+     socket.to(`conversation:${conversationId}`).emit("chat:typing:from", {
+       conversationId,
+       userId,
+       name,
+       expiresAt: new Date(Date.now() + 5_000).toISOString(),
+     });
+   });
+   ```
+
+**FE — utilities first:**
+1. **`utils/muteStore.ts`** — Zustand store with `{ muted: boolean, toggle() }`, initial state read from `localStorage.getItem("crm.chat.muted") === "true"`, toggle persists to localStorage.
+2. **`utils/sound.ts`**:
+   ```ts
+   const audio = typeof Audio !== "undefined" ? new Audio("/chat-notification.ogg") : null;
+   if (audio) { audio.volume = 0.5; audio.preload = "auto"; }
+   export function playMessageChime(): void {
+     if (!audio) return;
+     audio.currentTime = 0;
+     void audio.play().catch(() => {
+       // Autoplay rejected — first user interaction unblocks future plays.
+     });
    }
    ```
-   Drop the `loadConversationOrThrow(ctx, conversationId)` call from the top of `send` since we just did the same check; everything else (the tx, the membership-row read for fan-out) stays.
-2. **No other service changes.** `listMessages`, `markRead`, `addMember`, `removeMember` keep their 404-on-non-member behavior — those are read-side / management paths where enumeration leakage matters more than spec-literal 403.
+3. **`socket/useTypingStore.ts`** — per-conversation `Map<convoId, Map<userId, { name, expiresAt }>>` Zustand store; `setTyper(convoId, userId, name, expiresAt)` adds/refreshes; a 1s `setInterval` (started once at module load) prunes expired entries; selector hook `useTypers(convoId)` returns the active list, sorted by `name`.
+
+**FE — composer typing emit:**
+1. **`MessageComposer.tsx`** — add a throttled typing emitter:
+   ```ts
+   const emit = useChatSocket((s) => s.emit);
+   const lastEmitRef = useRef(0);
+   function maybeEmitTyping() {
+     const now = Date.now();
+     if (now - lastEmitRef.current < 2_000) return; // 1 emit per 2s max
+     lastEmitRef.current = now;
+     emit("chat:typing", { conversationId });
+   }
+   ```
+   Call from `onChange` (every change to the textarea). Reset `lastEmitRef.current = 0` on successful send so an immediate post-send keystroke triggers the next emit.
+
+**FE — useChatSocket emit method:**
+1. **`socket/useChatSocket.ts`** — extend the State type with `emit: (event: string, payload: unknown) => void`; implementation no-ops if no socket. Tiny addition.
+
+**FE — MessageThread renderers:**
+1. **`SeenReceipt.tsx`** (new) — props `{ message: ChatMessage, members: ConversationMember[], myUserId: string, isGroup: boolean }`. Returns null unless `message.senderId === myUserId`. For DM (`!isGroup`): show "Seen HH:MM" when other member's `lastReadAt >= message.createdAt`. For groups: count `members.filter(m => m.userId !== myUserId && m.lastReadAt && m.lastReadAt >= message.createdAt).length`; show "Seen by N" if N > 0. Returns null if N === 0.
+2. **`TypingIndicator.tsx`** (new) — props `{ typers: { userId: string, name: string }[] }`. Returns null if empty. Renders the composed string with three animated pulsing dots (CSS keyframes for the dot opacity).
+3. **`MessageThread.tsx`** — find the index of the LAST message I sent; render `<SeenReceipt>` under it only. Append `<TypingIndicator typers={...}>` at the bottom of the message list (positioned just above the composer; scrolls with the thread). Subscribe to the typing store with `useTypers(conversationId)` for the list.
+
+**FE — MessagesPage WS subscriptions + sound:**
+1. **`MessagesPage.tsx`** — extend the existing `chat:message:new` handler:
+   ```ts
+   const muted = useMuteStore((s) => s.muted);
+   // ... in the chat:message:new handler:
+   const isMine = msg.senderId === me?.id;
+   const inOpenConvo = msg.conversationId === conversationId;
+   const tabFocused = typeof document !== "undefined" && document.hasFocus();
+   if (!isMine && !muted && (!inOpenConvo || !tabFocused)) {
+     playMessageChime();
+   }
+   ```
+2. New subscriptions for `chat:conversation:read` (patches the conversations cache: bump that member's `lastReadAt`) and `chat:typing:from` (feeds the typing store via `setTyper`).
+3. Add a bell-icon mute toggle to the page header (next to the existing "Live"/"Connecting…" status pill). Sonner toast on toggle.
 
 **Tests:**
-1. **`chat-messages.test.ts`** — rename `"non-member → 404 (can't send into someone else's convo)"` to `"AC2 — non-member post → 403"` and flip the expectation from 404 to 403.
-2. **`chat-channels.test.ts` (new):**
-   - **AC1**: seed a group with 5 members (creator + 4 others); creator posts; assert via `findMany messages WHERE conversationId` that exactly one message exists, every member's `GET /chat/conversations/:id/messages` returns it, and the controller's emit went to the conversation room (asserted via the gateway integration shape — leaving real-time WS verification to `gateway-integration.test.ts`).
-   - **AC2** (defense in depth, in addition to the rename above): same fixture, a 6th-user-in-same-tenant who is NOT a member → `POST /chat/conversations/:id/messages` → 403; cross-tenant outsider → still 404 (no convo found in their scope).
-   - **Channel-name-with-#-prefix round-trip**: `POST /chat/conversations { type:"GROUP", name:"#sales" }` → `GET /chat/conversations` returns title "#sales" (the leading `#` is preserved verbatim — server doesn't strip).
-
-**FE:**
-1. **`utils/displayTitle.ts`** (new):
-   ```ts
-   export function displayConversationTitle(c: { type: ConversationType; title: string }): string {
-     if (c.type !== "GROUP") return c.title;
-     const trimmed = c.title.trim();
-     return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
-   }
-   ```
-   Idempotent — if the user typed `#general`, we don't end up with `##general`.
-2. **`ConversationList.tsx`** — replace the row's `{conv.title}` render with `{displayConversationTitle(conv)}`.
-3. **`MessagesPage.tsx`** — same swap in the conversation header for the active convo's title.
-4. **`CreateConversationDialog.tsx`** — update the group-name input placeholder to `sales, engineering, #general` so the convention is visible at the create site.
+1. **`chat-read-receipts.test.ts`** (~3 cases):
+   - `POST /chat/conversations/:id/read` populates my member's `lastReadAt` (already exists in `chat-messages.test.ts`; reframe under this story).
+   - `GET /chat/conversations` returns `members[].lastReadAt` (new field round-trip).
+   - The controller emits `chat:conversation:read` on read — verified via real-Socket.IO integration: A connected, B sends, A reads → A's other tab + B's socket both receive `chat:conversation:read`. Asserted via the same shape as `gateway-integration.test.ts`.
+2. **`gateway-typing.test.ts`** (~3 cases — real Socket.IO + 2 clients):
+   - **AC2**: A and B both connected; A emits `chat:typing` for the shared convo → B receives `chat:typing:from` within 500ms with `{ conversationId, userId: A.id, name: A.name, expiresAt }`. A's own socket does NOT receive its own typing event back.
+   - Non-member emits `chat:typing` → no broadcast (no events received by anyone in the room) + the dropped event logged at `warn`.
+   - Bad payload (missing `conversationId`) → silently ignored, no broadcast.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — 5-member channel: post reaches all 5 | `chat-channels.test.ts → "AC1 — 5-member channel broadcast"` (HTTP-side: every member's history fetch returns the one message). Real-time fan-out is already covered by `gateway-integration.test.ts → "group send reaches all 3 members in real time with one emit"` — the room-based fan-out is N-agnostic, so 5 is the same code path as 3. Manual: open 5 browser tabs as 5 users in the same tenant; create a channel naming all 5; send → every tab gets the message live. |
-| 2 — non-member post → 403 | `chat-channels.test.ts → "AC2 — non-member post returns 403"` + the renamed `chat-messages.test.ts` case. Manual: log in as a tenant teammate who isn't in `#sales`; try to POST a message via Postman with a known channel id → 403. |
+| 1 — B reads A's message → A sees "Seen HH:MM" | `chat-read-receipts.test.ts → "controller emits chat:conversation:read"` + `chat-read-receipts.test.ts → "members[].lastReadAt round-trips on list"` give the BE proof. FE manual: log in as A and B in two tabs; A sends to B; B opens the conversation → A's tab shows "Seen HH:MM" under their last sent message within ~200ms. |
+| 2 — B types → A sees "typing…" within 500ms | `gateway-typing.test.ts → "AC2 — A→B typing within 500ms"` proves the WS transit. FE manual: open the same convo in two tabs; type in one → "<name> is typing…" appears in the other within visible-instant. |
+| (implicit) — sound on new message when not viewing | Manual: open the convo in tab 1 (focused) → no chime when you receive (you're seeing it). Switch focus away (cmd-tab) → next message chimes. Open `/chat-notification.ogg` in DevTools → asset loads. Toggle the bell-mute → no chime. |
 
 ## 6. Definition of Done
-**BE:** `service.ts::send` throws 403 (was: 404 via `loadConversationOrThrow`) when caller isn't a member; other paths' 404 behavior unchanged; ~3 new tests + 1 renamed/flipped existing test green; existing 396 tests still green; ESLint + typecheck clean.
-**FE:** `displayConversationTitle()` helper applied at the three render sites (sidebar conversation list isn't touched — sidebar shows "Messages" with the unread sum, not a per-convo label); `#` prefix appears on group titles in the conversation list + active-convo header; create dialog placeholder hints the channel-name convention; web typecheck clean.
-**Ship:** Postman `Create a group conversation` example uses `name: "sales"`; PR linked to Jira `12.3` with a note in the description that most of the substance landed yesterday in the Conversation-as-primitive refactor.
+**BE:** `loadMembers` returns `lastReadAt`; `markRead` controller broadcasts `chat:conversation:read`; gateway registers a `chat:typing` handler with Zod validation + membership check + room broadcast (excluding sender) + cached display-name lookup; ~6 new tests + existing 400 still green; ESLint + typecheck clean.
+**FE:** throttled `chat:typing` emit on keystroke (2s throttle); `<TypingIndicator>` composing 1/2/3+ typers with animated dots; `<SeenReceipt>` under the last own-message (DM: "Seen HH:MM"; group: "Seen by N"); pre-loaded chime plays on `chat:message:new` per the trigger rules (not mine, not muted, not in-focus-and-open); bell icon mute toggle in the chat header (localStorage-persisted, sonner toast on toggle); web typecheck clean.
+**Ship:** Postman EPIC 12 description for `/read` notes the WS broadcast (no new routes); `chat-notification.ogg` asset added to `apps/web/public/`; PR linked to Jira `12.4`.
 
 ## 7. Notes / Decisions
-- **Most of the story landed yesterday.** The Conversation-as-primitive refactor (driven by your "make this conversation for group for better scalability" request alongside Story 12.1+12.2) delivered the substance: GROUP conversation type, multi-member rooms, one-emit-fans-out-to-all-members, idempotent member adds, non-creator can't kick others, member can leave themselves. This Story 12.3 PR is the explicit AC alignment + light channel-flavored UX polish on top.
-- **403 for send, 404 elsewhere — deliberate asymmetry.** AC2 names 403; the security-default in this codebase is 404 for unauthorized access (enumeration defense). Splitting the behavior — send returns 403 (matches the AC verbatim), reads/management still return 404 — keeps the AC honest without tearing down the broader pattern. If a future security review wants strict consistency, flip to all-404 and update the AC; the change is one-line.
-- **Channel naming is presentation-only.** `Conversation.name` stores the user-typed string verbatim; the FE prefixes `#` if absent. We deliberately don't enforce a slug pattern (no `[a-z0-9-]+` regex, no uniqueness check) because (a) Slack/Discord don't enforce uniqueness either at the channel-name level (channels with duplicate names exist all the time), (b) it'd cause friction in early use ("name taken — try again"), (c) channels are uniquely identified by uuid, not name.
-- **Skipped: separate "Channels" tab in the sidebar.** The conversation list already renders groups with the `Users` icon + emerald accent vs DMs' brand initials — that's enough visual separation. Adding a tab adds clutter without a clear win at our current cardinality (B2B SMBs typically have <20 channels). Easy to add later if it lands as a real complaint.
-- **Skipped: convert DM → group.** "Add a third person to this DM" reads simple but is messy: today's DM has a fixed 2-member shape that the FE relies on (DM title is "the other person", group title is the explicit name); converting in-place would break that contract. Cleaner UX is "create a new group with these three" — which the user can already do.
-- **No new endpoints needed.** Every operation the story implies maps to an existing route from the Conversation refactor. Adding endpoints just to bear the "channel" name in their URL would be cosmetic surgery.
-- **Public / discoverable channels are explicitly future.** Today every group is invite-only — you're added by the creator or someone with permission to add. A "public channels" tier needs a `visibility` enum + a discovery endpoint + a join action + clarification of who-can-join (anyone in tenant? anyone in role X?). All real product decisions, not coding decisions; pull them into a focused later story.
-- **Notification preferences for channels are out of scope.** Story 9.5 introduced `NotificationPreference` per-event. A "mute this channel" feature would slot in by adding per-(user, conversationId) rows there. Worth doing once we feel the noise; not before.
+- **First client-to-server WS events.** Until now, the gateway has been push-only — every client-initiated state change went via HTTP. Typing breaks that pattern because per-keystroke HTTP would melt the API and the latency would blow AC2's <500ms. The inline Zod-validate + membership-check pattern in this story is the seam every future client→server event will use — typing today, presence pings tomorrow, message-edit acks later. If a third such handler arrives, refactor into an `onAuthedSocketEvent(socket, event, schema, handler)` helper at that point — premature abstraction now.
+- **Typing throttled at 2s on the client; TTL'd at 5s on the receiver.** The 3s window between "last emit" and "TTL expiry" means stopped-typing auto-clears within ~5s of the last keystroke without any explicit "stopped typing" event. Slack/Discord both use this pattern. Cheaper than tracking precise stop events and equivalently good UX.
+- **Read receipts under the last own-message only.** Showing "Seen at" under every read message is visual noise; iMessage and Slack both anchor it to your most recent. The read-marker is per-conversation anyway (one `lastReadAt`), so per-message receipts would just be derived from the same data with extra clutter.
+- **Group "Seen by N" ships without click-through this story.** A popover that lists names + their seen times is a worthwhile follow-up but not in the AC. Adding it now ships UI we'd otherwise sit on while the test suite catches up.
+- **Sound only plays when not-mine AND (not-open OR not-focused).** The "I'm clearly looking at this" case is muted; the "I'm in another tab / on another conversation" case chimes. The bell mute is the override for users who hate ambient sound.
+- **Asset: single bundled OGG.** ~10 KB. Inlined into `/public/`. No CDN, no streaming — chimes need to play instantly, network round-trip would defeat the purpose.
+- **Autoplay rejection swallowed.** Browsers gate `audio.play()` on prior user interaction. The first chime on a freshly-loaded tab might be missed; every subsequent one works. We don't surface this — sonner toasts about silently-failing audio would be more annoying than the missed chime.
+- **No browser Notifications API push (separate story).** Adds permissions UX, service-worker plumbing, and a different threat model (notifications fire even when the SPA tab is closed). Story 12.5 territory.
+- **No per-conversation mute.** Today's mute is global per-tab. Per-channel mute slots into the `NotificationPreference` table from Story 9.5 — slot it in when noisy channels start hurting.
+- **Read-receipts opt-out — not in this story.** Slack/iMessage offer "don't tell others when I've read their messages" toggles. Useful and worth adding, but it's a preference UI + a per-tenant policy question, not a chat-infra question. Future story.
+- **Tenant context for WS handlers — narrow path used here.** The typing handler does ONE membership check via `rawPrisma()` filtered by `(conversationId, userId)`. No tenant ALS needed for that path. When a future WS handler does a multi-row read on a tenant-scoped table, wrap it in `tenantContext.run({ tenantId, userId, role }, ...)` (same pattern as `requireTenant` middleware).
+- **Sender excluded from typing broadcast.** `socket.to('room').emit(...)` excludes the originating socket; the typer's other tabs/devices don't see "I am typing…" loops back to themselves. Standard Socket.IO pattern.
+- **`lastReadAt` on the conversation DTO, not a separate endpoint.** One join (members) returning the field eliminates a per-render N+1 the FE would otherwise need. The DTO grows by one nullable string per member.
+- **Typing store as Zustand, not React Query.** React Query is for server state with persistence; typing is purely ephemeral and per-conversation, lifetime ~5s. Zustand singleton with a 1s prune tick is simpler and avoids polluting the query cache.

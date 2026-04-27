@@ -66,7 +66,15 @@ export async function send(req: Request, res: Response): Promise<void> {
 }
 
 export async function markRead(req: Request, res: Response): Promise<void> {
-  await service.markRead(req.context!, req.params.id!);
+  const { readAt } = await service.markRead(req.context!, req.params.id!);
+  // Story 12.4 — broadcast the read marker to the room so the other side
+  // can render "Seen at HH:MM" without polling. Reader's own tabs also
+  // get it (live-update of unread badges across devices).
+  emitToConversation(req.params.id!, "chat:conversation:read", {
+    conversationId: req.params.id!,
+    userId: req.context!.userId,
+    readAt: readAt.toISOString(),
+  });
   res.status(204).send();
 }
 
