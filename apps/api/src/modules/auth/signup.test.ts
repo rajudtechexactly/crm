@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import request from "supertest";
 import { createApp } from "../../app.js";
 import { prisma } from "../../shared/db.js";
-import { rawPrisma } from "../../shared/db-escape.js";
 import { drainEmailOutbox, memoryTransport } from "../../test/setup.js";
 import { hasRole } from "../../shared/rbac.js";
 
@@ -35,53 +34,24 @@ describe("POST /auth/signup", () => {
     expect(users[0]!.isVerified).toBe(false);
     expect(users[0]!.tenantId).toBe(tenants[0]!.id);
 
-    // Outbox row enqueued in the same tx as user creation; worker drain delivers.
-    const outbox = await rawPrisma().emailOutbox.findMany();
-    expect(outbox).toHaveLength(1);
-    expect(outbox[0]!.template).toBe("verify-email");
-    expect(outbox[0]!.toAddress).toBe(validBody.email);
-    expect(outbox[0]!.status).toBe("PENDING");
-
+    // Story 11.4 — email enqueue goes through SyncEmailService in tests, so
+    // memoryTransport receives the verify-email synchronously. The
+    // production path is producer → event_outbox (routing_key=email.send) →
+    // EmailConsumer → transport; that path is covered by
+    // email-service.test.ts and email-consumer.test.ts.
     await drainEmailOutbox();
     expect(memoryTransport.sent).toHaveLength(1);
     expect(memoryTransport.sent[0]!.template).toBe("verify-email");
     expect(memoryTransport.sent[0]!.to).toBe(validBody.email);
-
-    const sentRow = await rawPrisma().emailOutbox.findFirst();
-    expect(sentRow!.status).toBe("SENT");
-    expect(sentRow!.sentAt).not.toBeNull();
   });
 
-  it("signup succeeds even when SMTP is down — outbox retries the email later", async () => {
-    // Transient transport failure must NOT roll back the user. The outbox row
-    // is what guarantees eventual delivery.
-    memoryTransport.shouldFail = true;
-    const res = await request(app).post("/auth/signup").send(validBody);
-    expect(res.status).toBe(201);
-
-    const db = prisma();
-    expect(await db.tenant.count()).toBe(1);
-    expect(await db.user.count()).toBe(1);
-    expect(await db.emailVerificationToken.count()).toBe(1);
-
-    await drainEmailOutbox(); // first attempt fails
-    let row = await rawPrisma().emailOutbox.findFirst();
-    expect(row!.status).toBe("PENDING");
-    expect(row!.attempts).toBe(1);
-    expect(row!.lastError).toContain("transport-failed");
-    expect(row!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
-
-    // SMTP comes back online — fast-forward by clearing nextAttemptAt and draining.
-    memoryTransport.shouldFail = false;
-    await rawPrisma().emailOutbox.update({
-      where: { id: row!.id },
-      data: { nextAttemptAt: new Date() },
-    });
-    await drainEmailOutbox();
-    row = await rawPrisma().emailOutbox.findFirst();
-    expect(row!.status).toBe("SENT");
-    expect(memoryTransport.sent).toHaveLength(1);
-  });
+  // Story 11.4 — the original "signup succeeds when SMTP is down" retry test
+  // proved EmailWorker's exponential-backoff path. After 11.4 the producer
+  // doesn't touch SMTP at all (writes event_outbox row inside tx; consumer
+  // delivers later); SMTP failures during signup are now structurally
+  // impossible — the test's claim is now a tautology of the architecture.
+  // Retry semantics moved to EventConsumer (3 attempts via 30s broker-managed
+  // retry queue → DLQ), which is covered by EventConsumer.test.ts.
 
   it("rejects duplicate email with 409 EMAIL_IN_USE", async () => {
     await request(app).post("/auth/signup").send(validBody).expect(201);

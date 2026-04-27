@@ -94,6 +94,17 @@ enum AuditEntity {
   USER
 }
 
+enum EventOutboxStatus {
+  PENDING
+  PUBLISHED
+  FAILED
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
 model Tenant {
   id            String    @id @default(uuid()) @db.Uuid
   name          String
@@ -160,6 +171,12 @@ model User {
   leadsDeleted          Lead[]                    @relation("leadDeletedBy")
   contactsDeleted       Contact[]                 @relation("contactDeletedBy")
   dealsDeleted          Deal[]                    @relation("dealDeletedBy")
+  // Story 12.3 — chat. SetNull on Message.senderId so removing a user
+  // preserves the conversation history (the bubble shows "deleted user").
+  // ConversationMember cascades — losing the user drops their membership.
+  messagesSent          Message[]                 @relation("messagesSent")
+  conversationsCreated  Conversation[]            @relation("conversationsCreated")
+  conversationMemberships ConversationMember[]    @relation("conversationMemberships")
 
   @@unique([tenantId, email])
   @@index([email])
@@ -313,6 +330,107 @@ model SmsOutbox {
 
   @@index([status, nextAttemptAt])
   @@map("sms_outbox")
+}
+
+/// Story 11.1+11.2+11.3 — transactional outbox for the RabbitMQ event bus.
+/// Producers write a row inside their own DB tx (atomic with the business
+/// state change); the EventOutboxPoller drains PENDING rows, publishes to the
+/// `crm.events` topic exchange via a confirm-mode channel, and on broker ack
+/// flips the row to PUBLISHED. Broker down → row stays PENDING for the next
+/// tick (AC4). NOT tenant-scoped — cross-tenant infra; the poller runs in a
+/// global context, and `tenantId` lives inside `payload` for downstream
+/// consumer filtering. Same shape as EmailOutbox / SmsOutbox.
+model EventOutbox {
+  id            String            @id @default(uuid()) @db.Uuid
+  routingKey    String            @map("routing_key")
+  payload       Json
+  status        EventOutboxStatus @default(PENDING)
+  attempts      Int               @default(0)
+  maxAttempts   Int               @default(12) @map("max_attempts")
+  lastError     String?           @map("last_error")
+  nextAttemptAt DateTime          @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  publishedAt   DateTime?         @map("published_at") @db.Timestamptz(6)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, nextAttemptAt])
+  @@map("event_outbox")
+}
+
+/// Story 12.3 — Conversation-as-primitive. A DM is a 2-person `DIRECT`
+/// conversation; a group chat is an N-person `GROUP` conversation. Slack /
+/// Discord both work this way — it scales to N members without a separate
+/// schema, and unread math (last_read_at on the member) is identical for
+/// both shapes.
+///
+/// Tenant-scoped (auto-isolation via the Prisma extension). For DIRECT
+/// conversations, `name` is null and the UI labels by the other member's
+/// name; for GROUP, `name` is required.
+model Conversation {
+  id          String           @id @default(uuid()) @db.Uuid
+  tenantId    String           @map("tenant_id") @db.Uuid
+  type        ConversationType
+  name        String?          @db.VarChar(100)
+  createdById String?          @map("created_by_id") @db.Uuid
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  createdBy User?                  @relation("conversationsCreated", fields: [createdById], references: [id], onDelete: SetNull)
+  members   ConversationMember[]
+  messages  Message[]
+
+  @@index([tenantId, updatedAt])
+  @@map("conversations")
+}
+
+/// Membership row — one per (conversation, user). `lastReadAt` is the
+/// per-member read marker: a message is "unread for me" if its createdAt is
+/// after my lastReadAt. Cleaner than per-message readAt because (a) groups
+/// would need N-readAt rows per message otherwise, (b) the unread count
+/// query is one cheap COUNT vs N joins.
+model ConversationMember {
+  conversationId String    @map("conversation_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  joinedAt       DateTime  @default(now()) @map("joined_at") @db.Timestamptz(6)
+  lastReadAt     DateTime? @map("last_read_at") @db.Timestamptz(6)
+  addedById      String?   @map("added_by_id") @db.Uuid
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation("conversationMemberships", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_members")
+}
+
+/// Per-conversation message. body capped at 4000 chars (server rejects 422
+/// over the limit). Append-only this story — no edit/delete columns yet.
+/// senderId nullable so `ON DELETE SET NULL` keeps the message in the
+/// conversation history when a user is removed from the tenant.
+model Message {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  senderId       String?  @map("sender_id") @db.Uuid
+  body           String   @db.VarChar(4000)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  // Story 12.5 — single optional attachment per message. Six denormalized
+  // columns (no join table) — YAGNI on multi-attachment until we feel the
+  // pain. Width/height stored at upload time so the bubble can render
+  // <img width=... height=...> and reserve layout space (no CLS).
+  attachmentUrl       String? @map("attachment_url")
+  attachmentMimeType  String? @map("attachment_mime_type") @db.VarChar(100)
+  attachmentName      String? @map("attachment_name") @db.VarChar(255)
+  attachmentSizeBytes Int?    @map("attachment_size_bytes")
+  attachmentWidth     Int?    @map("attachment_width")
+  attachmentHeight    Int?    @map("attachment_height")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?        @relation("messagesSent", fields: [senderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, conversationId, createdAt])
+  @@map("messages")
 }
 
 /// Story 9.4 — in-app notification center. One row per (tenant, user, event)

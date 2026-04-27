@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
-import { Building2, LogOut, ShieldAlert } from "lucide-react";
+import { AlertOctagon, Building2, LogOut, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/shared/ui/Button";
 import { cn } from "@/shared/utils/cn";
@@ -60,6 +60,33 @@ export function AdminShell() {
                         )}
                       />
                       <span>Tenants</span>
+                    </>
+                  )}
+                </NavLink>
+              </li>
+              <li>
+                <NavLink
+                  to="/admin/dlq"
+                  className={({ isActive }) =>
+                    cn(
+                      "group flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium transition-colors",
+                      isActive
+                        ? "bg-rose-50 text-rose-700"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
+                    )
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <AlertOctagon
+                        className={cn(
+                          "h-4 w-4 shrink-0 transition-colors",
+                          isActive
+                            ? "text-rose-600"
+                            : "text-slate-400 group-hover:text-slate-600",
+                        )}
+                      />
+                      <span>Dead-letter queue</span>
                     </>
                   )}
                 </NavLink>

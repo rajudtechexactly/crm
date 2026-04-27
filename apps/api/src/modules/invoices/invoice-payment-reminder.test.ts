@@ -6,6 +6,7 @@ import { signAccess } from "../../shared/jwt.js";
 import { createWithOwner } from "../tenants/repo.js";
 import { config } from "../../shared/config.js";
 import { _resetStripeForTest } from "../payments/stripe/client.js";
+import { memoryTransport } from "../../test/setup.js";
 
 // Mock the Stripe SDK — the reminder service indirectly calls
 // stripe().checkout.sessions.create through createCheckoutForInvoice.
@@ -85,12 +86,13 @@ describe("POST /invoices/:id/payment-reminder", () => {
     expect(res.status).toBe(202);
     expect(res.body.data).toEqual({ queued: true });
 
-    const outbox = await rawPrisma().emailOutbox.findMany({
-      where: { template: "payment-reminder" },
-    });
-    expect(outbox).toHaveLength(1);
-    expect(outbox[0]!.toAddress).toBe("billing@acme.test");
-    const payload = outbox[0]!.payload as Record<string, unknown>;
+    // Story 11.4 — SyncEmailService dispatches synchronously to memoryTransport.
+    const reminders = memoryTransport.sent.filter(
+      (s) => s.template === "payment-reminder",
+    );
+    expect(reminders).toHaveLength(1);
+    expect(reminders[0]!.to).toBe("billing@acme.test");
+    const payload = reminders[0]!.payload as Record<string, unknown>;
     expect(payload.paymentUrl).toBe("https://stripe.test/cs_xxx");
     expect(payload.invoiceNumber).toMatch(/^INV-/);
     expect(payload.formattedAmount).toBeTypeOf("string");
@@ -114,10 +116,10 @@ describe("POST /invoices/:id/payment-reminder", () => {
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("INVOICE_NOT_PAYABLE");
 
-    const outbox = await rawPrisma().emailOutbox.count({
-      where: { template: "payment-reminder" },
-    });
-    expect(outbox).toBe(0);
+    const reminders = memoryTransport.sent.filter(
+      (s) => s.template === "payment-reminder",
+    );
+    expect(reminders).toHaveLength(0);
   });
 
   it("CANCELLED invoice → 409 INVOICE_NOT_PAYABLE", async () => {

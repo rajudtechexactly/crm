@@ -1,34 +1,43 @@
 import type { TemplateName, TemplatePayload } from "./templates.js";
 import { rawPrisma } from "../db-escape.js";
+import { emailTransport } from "./EmailTransport.js";
+import { ROUTING_KEYS, type EmailSendPayload } from "../events/types.js";
 
 /**
- * EmailService — the abstraction every caller talks to (Story 9.1+9.2).
+ * EmailService — the abstraction every caller talks to.
  *
- * Only P1 implementation is `OutboxEmailService`: each `enqueue()` writes one
- * `email_outbox` row and returns synchronously. The `EmailWorker` poller picks
- * up rows on a 2s interval, hands them to `EmailTransport.send()`, and absorbs
- * failures (logged at `warn`, retried with exponential backoff 30s→1h, marked
- * `FAILED` after `maxAttempts` with `error` log).
+ * P1 (Story 9.1):
+ *   `OutboxEmailService` writes to `email_outbox`; in-process `EmailWorker`
+ *   polls + delivers via `EmailTransport`.
  *
- * AC2 of Story 9.1 ("send failure logged + 500 returned, caller decides retry")
- * is satisfied in spirit by the worker's logging + retry policy — callers do
- * NOT see transport errors and never have to decide retry. If a future caller
- * needs synchronous fail-fast semantics (e.g., a webhook responder), swap the
- * singleton via `setEmailService()` to a `SyncEmailService` that throws out of
- * `enqueue()`. That seam is why this is an interface, not a concrete class.
+ * P3 (Story 11.4 — current):
+ *   `OutboxEmailService` writes to `event_outbox` with routing_key
+ *   `email.send`. The `EventOutboxPoller` from 11.1+11.2+11.3 publishes to
+ *   the broker; the new `EmailConsumer` (`email-sender`) drains and calls
+ *   `EmailTransport.send()`. Producer interface unchanged so every existing
+ *   call site is zero-touch.
+ *
+ * Tests (`SyncEmailService`):
+ *   Calls `emailTransport().send()` synchronously inside `enqueue()` so the
+ *   ~15 existing tests that assert `memoryTransport.sent.length === 1` keep
+ *   working without any per-test plumbing. Installed via `setEmailService`
+ *   in `apps/api/src/test/setup.ts::beforeAll`.
  */
 
 /**
- * Loose Prisma-client shape that the outbox writer needs. The extended client,
- * the raw client, and an interactive `tx` client all expose `emailOutbox.create`
- * with the same surface — using `any` here lets callers pass whichever they
- * already have without TS gymnastics across the extension boundary.
+ * Loose Prisma-client shape that the outbox writer needs. The extended
+ * client, the raw client, and an interactive `tx` client all expose
+ * `eventOutbox.create` with the same surface — `unknown` lets callers pass
+ * whichever they already have without TS gymnastics across the extension
+ * boundary.
  */
-type AnyClient = { emailOutbox: { create: (args: unknown) => Promise<unknown> } };
+type AnyClient = {
+  eventOutbox: { create: (args: unknown) => Promise<unknown> };
+};
 
 /**
- * Attachments persisted on the outbox payload (base64 to fit JSONB cleanly).
- * The worker decodes back to a Buffer before handing off to the transport.
+ * Attachments persisted on the event payload (base64 to fit JSONB cleanly).
+ * The consumer decodes back to a Buffer before handing off to the transport.
  */
 export type OutboxAttachment = {
   filename: string;
@@ -39,8 +48,8 @@ export type OutboxAttachment = {
 type EnqueueOpts = {
   /**
    * Prisma client or active transaction the outbox row should be written
-   * through. Pass the caller's `tx` to keep the email enqueue inside the same
-   * unit of work as the business write — that's the whole point of the
+   * through. Pass the caller's `tx` to keep the email enqueue inside the
+   * same unit of work as the business write — the whole point of the
    * transactional outbox: row appears iff the business state commits.
    *
    * Omit to fall back to `rawPrisma()` (use only for fire-and-forget paths
@@ -50,11 +59,18 @@ type EnqueueOpts = {
   /** Optional override for retry budget. Defaults to 5. */
   maxAttempts?: number;
   /**
-   * Optional file attachments. We base64 here so retries always re-send the
-   * same bytes — re-rendering at delivery time would let post-enqueue edits
-   * leak to the customer (wrong for sent invoices).
+   * Optional file attachments. Producers that already have the bytes
+   * (small PDFs, CSV exports) base64 them here so retries always re-send
+   * the same content.
    */
   attachments?: OutboxAttachment[];
+  /**
+   * Story 11.4 — defer PDF render to the consumer. When set, the consumer
+   * loads the invoice + tenant + renders the PDF and attaches it before
+   * sending. Used by invoice send so the producer doesn't pay the
+   * 200–500ms render on the request path.
+   */
+  renderInvoicePdfId?: string;
 };
 
 export interface EmailService {
@@ -74,21 +90,50 @@ class OutboxEmailService implements EmailService {
     opts: EnqueueOpts = {},
   ): Promise<{ id: string }> {
     const client = opts.client ?? (rawPrisma() as unknown as AnyClient);
-    const enrichedPayload: Record<string, unknown> = {
-      ...(payload as unknown as Record<string, unknown>),
+    const eventPayload: EmailSendPayload = {
+      template,
+      to,
+      payload: payload as unknown as Record<string, unknown>,
+      attachments: opts.attachments ?? null,
+      renderInvoicePdfId: opts.renderInvoicePdfId ?? null,
     };
-    if (opts.attachments && opts.attachments.length > 0) {
-      enrichedPayload.__attachments = opts.attachments;
-    }
-    const row = (await client.emailOutbox.create({
+    const row = (await client.eventOutbox.create({
       data: {
-        template,
-        toAddress: to,
-        payload: enrichedPayload,
+        routingKey: ROUTING_KEYS.EMAIL_SEND,
+        payload: eventPayload as unknown as Record<string, unknown>,
         maxAttempts: opts.maxAttempts ?? 5,
       },
     })) as { id: string };
     return { id: row.id };
+  }
+}
+
+/**
+ * Story 11.4 — test-only email service that bypasses the bus and calls the
+ * configured EmailTransport synchronously. Installed by the test harness in
+ * `beforeAll` so the existing 15+ tests asserting `memoryTransport.sent`
+ * keep working unchanged. The new event-bus path gets dedicated coverage
+ * via `email-service.test.ts` + `email-consumer.test.ts`.
+ */
+export class SyncEmailService implements EmailService {
+  async enqueue<T extends TemplateName>(
+    template: T,
+    to: string,
+    payload: TemplatePayload<T>,
+    opts: EnqueueOpts = {},
+  ): Promise<{ id: string }> {
+    const decoded = opts.attachments?.map((a) => ({
+      filename: a.filename,
+      contentType: a.contentType,
+      content: Buffer.from(a.contentBase64, "base64"),
+    }));
+    await emailTransport().send(
+      template,
+      to,
+      payload,
+      decoded ? { attachments: decoded } : undefined,
+    );
+    return { id: "sync" };
   }
 }
 

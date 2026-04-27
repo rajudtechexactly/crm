@@ -52,13 +52,14 @@ export default [
     },
   },
   {
-    // EmailWorker / SmsWorker use `FOR UPDATE SKIP LOCKED` to safely claim
-    // outbox rows when multiple workers run; that needs raw SQL Prisma can't
-    // express. Both operate on non-tenant-scoped tables, so no cross-tenant
-    // risk.
+    // EmailWorker / SmsWorker / EventOutboxPoller use `FOR UPDATE SKIP LOCKED`
+    // to safely claim outbox rows when multiple workers run; that needs raw
+    // SQL Prisma can't express. All operate on non-tenant-scoped tables, so
+    // no cross-tenant risk.
     files: [
       "src/shared/email/EmailWorker.ts",
       "src/shared/sms/SmsWorker.ts",
+      "src/shared/events/EventOutboxPoller.ts",
     ],
     rules: {
       "no-restricted-syntax": "off",

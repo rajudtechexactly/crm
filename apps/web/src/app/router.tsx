@@ -9,6 +9,7 @@ import { DashboardPage } from "@/features/dashboard/pages/DashboardPage";
 import { TenantSettings } from "@/features/settings/pages/TenantSettings";
 import { NotificationPreferencesPage } from "@/features/settings/notifications/components/NotificationPreferencesPage";
 import { AuditLogPage } from "@/features/audit-log/components/AuditLogPage";
+import { MessagesPage } from "@/features/chat/pages/MessagesPage";
 import { LeadsListPage } from "@/features/leads/pages/LeadsListPage";
 import { ContactsListPage } from "@/features/contacts/pages/ContactsListPage";
 import { InvoicesListPage } from "@/features/invoices/pages/InvoicesListPage";
@@ -21,6 +22,7 @@ import { RedirectIfAuthed } from "./RedirectIfAuthed";
 import { AdminLoginPage } from "@/features/admin/pages/AdminLoginPage";
 import { TenantsListPage } from "@/features/admin/pages/TenantsListPage";
 import { TenantDetailPage } from "@/features/admin/pages/TenantDetailPage";
+import { DlqListPage } from "@/features/admin/pages/DlqListPage";
 import { AdminShell } from "@/features/admin/components/AdminShell";
 import { RequireAdminAuth } from "@/features/admin/components/RequireAdminAuth";
 
@@ -104,6 +106,8 @@ export const router = createBrowserRouter([
       { path: "/settings/tenant", element: <TenantSettings /> },
       { path: "/settings/notifications", element: <NotificationPreferencesPage /> },
       { path: "/audit-log", element: <AuditLogPage /> },
+      { path: "/messages", element: <MessagesPage /> },
+      { path: "/messages/:conversationId", element: <MessagesPage /> },
     ],
   },
   // Platform admin realm — separate auth store + shell. Tenant tokens cannot
@@ -120,6 +124,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/admin/tenants" replace /> },
       { path: "tenants", element: <TenantsListPage /> },
       { path: "tenants/:id", element: <TenantDetailPage /> },
+      { path: "dlq", element: <DlqListPage /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },

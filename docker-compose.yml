@@ -16,5 +16,26 @@ services:
       timeout: 5s
       retries: 5
 
+  # Story 11.1+11.2+11.3 — RabbitMQ broker for the event bus. The mgmt UI on
+  # 15672 is dev-only convenience: open http://localhost:15672 with crm/crm to
+  # poke at queues, exchanges, and DLQ contents while debugging.
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: crm
+      RABBITMQ_DEFAULT_PASS: crm
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - crm_rabbit_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   crm_pg_data:
+  crm_rabbit_data:

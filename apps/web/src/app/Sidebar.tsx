@@ -5,6 +5,7 @@ import {
   Contact2,
   History,
   LayoutDashboard,
+  MessageSquare,
   Receipt,
   Settings,
   Sparkles,
@@ -16,6 +17,7 @@ import {
 import { cn } from "@/shared/utils/cn";
 import { useTenant } from "@/features/settings/api/useTenant";
 import { useCurrentRole } from "@/shared/auth/useRole";
+import { useConversations } from "@/features/chat/api/useConversations";
 
 type NavItem = {
   to: string;
@@ -25,6 +27,8 @@ type NavItem = {
   /// When set, the item is hidden unless the caller's role is OWNER or ADMIN.
   /// Defense in depth — server-side requireRole still enforces on the route.
   adminOnly?: boolean;
+  /// When set, the item renders an unread badge with this number.
+  badge?: number;
 };
 
 const NAV: { section: string; items: NavItem[] }[] = [
@@ -36,6 +40,15 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: "/contacts", label: "Contacts", icon: Contact2 },
       { to: "/deals", label: "Deals", icon: TrendingUp },
       { to: "/invoices", label: "Invoices", icon: Receipt },
+    ],
+  },
+  {
+    section: "Communicate",
+    items: [
+      // Story 12.1+12.2 — direct messages. Unread badge is patched in at
+      // render-time from useConversations (sum of unreadCount across all
+      // conversations).
+      { to: "/messages", label: "Messages", icon: MessageSquare },
     ],
   },
   {
@@ -75,9 +88,21 @@ export function Sidebar({ open, onClose, collapsed, onToggleCollapsed }: Props) 
   const isAdmin = role === "OWNER" || role === "ADMIN";
   const brandName = tenant?.name ?? "CRM SaaS";
 
+  // Story 12.1+12.2 — sum of unread DMs across conversations for the
+  // Messages sidebar badge.
+  const { data: conversations } = useConversations();
+  const unreadMessages =
+    conversations?.reduce((sum, c) => sum + c.unreadCount, 0) ?? 0;
+
   const visibleNav = NAV.map((g) => ({
     ...g,
-    items: g.items.filter((i) => !i.adminOnly || isAdmin),
+    items: g.items
+      .filter((i) => !i.adminOnly || isAdmin)
+      .map((i) =>
+        i.to === "/messages" && unreadMessages > 0
+          ? { ...i, badge: unreadMessages }
+          : i,
+      ),
   })).filter((g) => g.items.length > 0);
 
   return (
@@ -190,9 +215,19 @@ export function Sidebar({ open, onClose, collapsed, onToggleCollapsed }: Props) 
                                 : "text-slate-400 group-hover:text-slate-600",
                             )}
                           />
-                          <span className={cn(collapsed && "lg:hidden")}>
+                          <span className={cn("flex-1", collapsed && "lg:hidden")}>
                             {item.label}
                           </span>
+                          {item.badge !== undefined && item.badge > 0 && (
+                            <span
+                              className={cn(
+                                "inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-brand-600 px-1.5 text-[10px] font-semibold text-white",
+                                collapsed && "lg:hidden",
+                              )}
+                            >
+                              {item.badge > 99 ? "99+" : item.badge}
+                            </span>
+                          )}
                         </>
                       )}
                     </NavLink>

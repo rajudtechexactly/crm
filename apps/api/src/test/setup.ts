@@ -7,7 +7,10 @@ import {
   MemoryEmailTransport,
   setEmailTransport,
 } from "../shared/email/EmailTransport.js";
-import { processOutboxBatch } from "../shared/email/EmailWorker.js";
+import {
+  SyncEmailService,
+  setEmailService,
+} from "../shared/email/EmailService.js";
 import {
   MemorySmsTransport,
   setSmsTransport,
@@ -45,14 +48,19 @@ export let memorySmsTransport: MemorySmsTransport;
 export let memoryFileStorage: MemoryFileStorage;
 
 /**
- * Drains the email outbox synchronously by running one worker iteration.
- * Tests that need to assert that an email was sent should call this AFTER
- * triggering the action that enqueues the row, then read `memoryTransport.sent`.
- *
- * Returns the per-row outcomes so tests can assert on retry / failure paths.
+ * Story 11.4 — emails now dispatched synchronously in tests via
+ * SyncEmailService (installed in beforeAll). The helper is a no-op kept
+ * for source-compat with the existing 15+ tests that call it after
+ * triggering an email-producing action. Read `memoryTransport.sent`
+ * directly without awaiting this; the await is harmless.
  */
-export async function drainEmailOutbox(): ReturnType<typeof processOutboxBatch> {
-  return processOutboxBatch();
+export async function drainEmailOutbox(): Promise<{
+  processed: number;
+  sent: number;
+  retried: number;
+  failed: number;
+}> {
+  return { processed: 0, sent: 0, retried: 0, failed: 0 };
 }
 
 /** SMS counterpart of `drainEmailOutbox`. */
@@ -63,6 +71,13 @@ export async function drainSmsOutbox(): ReturnType<typeof processSmsOutboxBatch>
 beforeAll(async () => {
   memoryTransport = new MemoryEmailTransport();
   setEmailTransport(memoryTransport);
+  // Story 11.4 — bypass the bus in tests. SyncEmailService.enqueue() calls
+  // emailTransport().send() directly so existing memoryTransport.sent
+  // asserts keep working without per-test plumbing. The new event-bus
+  // path gets dedicated coverage in email-service.test.ts +
+  // email-consumer.test.ts which instantiate OutboxEmailService /
+  // EmailConsumer themselves.
+  setEmailService(new SyncEmailService());
   memorySmsTransport = new MemorySmsTransport();
   setSmsTransport(memorySmsTransport);
   memoryFileStorage = new MemoryFileStorage();
@@ -76,6 +91,11 @@ beforeEach(async () => {
   await db.lead.updateMany({ data: { convertedContactId: null } });
   await db.$transaction([
     db.auditLog.deleteMany(),
+    // Story 12.3 — order matters: messages reference conversationId; members
+    // reference conversationId; both before conversations themselves.
+    db.message.deleteMany(),
+    db.conversationMember.deleteMany(),
+    db.conversation.deleteMany(),
     db.notificationPreference.deleteMany(),
     db.notification.deleteMany(),
     db.dealStageHistory.deleteMany(),
@@ -94,6 +114,7 @@ beforeEach(async () => {
     db.emailVerificationToken.deleteMany(),
     db.emailOutbox.deleteMany(),
     db.smsOutbox.deleteMany(),
+    db.eventOutbox.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),
     db.platformAdmin.deleteMany(),

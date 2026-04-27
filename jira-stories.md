@@ -404,7 +404,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 11: RabbitMQ & Event Bus
 
-### Story 11.1 + 11.2 + 11.3 — RabbitMQ Foundation: Connection + Publisher + Workers (Retry / DLQ)
+### Story 11.1 + 11.2 + 11.3 — RabbitMQ Foundation: Connection + Publisher + Workers (Retry / DLQ) (✅ Done!)
 **Description:** The full async backbone delivered as one infra story. Includes: dockerized RabbitMQ with resilient connection manager (auto-reconnect with backoff), an `EventPublisher` using the transactional outbox pattern (events written to `event_outbox` in same DB tx as state change; poller publishes to topic exchange `crm.events`), and a worker framework with per-consumer queues, retry queue (TTL=30s), and DLQ after 3 failed attempts. None of these three pieces is useful alone.
 **Acceptance Criteria:**
 - Given app boot, When connecting to RabbitMQ, Then connection is established and a channel pool is created.
@@ -418,7 +418,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 11.4 — Migrate Email Sending to Async Worker
+### Story 11.4 — Migrate Email Sending to Async Worker (✅ Done!)
 **Description:** All emails published as events; an `EmailWorker` handles delivery (decouples request latency).
 **Acceptance Criteria:**
 - Given an invoice send action, When triggered, Then HTTP returns 202 in <100ms; email is sent asynchronously.
@@ -429,7 +429,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 12: Chat System
 
-### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages
+### Story 12.1 + 12.2 — WebSocket Gateway + 1-on-1 Direct Messages / Group messages (✅ Done!)
 **Description:** Authenticated Socket.IO gateway with per-tenant rooms, plus the first chat feature it supports — direct messages persisted in `messages`. The gateway is plumbing with no user value alone, so it ships together with DMs.
 **Acceptance Criteria:**
 - Given a logged-in user, When the WS connects with a JWT, Then they are joined to the `tenant:{id}` room.
@@ -441,7 +441,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 12.3 — Group Channels
+### Story 12.3 — Group Channels (✅ Done!)
 **Description:** Create channels (e.g., #sales) with members; broadcast messages.
 **Acceptance Criteria:**
 - Given a channel with 5 members, When a user posts, Then all 5 receive the message.
@@ -451,8 +451,8 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 12.4 — Read Receipts & Typing Indicators
-**Description:** Show "seen" timestamps and "typing..." in real time.
+### Story 12.4 — Read Receipts & Typing Indicators & sound with notification (✅ Done!)
+**Description:** Show "seen" timestamps and "typing..." in real time. sound with notification when a new message arrived to the receiver end.
 **Acceptance Criteria:**
 - Given user B reads a message, When seen, Then user A sees "seen at HH:MM".
 - Given user B starts typing, When the typing event fires, Then "typing..." shows for A within 500ms.
@@ -461,10 +461,10 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ---
 
-### Story 12.5 — File Attachments in Chat
-**Description:** Upload images/PDFs; stored in S3, link shared in message.
+### Story 12.5 — File Attachments in Chat and voice chat and emojis (✅ Done!)
+**Description:** Upload images/PDFs; stored in CLOUDINARY, link shared in message.
 **Acceptance Criteria:**
-- Given a 5MB file, When uploaded, Then S3 URL is returned and embedded in the message.
+- Given a 5MB file, When uploaded, Then CLOUDINARY URL is returned and embedded in the message.
 - Given a >10MB file, When uploaded, Then 413 is returned.
 **Priority:** P2
 **Story Points:** 5

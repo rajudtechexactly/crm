@@ -1402,8 +1402,161 @@
         }
       ]
     },
-    { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
-    { "name": "EPIC 12 — Chat", "item": [] },
+    {
+      "name": "EPIC 11 — RabbitMQ & Event Bus",
+      "item": [
+        {
+          "name": "Send invoice → 202 + publishes invoice.sent + email.send events (11.1+11.2+11.4)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/send", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "send"] },
+            "description": "Story 11.4 — returns 202 Accepted (was 200) because the email side-effect is queued, not delivered, when we respond. Same DTO body shape as before. Sending an invoice transitions DRAFT → SENT inside a single Prisma transaction that ALSO writes TWO rows to event_outbox: (1) routing_key='invoice.sent' (audit-events consumer) and (2) routing_key='email.send' with renderInvoicePdfId set to the invoice id (email-sender consumer renders PDF + delivers via SMTP). The EventOutboxPoller drains both on the next 2s tick and confirm-publishes to the crm.events topic exchange. PDF render is no longer on the request path → response is sub-100ms."
+          },
+          "response": []
+        },
+        {
+          "name": "List DLQ messages (admin) (11.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminAccessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/admin/dlq?limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "dlq"],
+              "query": [{ "key": "limit", "value": "50" }]
+            },
+            "description": "AC6 — read-only DLQ inspector. Iterates registered consumers' q.<name>.dlq queues via channel.get(noAck:false) + nack(requeue:true) so browsing NEVER drains the queue. Returns { consumer, eventId, routingKey, attempts, lastError, lastAttemptAt, payload }. Requires PLATFORM admin token (cross-tenant infra; per-tenant ADMIN must NOT see other tenants' payloads)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "EPIC 12 — Chat",
+      "item": [
+        {
+          "name": "Start a DM conversation (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "body": { "mode": "raw", "raw": "{\n  \"type\": \"DIRECT\",\n  \"otherUserId\": \"{{recipientUserId}}\"\n}" },
+            "description": "Find-or-create a 2-person DIRECT conversation with another user in your tenant. Idempotent — calling twice returns the same id. Self → 422 RECIPIENT_INVALID; cross-tenant otherUserId → 404 (no leakage)."
+          },
+          "response": []
+        },
+        {
+          "name": "Create a group conversation (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "body": { "mode": "raw", "raw": "{\n  \"type\": \"GROUP\",\n  \"name\": \"sales\",\n  \"memberIds\": [\"{{recipientUserId}}\"]\n}" },
+            "description": "Story 12.3 — channel name is preserved verbatim (FE prefixes `#` for display; storage is the raw user-typed string). Always creates a NEW group (groups aren't deduplicated like DMs). Creator is auto-added; memberIds containing the creator is dedup'd. Empty after dedup → 422 GROUP_NO_MEMBERS. Cross-tenant member id → 404 + no convo created."
+          },
+          "response": []
+        },
+        {
+          "name": "List my conversations (12.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations", "host": ["{{baseUrl}}"], "path": ["chat", "conversations"] },
+            "description": "All conversations (DIRECT + GROUP) where I'm a member, with members + last-message preview + unreadCount (messages newer than my member.lastReadAt, excluding my own). DIRECT title is derived from the other member; GROUP title is the explicit name. Capped at 100."
+          },
+          "response": []
+        },
+        {
+          "name": "Conversation history (12.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages?page=1&limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["chat", "conversations", "{{conversationId}}", "messages"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "50" }
+              ]
+            },
+            "description": "AC4 — paginated messages in a conversation I'm a member of, ORDER BY createdAt DESC. Non-member → 404."
+          },
+          "response": []
+        },
+        {
+          "name": "Send a message in a conversation (12.3 + 12.5)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/messages", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "messages"] },
+            "body": { "mode": "raw", "raw": "{\n  \"body\": \"check this attachment\",\n  \"attachmentUrl\": \"{{attachmentUrl}}\",\n  \"attachmentMimeType\": \"image/png\",\n  \"attachmentName\": \"screenshot.png\",\n  \"attachmentSizeBytes\": 5242880,\n  \"attachmentWidth\": 1024,\n  \"attachmentHeight\": 768\n}" },
+            "description": "AC3 — persists the message + emits chat:message:new to the conversation:{id} room (every member's sockets). 201 + the persisted DTO. body > 4000 → 400; non-member same-tenant → 403 (Story 12.3 AC2); cross-tenant outsider → 404 (enumeration defense). Story 12.5 — body OR attachment is required (refine guard). attachmentUrl + mimeType + name + sizeBytes are all required when an attachment is included; width/height are optional but recommended for images (used by the FE to reserve layout space)."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload chat attachment (12.5)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/uploads", "host": ["{{baseUrl}}"], "path": ["chat", "uploads"] },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "file", "type": "file", "src": "" }
+              ]
+            },
+            "description": "Story 12.5 AC1 — upload an image (PNG/JPG/WebP/GIF) or a PDF, get back { url, mimeType, name, sizeBytes, width?, height? }. The FE then embeds those fields in a subsequent /chat/conversations/:id/messages call. Cap: 10 MB. Bad mime (e.g. text/csv) → 422 ATTACHMENT_BAD_MIME. AC2: > 10 MB → 413 ATTACHMENT_TOO_LARGE. The attachment is stored under crm-saas/chat/{tenantId}/{uuid} on Cloudinary; the public_id is server-minted (never the user's filename) so user-controlled bytes don't end up in URLs."
+          },
+          "response": []
+        },
+        {
+          "name": "Mark conversation read (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/read", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "read"] },
+            "description": "Sets my member.lastReadAt = NOW(). All messages in the conversation become 'read for me' (unread = createdAt > lastReadAt). Idempotent. Story 12.4 — also broadcasts WS event chat:conversation:read { conversationId, userId, readAt } to the conversation room so the other side renders 'Seen at HH:MM' under the sender's last own-message live."
+          },
+          "response": []
+        },
+        {
+          "name": "Add member to group (12.3)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/members", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "members"] },
+            "body": { "mode": "raw", "raw": "{\n  \"userId\": \"{{newMemberUserId}}\"\n}" },
+            "description": "Adds a tenant teammate to a GROUP. Idempotent. Server pulls the new member's connected sockets into the conversation:{id} room (no reconnect needed) and emits chat:conversation:added to them. DIRECT convo → 422 ADD_MEMBER_NOT_GROUP."
+          },
+          "response": []
+        },
+        {
+          "name": "Remove member / leave group (12.3)",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/chat/conversations/{{conversationId}}/members/{{userIdToRemove}}", "host": ["{{baseUrl}}"], "path": ["chat", "conversations", "{{conversationId}}", "members", "{{userIdToRemove}}"] },
+            "description": "Only the group creator can remove other members; anyone can remove themselves (leave). Returns 204. DIRECT convo → 422 REMOVE_MEMBER_NOT_GROUP."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },
     { "name": "EPIC 14 — Analytics", "item": [] },
     { "name": "EPIC 15 — Microservices", "item": [] },
