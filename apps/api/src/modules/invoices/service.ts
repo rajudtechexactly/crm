@@ -21,6 +21,7 @@ import { computeTotals } from "./totals.js";
 import { createForInvoice as createCheckoutForInvoice } from "../payments/stripe/checkout.js";
 import * as auditService from "../audit/service.js";
 import { computeDiff } from "../../shared/audit/diff.js";
+import { invoicePublisher } from "../../shared/events/publishers/InvoicePublisher.js";
 
 // Story 10.1 — list of invoice fields the audit log diffs on UPDATE.
 // Skipping: createdAt/updatedAt/sentAt (DB-managed), tenantId/year/numberSeq
@@ -625,6 +626,20 @@ export async function send(ctx: Ctx, id: string): Promise<Invoice> {
       ctx,
       { action: "SENT", entityType: "INVOICE", entityId: invoice.id },
       tx,
+    );
+    // Story 11.1+11.2+11.3 — publish invoice.sent inside the same tx so the
+    // outbox row commits iff the invoice transitions to SENT. The poller
+    // takes it to RabbitMQ; the audit-events consumer writes a parallel
+    // audit row (tagged via:'event') during the migration window.
+    await invoicePublisher.invoiceSent(
+      {
+        tenantId: ctx.tenantId,
+        invoiceId: row.id,
+        invoiceNumber: row.number,
+        customerEmail: customerEmail,
+        sentAt: (row.sentAt ?? new Date()).toISOString(),
+      },
+      { client: tx as never },
     );
     return row;
   });

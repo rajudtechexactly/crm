@@ -21,6 +21,7 @@ import { RedirectIfAuthed } from "./RedirectIfAuthed";
 import { AdminLoginPage } from "@/features/admin/pages/AdminLoginPage";
 import { TenantsListPage } from "@/features/admin/pages/TenantsListPage";
 import { TenantDetailPage } from "@/features/admin/pages/TenantDetailPage";
+import { DlqListPage } from "@/features/admin/pages/DlqListPage";
 import { AdminShell } from "@/features/admin/components/AdminShell";
 import { RequireAdminAuth } from "@/features/admin/components/RequireAdminAuth";
 
@@ -120,6 +121,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/admin/tenants" replace /> },
       { path: "tenants", element: <TenantsListPage /> },
       { path: "tenants/:id", element: <TenantDetailPage /> },
+      { path: "dlq", element: <DlqListPage /> },
     ],
   },
   { path: "*", element: <Navigate to="/" replace /> },

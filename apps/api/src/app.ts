@@ -23,6 +23,7 @@ import { handleStripeWebhook } from "./modules/payments/stripe/webhook.js";
 import { asyncHandler } from "./shared/middleware/asyncHandler.js";
 import { platformAuthRouter } from "./modules/platform/auth/routes.js";
 import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
+import { platformDlqRouter } from "./modules/platform/dlq/routes.js";
 
 export function createApp(): Application {
   const app = express();
@@ -74,6 +75,7 @@ export function createApp(): Application {
   // the existing tenant-scoped /admin/ping placeholder.
   app.use("/admin/auth", platformAuthRouter);
   app.use("/admin/tenants", platformTenantsRouter);
+  app.use("/admin/dlq", platformDlqRouter);
   app.use("/admin", adminRouter);
   app.use("/users", usersRouter);
   app.use("/tenants", tenantsRouter);

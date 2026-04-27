@@ -404,7 +404,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 11: RabbitMQ & Event Bus
 
-### Story 11.1 + 11.2 + 11.3 — RabbitMQ Foundation: Connection + Publisher + Workers (Retry / DLQ)
+### Story 11.1 + 11.2 + 11.3 — RabbitMQ Foundation: Connection + Publisher + Workers (Retry / DLQ) (✅ Done!)
 **Description:** The full async backbone delivered as one infra story. Includes: dockerized RabbitMQ with resilient connection manager (auto-reconnect with backoff), an `EventPublisher` using the transactional outbox pattern (events written to `event_outbox` in same DB tx as state change; poller publishes to topic exchange `crm.events`), and a worker framework with per-consumer queues, retry queue (TTL=30s), and DLQ after 3 failed attempts. None of these three pieces is useful alone.
 **Acceptance Criteria:**
 - Given app boot, When connecting to RabbitMQ, Then connection is established and a channel pool is created.

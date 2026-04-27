@@ -84,6 +84,22 @@ export const config = {
       fromNumber: process.env.TWILIO_FROM_NUMBER ?? "",
     },
   },
+  // Story 11.1+11.2+11.3 — RabbitMQ event bus. `enabled=false` makes
+  // RabbitConnection.connect() a no-op (poller skips ticks, consumers don't
+  // start) so unrelated tests / scripts boot without a broker. The default
+  // remains true; turn it off explicitly per-process.
+  rabbitmq: {
+    enabled:
+      (process.env.RABBITMQ_ENABLED ?? "true").toLowerCase() !== "false" &&
+      env !== "test",
+    url: process.env.RABBITMQ_URL ?? "amqp://crm:crm@localhost:5672",
+    publisherConfirms:
+      (process.env.RABBITMQ_PUBLISHER_CONFIRMS ?? "true").toLowerCase() !==
+      "false",
+    reconnectMaxAttempts: Number(
+      process.env.RABBITMQ_RECONNECT_MAX_ATTEMPTS ?? 5,
+    ),
+  },
 } as const;
 
 export const isTest = config.env === "test";

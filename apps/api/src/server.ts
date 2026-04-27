@@ -16,6 +16,12 @@ import {
   stopOverdueScheduler,
 } from "./modules/invoices/overdue.js";
 import { bootstrapPlatformAdmin } from "./modules/platform/bootstrap.js";
+import { rabbitConnection } from "./shared/events/RabbitConnection.js";
+import {
+  startEventOutboxPoller,
+  stopEventOutboxPoller,
+} from "./shared/events/EventOutboxPoller.js";
+import { auditEventConsumer } from "./modules/audit/event-consumer.js";
 
 const app = createApp();
 
@@ -24,6 +30,16 @@ const server = app.listen(config.apiPort, () => {
   startEmailWorker();
   startSmsWorker();
   startOverdueScheduler();
+  // Story 11.1+11.2+11.3 — connect rabbit (async, non-blocking), then start
+  // the outbox poller and consumers. Boot does NOT crash if the broker is
+  // down: the poller observes !isReady() and skips ticks, rows accumulate as
+  // PENDING and drain when rabbit comes back. Consumers re-attach via
+  // rabbitConnection.onReady when the connection is established.
+  rabbitConnection
+    .connect()
+    .then(() => auditEventConsumer.start())
+    .catch((err) => logger.error({ err }, "rabbit boot failed"));
+  startEventOutboxPoller();
   bootstrapPlatformAdmin().catch((err) =>
     logger.error({ err }, "platform admin bootstrap failed"),
   );
@@ -34,6 +50,9 @@ function shutdown(signal: string): void {
   stopEmailWorker();
   stopSmsWorker();
   stopOverdueScheduler();
+  stopEventOutboxPoller();
+  void auditEventConsumer.stop();
+  void rabbitConnection.close();
   server.close(async () => {
     await closeDb();
     await closeRawDb();

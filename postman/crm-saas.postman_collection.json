@@ -1402,7 +1402,36 @@
         }
       ]
     },
-    { "name": "EPIC 11 — RabbitMQ & Event Bus", "item": [] },
+    {
+      "name": "EPIC 11 — RabbitMQ & Event Bus",
+      "item": [
+        {
+          "name": "Send invoice → publishes invoice.sent event (11.1+11.2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": { "raw": "{{baseUrl}}/invoices/{{invoiceId}}/send", "host": ["{{baseUrl}}"], "path": ["invoices", "{{invoiceId}}", "send"] },
+            "description": "Setup helper. Sending an invoice transitions DRAFT → SENT inside a single Prisma transaction that ALSO writes one row to event_outbox with routing_key 'invoice.sent'. The EventOutboxPoller drains it on the next 2s tick and confirm-publishes to the crm.events topic exchange. AC3 + AC4 happy path."
+          },
+          "response": []
+        },
+        {
+          "name": "List DLQ messages (admin) (11.3)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminAccessToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/admin/dlq?limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["admin", "dlq"],
+              "query": [{ "key": "limit", "value": "50" }]
+            },
+            "description": "AC6 — read-only DLQ inspector. Iterates registered consumers' q.<name>.dlq queues via channel.get(noAck:false) + nack(requeue:true) so browsing NEVER drains the queue. Returns { consumer, eventId, routingKey, attempts, lastError, lastAttemptAt, payload }. Requires PLATFORM admin token (cross-tenant infra; per-tenant ADMIN must NOT see other tenants' payloads)."
+          },
+          "response": []
+        }
+      ]
+    },
     { "name": "EPIC 12 — Chat", "item": [] },
     { "name": "EPIC 13 — Event-Driven Notifications", "item": [] },
     { "name": "EPIC 14 — Analytics", "item": [] },

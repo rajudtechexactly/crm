@@ -94,6 +94,7 @@ beforeEach(async () => {
     db.emailVerificationToken.deleteMany(),
     db.emailOutbox.deleteMany(),
     db.smsOutbox.deleteMany(),
+    db.eventOutbox.deleteMany(),
     db.user.deleteMany(),
     db.tenant.deleteMany(),
     db.platformAdmin.deleteMany(),
