@@ -71,6 +71,15 @@ type EnqueueOpts = {
    * 200–500ms render on the request path.
    */
   renderInvoicePdfId?: string;
+  /**
+   * Story 13.1+13.2 — idempotency key. The notification consumer can be
+   * replayed by the broker (at-least-once); without a dedupe key, a retry
+   * would create a second outbox row → a second email. The DB has a
+   * unique index on `event_outbox.dedupe_key`. On a duplicate insert we
+   * silently treat it as success (the original row is already in the
+   * pipeline). NULL or omitted for legacy producers.
+   */
+  dedupeKey?: string;
 };
 
 export interface EmailService {
@@ -97,14 +106,30 @@ class OutboxEmailService implements EmailService {
       attachments: opts.attachments ?? null,
       renderInvoicePdfId: opts.renderInvoicePdfId ?? null,
     };
-    const row = (await client.eventOutbox.create({
-      data: {
-        routingKey: ROUTING_KEYS.EMAIL_SEND,
-        payload: eventPayload as unknown as Record<string, unknown>,
-        maxAttempts: opts.maxAttempts ?? 5,
-      },
-    })) as { id: string };
-    return { id: row.id };
+    try {
+      const row = (await client.eventOutbox.create({
+        data: {
+          routingKey: ROUTING_KEYS.EMAIL_SEND,
+          payload: eventPayload as unknown as Record<string, unknown>,
+          maxAttempts: opts.maxAttempts ?? 5,
+          ...(opts.dedupeKey ? { dedupeKey: opts.dedupeKey } : {}),
+        },
+      })) as { id: string };
+      return { id: row.id };
+    } catch (err) {
+      // Story 13.1+13.2 — unique-violation on dedupe_key means the same
+      // event was already enqueued (broker replay). Treat as success so
+      // the consumer's retry loop terminates cleanly.
+      if (
+        opts.dedupeKey &&
+        err &&
+        typeof err === "object" &&
+        (err as { code?: string }).code === "P2002"
+      ) {
+        return { id: "deduped" };
+      }
+      throw err;
+    }
   }
 }
 

@@ -1345,12 +1345,17 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       <h2>In-app notifications (the bell)</h2>
       <p>Top-right of the topbar. Shows a red badge with your unread count (<code>9+</code> for double digits).</p>
       <ul>
-        <li><strong>Polled every 30 seconds</strong> for unread count — no need to refresh the page.</li>
+        <li><strong>Real-time updates over WebSocket</strong> — when a new notification fires, the badge bumps within ~500ms with no page refresh; a small toast slides in from the top-right (suppressed if the bell popover is already open, since you'll see the entry land in the list).</li>
+        <li><strong>Polling fallback</strong> — if the WebSocket connection drops (flaky network, proxy that blocks WS upgrades, etc.), the bell automatically falls back to polling the unread count every 30 seconds. No user action needed.</li>
         <li>Click to open the dropdown — list loads on open (not while closed, to save bandwidth).</li>
         <li>Click any notification to mark it read AND navigate to the linked entity (e.g. an invoice detail page).</li>
         <li><strong>Mark all as read</strong> button at the bottom of the dropdown clears the badge in one click.</li>
       </ul>
       <p>Today's only producer is "<strong>Invoice paid</strong>" — fans out to every OWNER + ADMIN of your tenant when an invoice flips to PAID (manual or via Stripe webhook). MEMBERs don't receive payment notifications.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>How it works under the hood: the payment record publishes a <code>payment.received</code> event to RabbitMQ. A dedicated <em>notification consumer</em> drains the bus and fans out to in-app + email + SMS + a real-time WebSocket push, each gated by the recipient's notification preferences. SMS is currently a logged stub — real provider (Twilio / MSG91) is a planned follow-up.</p>
+      </div>
       <div class="callout tip">
         <span class="ico">!</span>
         <p>To stop getting these, flip <strong>In-app</strong> off for "Invoice paid" in <a href="#notifications-prefs">notification preferences</a>.</p>

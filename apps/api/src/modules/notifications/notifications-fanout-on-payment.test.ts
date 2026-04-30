@@ -8,6 +8,7 @@ import { signAccess } from "../../shared/jwt.js";
 import { createWithOwner } from "../tenants/repo.js";
 import { config } from "../../shared/config.js";
 import { _resetStripeForTest } from "../payments/stripe/client.js";
+import { flushPaymentReceivedEvents } from "./test-helpers.js";
 
 const app = createApp();
 const TEST_WEBHOOK_SECRET = "whsec_test_notifications_9_4";
@@ -159,6 +160,7 @@ describe("Story 9.4 — invoice → PAID fans out notifications", () => {
       });
     expect(res.status).toBe(201);
     expect(res.body.data.invoiceStatus).toBe("PAID");
+    await flushPaymentReceivedEvents();
 
     const notifications = await rawPrisma().notification.findMany({
       where: { tenantId, type: "INVOICE_PAID" },
@@ -192,6 +194,7 @@ describe("Story 9.4 — invoice → PAID fans out notifications", () => {
       .send(rawBody);
     expect(res.status).toBe(200);
     expect(res.body.data.invoiceStatus).toBe("PAID");
+    await flushPaymentReceivedEvents();
 
     const notifications = await rawPrisma().notification.findMany({
       where: { tenantId, type: "INVOICE_PAID" },

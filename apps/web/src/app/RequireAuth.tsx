@@ -12,6 +12,9 @@ import "@/features/chat/socket/useChatSocket";
 // Story 12.6 — same pattern: importing the call orchestrator wires its
 // signaling listeners + ringtone subscription at module load.
 import "@/features/chat/socket/useCall";
+// Story 13.1+13.2 — same pattern: importing the notifications subscriber
+// binds the `notification:new` handler at module load.
+import "@/features/notifications/socket/notificationsSubscriber";
 import { IncomingCallModal } from "@/features/chat/components/IncomingCallModal";
 import { CallView } from "@/features/chat/components/CallView";
 

@@ -46,3 +46,17 @@ export type NotificationPreferencesResponse = {
 
 export type UpdateNotificationPreferenceInput =
   Partial<NotificationPreferenceCurrent>;
+
+// Story 13.1+13.2 — Real-time notification push events. Today the only one
+// is `notification:new` (server → user-room when a notification row is
+// created by the consumer). Reuses the existing chat Socket.IO gateway —
+// one connection per browser tab serves both surfaces.
+export const NOTIFICATION_EVENTS = {
+  NEW: "notification:new",
+} as const;
+
+export type NotificationEventName =
+  (typeof NOTIFICATION_EVENTS)[keyof typeof NOTIFICATION_EVENTS];
+
+/** Payload for `notification:new` — the freshly created Notification DTO. */
+export type NotificationNewPayload = Notification;
