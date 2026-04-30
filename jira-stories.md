@@ -486,7 +486,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 14: Analytics Dashboard
 
-### Story 14.1 — Sales KPIs (MRR, Pipeline Value, Won/Lost)
+### Story 14.1 — Sales KPIs (MRR, Pipeline Value, Won/Lost) (✅ Done!)
 **Description:** Dashboard cards showing key metrics scoped to tenant.
 **Acceptance Criteria:**
 - Given tenant data, When the dashboard is loaded, Then MRR, pipeline $, won deals (this month), lost deals are shown.

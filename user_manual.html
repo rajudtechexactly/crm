@@ -402,6 +402,7 @@
       <a href="#workspace-settings">Workspace settings</a>
       <a href="#profile">Your profile</a>
       <a href="#notifications-prefs">Notification preferences</a>
+      <a href="#sales-kpis">Sales KPIs (dashboard)</a>
 
       <div class="toc-section">CRM</div>
       <a href="#leads">Leads</a>
@@ -891,6 +892,28 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       <div class="callout note">
         <span class="ico">i</span>
         <p>SMS is set up at the platform level (via Twilio) but isn't wired to invoice-paid yet, so it doesn't appear as a toggle for that event. Future event types will include SMS where it makes sense.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="sales-kpis">
+      <h2>Sales KPIs (dashboard)</h2>
+      <p class="lead">Top of <strong>/dashboard</strong>. Four cards summarising the money side of your tenant.</p>
+      <ul>
+        <li><strong>MRR (proxy)</strong> — total revenue from invoices marked PAID in the trailing 30 days. The tooltip on the card calls out that classical MRR (sum of contractual recurring revenue) needs subscription billing — when that ships, this card switches without changing where it lives.</li>
+        <li><strong>Pipeline</strong> — sum of <code>value</code> across every <em>open</em> deal (status = Open). Won and Lost deals are excluded. Snapshot — not affected by the date filter.</li>
+        <li><strong>Won</strong> — count + total value of deals marked Won whose <em>actual close date</em> falls in the selected range.</li>
+        <li><strong>Lost</strong> — same shape for deals marked Lost.</li>
+      </ul>
+      <h3>Date range</h3>
+      <p>Three preset chips above the cards: <strong>Today</strong>, <strong>This month</strong> (default), <strong>Last 30 days</strong>. The <strong>Custom</strong> chip opens a popover with two date pickers (max span 365 days, end ≤ today). Pipeline + MRR ignore this filter (they're snapshots); Won + Lost recompute as you change it.</p>
+      <h3>Refresh cadence</h3>
+      <p>Each card refetches every 60 seconds in the background. While a refetch is in flight, the cards fade slightly so you know the numbers are about to update.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>If your tenant has deals in more than one currency, an info-icon tooltip appears on the cards. Numbers are summed naively in cents (no FX) at the moment — multi-currency normalization will land in a future story.</p>
       </div>
     </section>
 

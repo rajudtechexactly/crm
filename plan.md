@@ -26,227 +26,286 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `13.1 + 13.2` · **Epic:** Event-Driven Notifications (Phase 3) · **Priority / Points:** `P0 | 13`
-**Title:** Notification Worker + Real-Time WS Push
-**Description:** A single notification consumer subscribes to all relevant domain events and fans out to email, SMS, in-app, and WebSocket channels per user preferences. The bell icon polling from Phase 2 is replaced with WS push (with polling fallback when WS is unavailable). Worker and push are one feature: the worker dispatches the WS event.
+**Jira ID:** `14.1` · **Epic:** Analytics Dashboard (Phase 3) · **Priority / Points:** `P0 | 8`
+**Title:** Sales KPIs (MRR, Pipeline Value, Won/Lost)
+**Description:** Dashboard cards showing key metrics scoped to tenant.
 **Acceptance Criteria:**
-- AC1 — Given a `PaymentReceived` event, When consumed, Then email + in-app + WS notification are dispatched per user prefs.
-- AC2 — Given a notification is created, When the user is connected, Then the bell updates in <1s via WS.
-- AC3 — Given the WS is down, When the fallback is active, Then polling resumes every 30s.
+- AC1 — Given tenant data, When the dashboard is loaded, Then MRR, pipeline $, won deals (this month), lost deals are shown.
+- AC2 — Given a date range filter, When applied, Then numbers are recalculated.
 
 ---
 
 ## 2. Context Check
 
 ### 2.1 What exists going in.
-- **Notification table + NotificationPreference** (Story 9.4 + 9.5) — schema is already correct: `(tenantId, userId, type, title, body, link, readAt)` + per-user opt-out per channel (`emailEnabled`, `smsEnabled`, `inAppEnabled`).
-- **Today's producer is sync, not event-driven.** `payments/service.ts` calls `notificationsService.createInvoicePaid(...)` **inside the payment Prisma transaction**. The function (a) inserts in-app rows for OWNER+ADMIN, (b) bulk-loads prefs, (c) enqueues `invoice-paid` emails through the existing `event_outbox` (Story 11.4 — emails are already async). It runs inline — payment latency includes notification fan-out.
-- **Event bus is wired** (Story 11.1+11.2+11.3 + 11.4). Topology: `crm.events` topic exchange + `crm.events.retry` retry exchange (TTL=30s) + per-consumer DLQ. `EventConsumer` class handles ack / retry / DLQ. Today there are two registered consumers: `audit-events` (subscribes to `invoice.*`) and `email-sender` (subscribes to `email.send`). Routing keys constants live in `shared/events/types.ts`.
-- **Email is already published via `event_outbox`** — the email consumer dispatches; we keep using `emailService().enqueue(...)` and don't touch that surface.
-- **Chat gateway** (Story 12.x) — Socket.IO server with per-user rooms (`user:${userId}`) joined on connect via the same JWT used for HTTP. Already has helper `emitToUser(userId, event, payload)`. No notifications wiring on this gateway yet.
-- **FE bell** (`features/notifications/`) — `useUnreadCount()` polls `/notifications/unread-count` every 30s; `useNotifications({ enabled: open })` fetches the list when the popover is opened. `NotificationBell.tsx` invalidates queries on mark-read mutations.
-- **No SMS service yet.** The description names SMS as a channel; today there's no SmsService and no SMS provider configured. Ship a stub interface + log-only impl so the consumer's plumbing is ready, real provider integration is its own follow-up story.
+- **`Deal` table** has `valueCents` (BigInt), `currency`, `status` (`OPEN | WON | LOST` denormalized at the moment of stage transition), `actualCloseDate` (Date), `expectedCloseDate`, `deletedAt` (soft delete from Story 10.2).
+- **`Invoice` table** has `totalCents`, `status` (`DRAFT | SENT | PAID | CANCELLED | OVERDUE`), `issueDate`, `dueDate`, `currency`. Payments live in their own `Payment` table with `paidAt`, `amountCents`, `status` (`SUCCEEDED | REFUNDED`).
+- **No subscription / recurring billing model.** No `Invoice.subscriptionId`, no `RecurringPlan`, no `billingInterval` column anywhere. The product invoices each engagement as a one-off issuance. **This means classical MRR ("the sum of contractual recurring monthly revenue") is not derivable from the schema.** See §2.3 for the pragmatic substitute.
+- **`/dashboard` page exists** as a placeholder (`apps/web/src/features/dashboard/pages/DashboardPage.tsx`) — quick-actions + an empty-state card. No KPI cards yet, no charts.
+- **Tenant scoping** is automatic for Deal + Invoice + Payment via the Prisma `$extends` extension (Story 10.x). Aggregations under `prisma()` auto-filter by tenant; no manual `where: { tenantId }` needed (and adding it would still be safe, just redundant).
+- **Soft deletes** auto-filter via the same extension on `Lead`, `Contact`, `Deal`. Aggregates pick up only live rows.
+- **No date-range picker primitive** exists in the codebase; the closest pattern is the `from`/`to` filter on the audit log (server-side `Date` query params parsed in the controller).
 
-### 2.2 Why move from sync to event-driven for notifications.
-- **Latency.** Payment txn currently waits on bulk pref load + `createMany` of N notification rows + N `event_outbox` writes for emails. With even a 20-user tenant that's already ~80ms in the hot path. Eventual consistency via the bus moves it off the request.
-- **Resilience.** A bug in pref-loading or notification-creation today rolls back the payment. After this story, a payment-recording failure stays narrow; notification dispatch retries via the broker (3 attempts, 30s TTL between, then DLQ).
-- **Multiple consumers.** The same `payment.received` event will eventually feed analytics, audit log, BI export, etc. The notification consumer is just one subscriber — the others bind to the same event without having to thread through the payment service.
-- **Trade-off named explicitly.** Notification rows now appear ~100–500ms after the payment commits (broker hop + outbox poll + consumer handler). For a bell badge this is invisible. For an "instant confirmation" UX (e.g., "Payment recorded — also notifying owner") we'd need the request response to wait, which is fine because the **payment endpoint's own response** is independent of notification fan-out.
+### 2.2 Why one endpoint, one query-string, one card grid.
+- The four numbers are cheap individually (each is one COUNT or SUM with a few indexed predicates) but **share the same date range and the same tenant** — round-tripping four endpoints would multiply auth + scoping overhead 4×. One endpoint returns one envelope.
+- Server-side filtering (not "fetch all rows + sum on the client") is the only sensible shape; even at 50k deals/invoices, an indexed aggregate is microseconds while shipping the rows is hundreds of KB.
+- The card grid layout (4 cards × 2 rows on desktop, 2×2 on tablet, 1×4 stacked on mobile) is the standard CRM dashboard shape (HubSpot / Pipedrive). Each card is a single number + label + tooltip-explainer.
 
-### 2.3 Routing key + payload.
-- **New constant:** `ROUTING_KEYS.PAYMENT_RECEIVED = "payment.received"`.
-- **Payload:**
+### 2.3 The MRR question — design call.
+- **Pragmatic substitute: "Recurring Revenue (proxy)"** = sum of `Invoice.totalCents` for invoices with `status='PAID'` whose `issueDate` falls in the **trailing 30 days from today**. Independent of the user's date filter (it's a snapshot, not a windowed metric). This is the standard "what's coming in the door per month" eyeball metric for service-business CRMs that haven't modeled subscriptions.
+- **Tooltip is mandatory.** Card hover shows: "Trailing 30-day paid invoice revenue. Subscription billing isn't modeled in this build — true MRR will land when recurring invoices ship."
+- **Why not "this calendar month"?** Trailing-30 is a steadier line than "this month" (which goes to zero on the 1st). Linear / Stripe Billing both default to trailing-30 in their first dashboard tile.
+- **Date-filter behavior for MRR.** When the user changes the date range, **MRR does not change** (it's always trailing-30 from today). The other three cards do change. The filter UI shows a dot or label clarifying "(MRR is always trailing-30)" so the user isn't confused. Trade-off: violates the "one filter rules them all" gestalt slightly, in exchange for a saner metric.
+- **Future story note** (§7): when subscriptions / recurring billing land, the MRR card switches to the real calculation. The card shape and endpoint contract stay; only the SQL underneath changes.
+
+### 2.4 Pipeline Value — current snapshot, not windowed.
+- **`pipelineValueCents` = SUM(`valueCents`) WHERE `status='OPEN'` AND `deletedAt IS NULL`.** All currencies summed naively in cents — see §2.7 for currency caveat.
+- **No date filter applied** on pipeline. "Pipeline" is by definition the *current open book*; windowing it means "open as of date X" which requires a stage-history time-travel query. Future story.
+- **Tooltip:** "Total value of all open deals (status = Open). Closed-won and closed-lost deals are excluded."
+
+### 2.5 Won / Lost — windowed by `actualCloseDate`.
+- **`wonCount` + `wonValueCents`** = count + SUM(`valueCents`) WHERE `status='WON'` AND `actualCloseDate >= from` AND `actualCloseDate < to+1day` AND `deletedAt IS NULL`.
+- **`lostCount` + `lostValueCents`** = same with `status='LOST'`.
+- **Default window:** start of the current month (in IST) → today (inclusive). The Jira AC names "won deals (this month)" verbatim.
+- **Why `actualCloseDate` and not `updatedAt`:** `actualCloseDate` is set when the deal moves to a Won/Lost stage. It's the canonical "when did this deal close" — `updatedAt` bumps on any field edit (note tweak, owner reassign).
+
+### 2.6 Date-range picker — minimal MVP.
+- **Three preset buttons** + a **custom range** popover.
+  - **Today** (single day)
+  - **This month** (default — start of month → today)
+  - **Last 30 days** (today − 29 → today)
+  - **Custom** → two date inputs
+- **Server contract:** `?from=YYYY-MM-DD&to=YYYY-MM-DD` (ISO date strings, IST-anchored at midnight). Server interprets `to` as inclusive end-of-day in IST.
+- **Storage:** picker state lives in the `DashboardPage` component (local `useState`) — no URL-sync this story; if the user reloads the page they get the default window. URL-sync is a polish story.
+- **Validation:** `from <= to`, `to <= today`, max 365 day span. Reject 422 otherwise.
+
+### 2.7 Currencies — naive sum, document the gotcha.
+- The schema allows per-deal / per-invoice currency (default INR but free-form). Summing across currencies in cents is wrong if any tenant uses mixed-currency deals.
+- **In practice** (this user base — Indian freelancers/SMBs), >99% of deals are INR. This MVP **sums naively in cents and labels the cards `₹`**. We add a `mixedCurrencies: boolean` flag on the response — when true, the card title prepends a small "?" tooltip: "This tenant has deals in multiple currencies. Numbers shown are summed naively in cents — multi-currency normalization will land in a future story."
+- **Future story:** FX rates + per-currency breakout cards. Not in this 8 SP.
+
+### 2.8 The endpoint shape.
+- `GET /analytics/sales-kpis?from=YYYY-MM-DD&to=YYYY-MM-DD`
+- Response (under the standard `data` envelope):
   ```ts
-  export interface PaymentReceivedPayload {
-    tenantId: string;
-    paymentId: string;
-    invoiceId: string;
-    invoiceNumber: string;
-    invoiceTotalCents: string;     // BigInt → string for JSON
-    invoiceCurrency: string;
-    customerName: string | null;
-    paidAt: string;                // ISO8601
+  {
+    range: { from: string; to: string };       // echoed back, IST midnight-anchored ISO
+    currency: string;                          // tenant's primary currency (mode of OPEN deals; defaults "INR")
+    mixedCurrencies: boolean;
+    mrr: {
+      // Always trailing-30 — independent of `from`/`to`. Echoed window for clarity.
+      window: { from: string; to: string };
+      revenueCents: string;                    // BigInt → string
+      paidInvoiceCount: number;
+    };
+    pipelineValue: {
+      openDealCount: number;
+      valueCents: string;                      // BigInt → string
+    };
+    won: {
+      dealCount: number;
+      valueCents: string;
+    };
+    lost: {
+      dealCount: number;
+      valueCents: string;
+    };
   }
   ```
-  Why include invoice fields directly: the consumer doesn't need a DB roundtrip to render the notification body. `BigInt → string` is the same convention used in `EmailSendPayload` (JSON can't carry BigInt).
-- **Why not reuse `invoice.sent`?** Different lifecycle event. `invoice.sent` fires when the invoice goes out the door; `payment.received` fires when money arrives. Today only the latter triggers notifications, but separate events keep the door open for "invoice sent → notify customer that it's on the way" without a refactor.
+- **One service function** computing all four metrics, parallelizing via `Promise.all` where safe.
 
-### 2.4 Notification consumer design.
-- **One consumer, name `notification-fanout`.** Subscribes to `payment.received`. Future events that should produce notifications (`invoice.overdue`, `lead.assigned`, etc.) bind to the same queue under different routing-key patterns.
-- **Per-event handler dispatcher** — the consumer's main `handle(envelope)` switches on `routingKey` to a per-event function. Today only `payment.received` is implemented; adding a new event = new handler + new routing-key binding.
-- **Per-handler logic for `payment.received`:**
-  1. Look up OWNER+ADMIN of `tenantId` (same as today's `createInvoicePaid`).
-  2. Bulk-load `NotificationPreference` for `INVOICE_PAID` event type.
-  3. **Single Prisma transaction:**
-     - `tx.notification.createMany(...)` for in-app-enabled recipients.
-     - For each email-enabled recipient: `emailService().enqueue("invoice-paid", ..., { client: tx })` — same pattern Story 11.4 already uses.
-     - For each SMS-enabled recipient with a phone number: `smsService().enqueue(...)` — stub-only implementation logs the call (real provider is a follow-up).
-  4. **AFTER the transaction commits**, fetch the just-created notification rows (one query — `IN (id1, id2, …)`) and emit `notification:new` to each recipient's `user:${userId}` room via the chat gateway's `emitToUser`. Why fetch after commit: we want to send the WS event with the actual `Notification` DTO, and emitting before commit risks a phantom row if the txn aborts.
-- **Idempotency.** EventConsumer retries with the same envelope on failure. To avoid creating duplicate in-app rows on retry, we add a unique `(eventId, userId)` index on `Notification` and write `eventId` into a new column `event_id` that's null for legacy/sync producers and populated by the consumer. On retry, `createMany({ skipDuplicates: true })` quietly skips already-inserted rows. The `eventId` is the envelope's `id` (already minted by `EventPublisher`).
-- **Email enqueue idempotency.** `event_outbox` rows are inserted by template+to+payload — re-enqueueing the same event twice on retry creates two outbox rows = two emails. To dedupe, we add an optional `dedupe_key` column on `event_outbox` (`(dedupe_key)` unique, NULL allowed) and the email-enqueue helper uses `tenantId:eventId:recipientUserId` as the key. Existing email senders (auth verify, password reset, invoice send) don't pass a key; they keep working as today.
+### 2.9 Performance + indexes.
+- Existing indexes cover the new aggregates:
+  - `Deal @@index([tenantId, status, stageId])` → covers OPEN-by-tenant + WON/LOST-by-tenant scans.
+  - `Deal @@index([tenantId, deletedAt])` → soft-delete filter is index-friendly.
+  - `Invoice @@index([tenantId, status, issueDate])` (existing) → covers the trailing-30 PAID query.
+  - **New composite suggested:** `Deal @@index([tenantId, status, actualCloseDate])` for the won/lost-by-window query. Add it in this story's migration.
+- **No materialized views, no caching layer.** Even on a 50k-deal tenant, these aggregates run in <50ms. Revisit when a real customer's data shows otherwise.
 
-### 2.5 WS push design.
-- **Reuse the chat gateway** as the realtime gateway. The gateway is already authenticated and joins each socket to `user:${userId}` on connect. Adding a notification event means: emit `notification:new` (payload = Notification DTO) on the user-room.
-- **No new socket connection.** One Socket.IO connection per browser tab serves both chat and notifications. Aesthetic: rename the gateway file to `realtime/gateway.ts` later if/when more surfaces use it; not in this story.
-- **New shared-types constant:** `NOTIFICATION_EVENTS.NEW = "notification:new"`. Payload is the existing `Notification` DTO from `@crm/shared-types`.
-- **FE subscribe.** A new module-level subscriber in `features/notifications/socket/notificationsSubscriber.ts` (matches the `useCall.ts` pattern) listens for `notification:new` and:
-  1. `queryClient.invalidateQueries({ queryKey: ["notifications", "unread-count"] })`
-  2. `queryClient.invalidateQueries({ queryKey: ["notifications", "list"] })`
-  3. **Optional toast:** `toast(notification.title, { description: notification.body })` — only when the bell popover is closed (so the user gets *some* visible signal even if their cursor isn't on the badge). Skip the toast if bell is already open.
-- **Why invalidate vs. push DTO directly into the cache.** Invalidating triggers a refetch which (a) keeps the source-of-truth in the DB, (b) avoids "the WS event missed and the cache is now stale" footguns, (c) one network roundtrip on a cheap endpoint is fine. Direct cache-write is a future optimization if the bell becomes a perf hotspot.
+### 2.10 Tenant scoping — defense in depth.
+- The `prisma()` extension auto-filters Deal + Invoice by tenant. **Even so**, the service explicitly passes `where: { tenantId: ctx.tenantId, ... }` so cross-tenant leakage requires both a query bug AND an extension bug (defense in depth).
+- The handler runs through `requireTenant` middleware (existing).
+- Test (§4) seeds two tenants with overlapping data and asserts zero leakage.
 
-### 2.6 Polling fallback for the bell (AC3).
-- **Today:** `useUnreadCount` polls every 30s unconditionally (when foregrounded).
-- **After:** read the existing chat-socket status (`useChatSocket(s => s.status)`). When `status === "connected"`, set `refetchInterval: false` (no polling — WS push handles it). Anything else (`connecting`, `error`, `idle`), `refetchInterval: 30_000`. The badge stays correct in both modes.
-- **No flap protection.** When the WS reconnects after a brief disconnect, polling pauses immediately; the most-recent fetch within the last 30s is good enough. For longer outages, the next interval lands at most 30s after disconnect.
-- **Same toggle for the list** (`useNotifications`) — but it only refetches when the popover is open, so polling pause is mostly cosmetic there.
-
-### 2.7 Migration of the existing sync producer.
-- **`payments/service.ts`**: replace the inline `await notificationsService.createInvoicePaid(...)` call with `await paymentPublisher().paymentReceived({...}, { client: tx })`. The payment txn now writes one event_outbox row instead of N notification rows + N email rows.
-- **`notifications/service.ts::createInvoicePaid`**: stays exported but is no longer called from `payments/service.ts`. The notification consumer's handler IS the new producer; we keep the old function around as a thin wrapper around the same logic so its existing tests still pass against the same code path. Concretely: the consumer's per-event handler IS `createInvoicePaid` (renamed `dispatchInvoicePaid` to make the new role obvious), and it's reused with the WS-emit step appended.
-- **No double-fire risk.** The sync call is removed in the same PR that adds the consumer. There's no code path that produces both at once.
-
-### 2.8 SMS — minimal stub now, full integration later.
-- **New `SmsService` interface** with one method `enqueue({ to, template, payload })` that, for the MVP, logs at info level: `"[sms] would-send to=… template=… payload=…"`.
-- **NotificationPreference.smsEnabled** is already the right gate. The consumer only calls `smsService().enqueue(...)` for users who have it true AND have a `phoneNumber` (we add a nullable `phone_number` column on `User` in this story — small surface, unblocks future Twilio/MSG91 work without another migration).
-- **No real provider this story** — Twilio / MSG91 / Plivo integration is its own multi-environment-vars + signed-webhook + delivery-status story. Out.
-
-### 2.9 Out of scope.
-- **Full SMS provider integration** — stub only.
-- **Per-event preference UI** — `/settings/notifications` already exists from Story 9.5; no UI changes needed for this story.
-- **Notification grouping / digest** — "5 invoices paid in the last hour → one bell entry" is a polish story.
-- **Read-state sync across tabs via WS** — when one tab marks a notification read, other tabs find out on next refetch. Adding a `notification:read` event is an easy follow-up but not in AC.
-- **Push notifications (browser Notification API / service worker)** — out. Bell + WS only.
-- **Renaming the chat gateway to realtime gateway** — cosmetic; defer.
-- **Backfilling `event_id` on legacy notifications** — old rows keep `event_id = NULL`; new consumer-produced rows fill it.
-- **Other event types (`invoice.overdue`, `lead.assigned`, etc.)** — only `payment.received` this story; the consumer is structured so adding more is a per-handler addition.
+### 2.11 Out of scope.
+- **True MRR / ARR / churn.** No subscription model exists.
+- **Charts / sparklines / trend lines.** Cards only this story.
+- **Per-owner / per-stage / per-source breakdowns.** Cards aggregate at the tenant level.
+- **Conversion funnel** (lead → contact → deal → invoice → paid). Future analytics story.
+- **CSV / Excel export of the KPIs.** Future polish.
+- **WebSocket push of KPI updates.** Cards refresh on filter change + a 60s refetch interval — that's enough.
+- **Cached / materialized aggregates.** Live aggregation is fast enough at the data scales we have.
+- **Comparison to previous period** ("won deals: 12 ▲ +30% vs last month"). Future polish — needs another query.
+- **Currency normalization (FX)** — naive sum + flag this story.
+- **Permission gating beyond auth.** All authenticated tenant users see the dashboard. Per-role gating (e.g., MEMBER can't see won/lost values) is a future ACL story.
+- **URL-sync of the date filter.** Component state only this story.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ `Notification.eventId` nullable + unique `(eventId, userId)`; + `User.phoneNumber String?`; + optional `EventOutbox.dedupeKey String?` unique) · `packages/db/prisma/migrations/<ts>_notification_events/migration.sql` |
-| Shared types | `packages/shared-types/src/notifications.ts` (+ `NOTIFICATION_EVENTS = { NEW: "notification:new" }`; re-export the `Notification` DTO type as the WS payload) · `packages/shared-types/src/auth.ts` (+ `phoneNumber: string \| null` on `CurrentUser` if exposed; verify) |
-| API (new) | `apps/api/src/shared/events/publishers/PaymentPublisher.ts` (typed `paymentReceived(...)` shim) · `apps/api/src/modules/notifications/event-consumer.ts` (`notification-fanout` consumer subscribed to `payment.received`; future events bind here) · `apps/api/src/shared/sms/SmsService.ts` (interface + log-only `LoggingSmsService` + module-level singleton like `EmailService`) |
-| API (modify) | `apps/api/src/shared/events/types.ts` (+ `ROUTING_KEYS.PAYMENT_RECEIVED`; + `PaymentReceivedPayload`) · `apps/api/src/modules/payments/service.ts` (replace inline `createInvoicePaid` call with `paymentPublisher().paymentReceived(...)` inside the same tx) · `apps/api/src/modules/notifications/service.ts` (rename `createInvoicePaid` → `dispatchInvoicePaid` and add the post-commit WS emit step; keep an `eventId` parameter so retries dedupe) · `apps/api/src/shared/email/EmailService.ts` (`enqueue` accepts optional `dedupeKey`, passed through to outbox row) · `apps/api/src/shared/events/EventOutboxPoller.ts` (skip rows whose `dedupe_key` matches an already-published event — handled at the unique index level) · `apps/api/src/server.ts` (register the new consumer alongside `audit-events` + `email-sender`) |
-| API tests | `apps/api/src/modules/notifications/notification-fanout-consumer.test.ts` (NEW — 4 cases: payment.received → in-app rows + email outbox + WS emit; opt-out skips channels; retry idempotent (no duplicate rows); SMS-enabled with phone → stub called) · `apps/api/src/modules/notifications/notifications-fanout-on-payment.test.ts` (UPDATE — assert event publish on payment record + consumer fan-out integration) · `apps/api/src/shared/chat/gateway-notifications.test.ts` (NEW — 1 case: `emitToUser('user:X', 'notification:new', ...)` reaches X's connected socket) |
-| FE (new) | `apps/web/src/features/notifications/socket/notificationsSubscriber.ts` (module-level chat-socket subscriber; `notification:new` → invalidate `unread-count` + `list`; toast when bell closed) |
-| FE (modify) | `apps/web/src/features/notifications/api/useUnreadCount.ts` (refetchInterval reads chat-socket status — `false` when connected, `30_000` otherwise) · `apps/web/src/features/notifications/api/useNotifications.ts` (same toggle) · `apps/web/src/app/RequireAuth.tsx` (side-effect import the new subscriber) |
-| FE tests | none (the subscriber is a thin glue; covered by manual + e2e) |
-| Postman | Notifications collection — note in the WS Events doc on `notification:new` event |
-| Docs | `user_manual.html` — extend the "In-app bell" section to mention real-time updates (no longer 30s lag) and the polling fallback |
+| DB | `packages/db/prisma/schema.prisma` (+ optional `Deal @@index([tenantId, status, actualCloseDate])` for the won/lost-by-window query) · `packages/db/prisma/migrations/<ts>_deal_close_date_index/migration.sql` |
+| Shared types | `packages/shared-types/src/analytics.ts` (NEW — `SalesKpisResponse` + `SalesKpisQuery` + `KpiRange`) · `packages/shared-types/src/index.ts` (re-export) |
+| API (new) | `apps/api/src/modules/analytics/service.ts` · `apps/api/src/modules/analytics/controller.ts` · `apps/api/src/modules/analytics/routes.ts` · `apps/api/src/modules/analytics/schema.ts` (Zod for the query) |
+| API (modify) | `apps/api/src/app.ts` (mount the router under `/analytics`) |
+| API tests | `apps/api/src/modules/analytics/sales-kpis.test.ts` (~6 cases — see §4) |
+| FE (new) | `apps/web/src/features/dashboard/api/useSalesKpis.ts` (`useQuery(['analytics','sales-kpis', range])`) · `apps/web/src/features/dashboard/components/KpiCard.tsx` (label + big number + secondary line + tooltip) · `apps/web/src/features/dashboard/components/SalesKpiGrid.tsx` (grid of 4 cards + skeleton + error state) · `apps/web/src/features/dashboard/components/DateRangePicker.tsx` (preset buttons + custom popover) · `apps/web/src/features/dashboard/utils/formatMoney.ts` (BigInt cents → ₹/locale string) |
+| FE (modify) | `apps/web/src/features/dashboard/pages/DashboardPage.tsx` (replace the empty-state card with `<DateRangePicker>` + `<SalesKpiGrid>`) |
+| Postman | New "Analytics" folder — `GET Sales KPIs` with example query params |
+| Docs | `user_manual.html` — new section "Sales KPIs (dashboard)" describing the four cards + tooltip on the MRR caveat |
 
 ## 4. Implementation Steps
 
 ### 4.1 DB
-1. **Schema** — add `Notification.eventId String? @map("event_id")` + `@@unique([eventId, userId], name: "notif_event_user_uq")` (partial — Prisma represents NULLs as not-equal so legacy rows stay valid; add a partial unique index in the migration manually if needed: `CREATE UNIQUE INDEX ... WHERE event_id IS NOT NULL`). Add `User.phoneNumber String?` + `EventOutbox.dedupeKey String? @unique`.
-2. **Migration** `<ts>_notification_events` — three `ALTER TABLE` (add columns) + two index creates. Backwards-compatible (all nullable; no defaults required).
-
-### 4.2 BE — types + publisher
-1. **`shared/events/types.ts`**: add `ROUTING_KEYS.PAYMENT_RECEIVED` + `PaymentReceivedPayload`.
-2. **`shared/events/publishers/PaymentPublisher.ts`**: typed shim, mirror of `InvoicePublisher`.
-
-### 4.3 BE — payment service migration
-1. **`payments/service.ts`**: inside the existing tx (where `createInvoicePaid` is called today), replace with `await paymentPublisher().paymentReceived({...}, { client: tx })`. Pass the same shape (`tenantId`, `paymentId`, `invoiceId`, `invoiceNumber`, `invoiceTotalCents` (string), `invoiceCurrency`, `customerName`, `paidAt`).
-2. The outbox poller picks it up; the new consumer dispatches.
-
-### 4.4 BE — SMS stub
-1. **`shared/sms/SmsService.ts`**: interface + `LoggingSmsService` (info-log only) + module-level `smsService()` singleton.
-2. Wire registration in `server.ts` alongside `emailService` boot.
-
-### 4.5 BE — notification consumer
-1. **`modules/notifications/event-consumer.ts`**: new file.
-2. Define an `EventConsumer<PaymentReceivedPayload>` named `notification-fanout` bound to `payment.received`.
-3. Handler:
-   ```ts
-   async function handle(envelope: EventEnvelope<PaymentReceivedPayload>) {
-     await dispatchInvoicePaid(envelope.payload, envelope.eventId);
-   }
+1. **Schema** — add the new compound index on `Deal`:
+   ```prisma
+   @@index([tenantId, status, actualCloseDate])
    ```
-4. **`modules/notifications/service.ts::dispatchInvoicePaid`** — refactor of `createInvoicePaid`:
-   - Load recipients (OWNER+ADMIN of tenant).
-   - Bulk-load `INVOICE_PAID` prefs.
-   - Open Prisma transaction `prisma().$transaction(async (tx) => { ... })`.
-   - In-app: `tx.notification.createMany({ data: [...], skipDuplicates: true })` (each row has `eventId` populated → unique index dedupes retries).
-   - Email: per email-enabled recipient call `emailService().enqueue("invoice-paid", to, payload, { client: tx, dedupeKey: \`notif:${eventId}:${recipientUserId}\` })`.
-   - SMS: per sms-enabled recipient with phone, call `smsService().enqueue(...)` (logs only).
-   - End tx.
-   - Re-fetch the freshly inserted notification rows by `eventId`.
-   - For each row, `emitToUser(userId, "notification:new", row)` — WS push.
-5. **`shared/email/EmailService.ts`**: extend `enqueue(...)` signature with optional `dedupeKey`. Pass it through to the `event_outbox.create({ data: { ..., dedupeKey } })` call. The DB unique index ensures a duplicate insert is silently skipped (handle the unique-violation error → treat as success).
+2. **Migration** `<ts>_deal_close_date_index` — single `CREATE INDEX` statement; non-blocking (`CONCURRENTLY` not needed at our scale but doesn't hurt to add).
+3. `prisma generate` + apply to dev + test DBs.
 
-### 4.6 BE — gateway + FE invalidation glue
-1. **`shared/chat/gateway.ts`**: no behavior change. The existing `emitToUser` is the surface used by the consumer.
-2. **FE `notifications/socket/notificationsSubscriber.ts`**:
+### 4.2 Shared types (`packages/shared-types/src/analytics.ts`)
+```ts
+export interface KpiRange { from: string; to: string; }   // YYYY-MM-DD
+
+export interface SalesKpisQuery {
+  from?: string;  // default: start of current month (IST)
+  to?: string;    // default: today (IST)
+}
+
+export interface SalesKpisResponse {
+  range: KpiRange;
+  currency: string;
+  mixedCurrencies: boolean;
+  mrr: {
+    window: KpiRange;
+    revenueCents: string;
+    paidInvoiceCount: number;
+  };
+  pipelineValue: {
+    openDealCount: number;
+    valueCents: string;
+  };
+  won: { dealCount: number; valueCents: string; };
+  lost: { dealCount: number; valueCents: string; };
+}
+```
+
+### 4.3 BE — service (`modules/analytics/service.ts`)
+1. **`getSalesKpis(ctx, { from, to })`** signature.
+2. Compute the IST-midnight range:
    ```ts
-   import { useChatSocket } from "@/features/chat/socket/useChatSocket";
-   import { queryClient } from "@/app/providers";
-   import { toast } from "sonner";
-   import type { Notification } from "@crm/shared-types";
-   import { useNotificationBellStore } from "../components/NotificationBell"; // tiny zustand for "is popover open"
-
-   useChatSocket.subscribe((s) => {
-     if (s.status !== "connected") return;
-     const off = s.on<Notification>("notification:new", (n) => {
-       queryClient.invalidateQueries({ queryKey: ["notifications", "unread-count"] });
-       queryClient.invalidateQueries({ queryKey: ["notifications", "list"] });
-       if (!useNotificationBellStore.getState().open) {
-         toast(n.title, { description: n.body ?? undefined });
-       }
+   const istMidnight = (yyyyMmDd: string) =>
+     new Date(`${yyyyMmDd}T00:00:00.000+05:30`);
+   const fromAt = istMidnight(from);
+   // `to` is inclusive end-of-day → exclusive next-day midnight.
+   const toExclusive = new Date(istMidnight(to).getTime() + 24 * 3600_000);
+   ```
+3. **Run all 4 aggregates in `Promise.all`:**
+   - `prisma().deal.aggregate({ where: { status: 'OPEN' }, _sum: { valueCents: true }, _count: true })` → pipelineValue.
+   - `prisma().deal.aggregate({ where: { status: 'WON', actualCloseDate: { gte: fromAt, lt: toExclusive } }, _sum, _count })` → won.
+   - Same for `LOST`.
+   - **MRR (always trailing-30):**
+     ```ts
+     const mrrTo = new Date();
+     const mrrFrom = new Date(mrrTo.getTime() - 30 * 24 * 3600_000);
+     prisma().invoice.aggregate({
+       where: { status: 'PAID', issueDate: { gte: mrrFrom, lt: mrrTo } },
+       _sum: { totalCents: true },
+       _count: true,
      });
-     // (cleanup is handled by useChatSocket on disconnect)
-   });
-   ```
-3. **`useUnreadCount.ts`**:
+     ```
+4. **Tenant primary currency:** `prisma().deal.groupBy({ by: ['currency'], where: { status: 'OPEN' }, _count: true })`. Pick the highest-count row; if multiple currencies present → `mixedCurrencies: true`. If none → "INR".
+5. **BigInt → string** on the way out (every `valueCents` / `revenueCents` field).
+
+### 4.4 BE — schema + controller + routes
+1. **`schema.ts`** — Zod for the query:
    ```ts
-   const status = useChatSocket((s) => s.status);
-   return useQuery({
-     queryKey: ["notifications", "unread-count"],
-     queryFn: fetchUnreadCount,
-     refetchInterval: status === "connected" ? false : 30_000,
-     refetchIntervalInBackground: false,
+   export const salesKpisQuerySchema = z.object({
+     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+   }).superRefine((q, ctx) => {
+     if (q.from && q.to && q.from > q.to)
+       ctx.addIssue({ path: ['from'], message: 'from must be <= to', code: 'custom' });
+     // 365-day max span (computed in service).
    });
    ```
-4. **`useNotifications.ts`**: same pattern.
-5. **`RequireAuth.tsx`**: `import "@/features/notifications/socket/notificationsSubscriber";`.
+2. **`controller.ts`** — `getSalesKpis(req, res)` — apply defaults if missing (start of current month / today in IST), call service, `ok(res, dto)`.
+3. **`routes.ts`** — `GET /sales-kpis` mounted under `analyticsRouter`. Wrap with `requireTenant` middleware.
+4. **`app.ts`** — `app.use('/analytics', analyticsRouter)`.
 
-### 4.7 BE tests
-1. **`notification-fanout-consumer.test.ts`** — direct unit test against the consumer's handler. Stubs `emitToUser` (test double) and asserts it was called for each in-app recipient with the expected payload. Covers AC1.
-2. **`notifications-fanout-on-payment.test.ts`** — extend existing test: record a payment → assert one `event_outbox` row with routing key `payment.received` → run the consumer handler → assert in-app rows + email outbox rows.
-3. **`gateway-notifications.test.ts`** — minimal: spin up a real gateway, connect a socket as user X, call `emitToUser(X, "notification:new", { id: "n1", ... })` → client receives within 200ms. Covers AC2.
-4. **Polling-fallback test** is FE-only and easier to verify by hand; skip the JSDOM MediaStream-style ceremony.
+### 4.5 BE tests (`sales-kpis.test.ts`, ~6 cases)
+1. **Empty tenant** → all numbers are 0 / null currency = "INR".
+2. **Pipeline math**: seed 3 OPEN deals (₹100 + ₹200 + ₹50), 1 WON, 1 LOST → `pipelineValue.openDealCount = 3` and `pipelineValue.valueCents = "35000"` (in paise).
+3. **Won/lost in window**: seed 2 WON deals — one with `actualCloseDate` inside the range, one outside → response counts only the inside one.
+4. **MRR ignores user-filter range**: seed a paid invoice 25 days ago + another 60 days ago. Pass `from=today, to=today`. Expect MRR includes only the 25-day-old invoice (trailing-30 from today, not the user's filter window).
+5. **Cross-tenant isolation**: seed tenant A with one WON deal, tenant B with another WON deal. Tenant A's response shows count=1, value matches its own deal (not tenant B's).
+6. **Mixed currencies flag**: seed tenant with one INR + one USD OPEN deal → `mixedCurrencies: true`.
 
-### 4.8 Manual verification of AC3
-1. Open the SPA with the API + RabbitMQ running. Confirm the bell badge updates within 1s when a payment is recorded in another tab (AC2 path).
-2. Stop the API. The chat-socket flips to `error`. Wait 30s — the bell should poll once and surface any pending unread (after the API is back). Confirm via DevTools network tab.
-3. Restart the API. Within seconds the socket reconnects (`status: 'connected'`) → polling pauses (no further `/unread-count` requests). Confirm via DevTools.
+### 4.6 FE — money formatter (`utils/formatMoney.ts`)
+```ts
+export function formatMoneyCents(cents: string | number, currency = "INR"): string {
+  const rupees = Number(BigInt(cents)) / 100;
+  return rupees.toLocaleString("en-IN", {
+    style: "currency",
+    currency,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  });
+}
+```
+For numbers >100k, format with `1.2 L` / `1.2 Cr` shorthand if the card width is tight (responsive helper). MVP: just locale string with no fraction digits.
+
+### 4.7 FE — `useSalesKpis` hook
+- `useQuery({ queryKey: ['analytics','sales-kpis', range], queryFn: () => api.get(...), refetchInterval: 60_000, staleTime: 30_000 })`.
+- 60s refetch is enough for "live-ish" tile updates without hammering the API.
+
+### 4.8 FE — `KpiCard.tsx`
+- Props: `{ label: string; value: string; secondary?: string; tooltip?: string; tone?: 'brand' | 'emerald' | 'rose' }`.
+- Card body: eyebrow label (text-xs uppercase) + huge number (text-3xl font-semibold tabular-nums) + small secondary line (e.g., "12 deals") + a tiny info-icon that opens a Radix tooltip with the explainer.
+- Tones: pipeline = brand, won = emerald, lost = rose, MRR = brand (with the explainer tooltip).
+
+### 4.9 FE — `DateRangePicker.tsx`
+- Three preset chips (Today / This month / Last 30 days) + Custom button.
+- Custom opens a small popover with two `<input type="date">`s.
+- Emits `{ from, to }` (YYYY-MM-DD strings) via `onChange`.
+- Default selection: "This month".
+
+### 4.10 FE — `SalesKpiGrid.tsx` + `DashboardPage.tsx`
+- Grid: `grid-cols-1 sm:grid-cols-2 lg:grid-cols-4`.
+- Pulls `data` + `isLoading` + `isError` from `useSalesKpis(range)`.
+- Loading: 4 skeleton cards.
+- Error: one card spanning the grid with "Couldn't load KPIs · Retry" button (calls `refetch`).
+- DashboardPage wires `<DateRangePicker>` above the grid + replaces the empty-state card with `<SalesKpiGrid>`.
+
+### 4.11 Docs (`user_manual.html`)
+- New section "Sales KPIs (dashboard)" with: what each card means; the MRR caveat; the date-range picker; "data refreshes every 60 seconds".
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — `PaymentReceived` → email + in-app + WS per prefs | `notification-fanout-consumer.test.ts → "AC1: email + in-app rows + WS emit"`. Disable `inAppEnabled` for one recipient → no row for that user. Disable `emailEnabled` → no email outbox row. Manual: record a payment → 2nd-tab logged-in user sees toast + bell badge bumps. |
-| 2 — Bell updates <1s via WS | `gateway-notifications.test.ts → "emitToUser reaches connected socket within 200ms"`. Manual: record payment in tab A; tab B's bell badge bumps within ~500ms. |
-| 3 — Polling resumes every 30s when WS down | Manual per §4.8. Verified by inspecting `useUnreadCount`'s `refetchInterval` reactively reading `useChatSocket((s) => s.status)`. |
+| 1 — Dashboard loads with all 4 KPIs | `sales-kpis.test.ts → "empty tenant" + "pipeline math"`. Manual: log in, go to /dashboard → 4 cards appear with current-month numbers. |
+| 2 — Date range filter recalculates | `sales-kpis.test.ts → "won/lost in window"`. Manual: change filter to "Last 30 days" → won/lost numbers update; MRR card stays the same (trailing-30 by design). |
 
 ## 6. Definition of Done
-**DB:** `notification_events` migration with `event_id` + unique partial index, `phone_number`, optional `event_outbox.dedupe_key` unique.
-**BE:** `payment.received` routing key + payload type + typed publisher · `notification-fanout` consumer registered alongside existing consumers · `payments/service.ts` publishes via outbox instead of calling `createInvoicePaid` inline · `dispatchInvoicePaid` honors prefs + dedupe + idempotent retry · `LoggingSmsService` stub installed · `emitToUser('notification:new')` after-commit · ESLint + typecheck clean · 6 new tests + existing notification + payment tests still green.
-**FE:** module-level `notification:new` subscriber invalidates queries + shows a toast when bell is closed · `useUnreadCount` + `useNotifications` toggle polling based on chat-socket status · web typecheck clean.
-**Ship:** `user_manual.html` updated · Postman doc note on `notification:new` WS event · PR linked to Jira `13.1+13.2` with the migration trade-offs (sync→event, atomicity, retry-dedupe) named explicitly.
+**DB:** new compound index applied to dev + test.
+**BE:** `/analytics/sales-kpis` endpoint live · tenant-scoped + soft-delete-aware aggregations · 6 new tests + existing chat/notification/payment tests still green · ESLint + typecheck clean.
+**FE:** dashboard page replaces the empty card with the KPI grid · `<DateRangePicker>` controls the range · 60s refetch · sonner-style error toast on retry · web typecheck clean.
+**Ship:** Postman entry · `user_manual.html` updated · PR linked to Jira `14.1` with the MRR-proxy note named in §7.
 
 ## 7. Notes / Decisions
-- **Sync → event-driven for notifications.** Atomicity moves from "payment + notification rows commit together" to "payment + outbox event row commit together; consumer creates notifications within ~100–500ms". For a bell badge this is invisible; for the payment endpoint this is a latency win.
-- **One consumer (`notification-fanout`) for every notification-emitting event.** Avoids the "lots of small consumers" sprawl; routing-key patterns route to per-event handlers inside one process. Easy to split later if any single handler grows hot.
-- **Idempotency via `(eventId, userId)` unique on `Notification` + `dedupeKey` unique on `EventOutbox`.** Survives the broker's "at-least-once" semantics. Retries replay safely.
-- **WS reuses chat gateway** — same JWT, same per-user rooms. One Socket.IO connection per tab serves both. Renaming the gateway file to `realtime/` is cosmetic and out of scope.
-- **Toast on `notification:new` only when the bell popover is closed.** Otherwise the user is already looking at the list — toast would be noise.
-- **Polling fallback is reactive on chat-socket status, not a separate ping.** Cheaper than another timer; correct because the bell already trusts the chat-socket auth handshake.
-- **SMS is a stub.** Real provider (Twilio for international / MSG91 for India) is a multi-env-vars + signed-webhook + delivery-status follow-up. The pref column + service interface land now so wiring it later is a one-file change.
-- **`phone_number` on User is nullable.** Existing users have NULL; SMS-enabled prefs without a phone are a no-op (logged warn). Profile UI to set the phone is out of scope (future polish).
-- **No "notification:read" WS event.** Cross-tab read sync waits for the next refetch (typically <30s with WS connected, since invalidation triggers refetch). Adding read-sync is a 1-day follow-up if user feedback says it matters.
-- **No "renumber/migrate legacy NotificationType" enum changes.** `INVOICE_PAID` stays as-is; the `payment.received` event maps to `INVOICE_PAID` notifications. Decoupling the wire-protocol event name from the DB enum lets future consumers map the same event to multiple notification types.
-- **No backfill of `event_id` on existing notifications.** Old rows keep `event_id = NULL`. Unique index uses `WHERE event_id IS NOT NULL` so legacy rows don't conflict.
-- **Outbox poll cadence stays as-is** (Story 11.1 default). Notification latency budget is dominated by the consumer's DB work, not the poll.
-- **No new env vars.** RabbitMQ + DB + Cloudinary + JWT_SECRET cover everything this story needs.
-- **Audit-log integration unchanged.** The audit-events consumer subscribes to `invoice.*` and continues working independently. `payment.received` doesn't currently feed audit; if it should, that's a one-line binding addition in `audit-events`'s consumer config — out of scope here.
-- **Failure isolation between channels.** If the email outbox INSERT fails for one recipient, the whole tx aborts and the consumer retries the entire event. After 3 failures the message goes to DLQ and the admin gets a row in `/admin/dlq`. Per-channel isolation (in-app row commits even if email fails) is more complex and not justified at MVP scale.
-- **WS emit happens AFTER the tx commits.** Emitting from inside the tx risks pushing a notification that never lands in the DB if the tx aborts. The post-commit fetch by `eventId` is the cleanest pattern — adds one short query, eliminates the phantom-event class of bug.
+- **MRR is a proxy.** The schema doesn't model subscriptions, so "MRR" here means "trailing-30-day paid-invoice revenue". Tooltip says so. When recurring billing lands as a real feature, the SQL behind this card switches; the contract / shape stays.
+- **MRR doesn't honor the user's date filter.** Trailing-30 is a snapshot, not a windowed metric. The label-line under the MRR card says "(trailing 30 days)" so users aren't confused.
+- **Pipeline is "current snapshot", not windowed.** Deal stage history could time-travel pipeline value, but that's a separate analytics story.
+- **Won/Lost windowed by `actualCloseDate`, not `updatedAt`.** Editing a won deal's note shouldn't reshuffle the dashboard.
+- **Naive cross-currency sum + a flag.** 99% of this user base is INR-only; FX normalization is a future story. Until then, mixed-currency tenants see a tooltip warning that numbers are summed in cents.
+- **One endpoint, four metrics.** Round-tripping four endpoints would multiply auth + scoping overhead; one indexed query per metric runs under 50ms even on 50k-deal tenants.
+- **No URL-sync of the filter.** Component-state only. URL-sync is polish; not required for AC.
+- **No comparison-to-previous-period.** "Won 12 ▲ +30% vs last month" is future polish; needs another query and would double the wire payload.
+- **No charts / sparklines.** Cards only this story. The dashboard's chart layer is its own multi-day story (lead funnel, deal-velocity heatmap, etc.).
+- **No caching / materialized aggregates.** Live SUMs are sub-50ms at our data scales. Revisit if real customer data shows hot spots.
+- **No per-role gating.** All authenticated tenant users see the cards. If product asks to hide won-revenue from MEMBERs, that's a future ACL pass.
+- **No exports.** CSV / Excel of the KPIs is a follow-up.
+- **Server timezone is IST.** Date inputs are date-only strings; the API anchors at IST midnight (consistent with invoice issueDate semantics).
+- **Soft deletes auto-excluded.** The Prisma extension's `WHERE deletedAt IS NULL` filter applies; no manual filter needed in the service.
+- **Defense in depth on tenant scoping.** Service explicitly passes `tenantId` even though the extension would inject it; cross-tenant leakage now requires two bugs aligning.
+- **Future MRR upgrade plan.** When `Subscription` / `RecurringPlan` lands, MRR = SUM(active subscription monthly value). Card / endpoint shape unchanged; the SQL underneath flips. Tooltip text is the only FE change.

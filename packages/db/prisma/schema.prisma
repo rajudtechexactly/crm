@@ -769,6 +769,10 @@ model Deal {
   @@index([tenantId, contactId])
   @@index([tenantId, ownerUserId])
   @@index([tenantId, deletedAt])
+  // Story 14.1 — covers the won/lost-by-window aggregate on the analytics
+  // dashboard. Without this, the dashboard does a sequential scan filtered
+  // by status; with it, postgres reads only the rows in the time slice.
+  @@index([tenantId, status, actualCloseDate])
   @@map("deals")
 }
 
