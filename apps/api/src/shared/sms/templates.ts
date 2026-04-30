@@ -42,9 +42,27 @@ const paymentReminder: TemplateDef<PaymentReminderPayload> = ({
 }) =>
   `Reminder from ${tenantName}: Invoice ${invoiceNumber} for ${formattedAmount} is due. Pay: ${paymentUrl}`;
 
+// Story 13.1+13.2 — sent by the notification consumer when a payment lands
+// against an invoice (in-tenant alert to OWNER+ADMIN with `smsEnabled` on).
+type InvoicePaidPayload = {
+  tenantName: string;
+  invoiceNumber: string;
+  totalFormatted: string;
+  customerName: string;
+};
+
+const invoicePaid: TemplateDef<InvoicePaidPayload> = ({
+  tenantName,
+  invoiceNumber,
+  totalFormatted,
+  customerName,
+}) =>
+  `${tenantName}: Invoice ${invoiceNumber} (${totalFormatted}) paid by ${customerName}.`;
+
 export const templates = {
   "invoice-sent": invoiceSent,
   "payment-reminder": paymentReminder,
+  "invoice-paid": invoicePaid,
 };
 
 export type TemplateName = keyof typeof templates;

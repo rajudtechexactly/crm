@@ -8,8 +8,8 @@ import type {
 import { prisma } from "../../shared/db.js";
 import { rawPrisma } from "../../shared/db-escape.js";
 import { AppError, Errors } from "../../shared/errors.js";
-import * as notificationsService from "../notifications/service.js";
 import * as auditService from "../audit/service.js";
+import { paymentPublisher } from "../../shared/events/publishers/PaymentPublisher.js";
 
 type Ctx = { userId: string; tenantId: string; role: string };
 
@@ -167,21 +167,27 @@ export async function recordPayment(
       where: { id: invoice.id },
       data: { paidCents: newPaid, status: newStatus },
     });
-    // Story 9.4 — fan-out notification to OWNER+ADMIN when this payment flips
-    // the invoice to PAID for the first time. Inside the same tx so a
-    // notification failure rolls back the payment (rare; preferred over a
-    // silent miss). Only fires on the transition (was non-PAID, now PAID).
+    // Story 13.1+13.2 — fan-out is now event-driven. Publish a
+    // `payment.received` event to `event_outbox` (inside the same tx so the
+    // outbox row commits with the payment). The notification consumer
+    // (`notification-fanout`) drains the bus and fans out to in-app + email
+    // + SMS + WS push per user prefs. Only fires on the transition
+    // (was non-PAID, now PAID).
     if (newStatus === "PAID" && invoice.status !== "PAID") {
-      await notificationsService.createInvoicePaid(
-        ctx,
+      const customerName =
+        (invoice.customerSnapshot as { name?: string } | null)?.name ?? null;
+      await paymentPublisher.paymentReceived(
         {
-          id: invoice.id,
-          number: invoice.number,
-          totalCents: invoice.totalCents,
-          currency: invoice.currency,
-          customerSnapshot: invoice.customerSnapshot,
+          tenantId: ctx.tenantId,
+          paymentId: created.id,
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.number,
+          invoiceTotalCents: invoice.totalCents.toString(),
+          invoiceCurrency: invoice.currency,
+          customerName,
+          paidAt: new Date().toISOString(),
         },
-        tx,
+        { client: tx as never },
       );
     }
     // Story 10.1 — generic audit row for the payment record. Stripe webhook

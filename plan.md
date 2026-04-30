@@ -26,223 +26,251 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `12.5` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 5`
-**Title:** File Attachments + Voice Chat + Emojis
-**Description:** Upload images/PDFs; stored in Cloudinary, link shared in message.
+**Jira ID:** `15.1` · **Epic:** Team Management · **Priority / Points:** `P0 | 5`
+**Title:** Team members — list, edit (name + role), soft-delete + restore
+**Description:** Today the dashboard exposes "Invite teammate" via a dialog, but there's no surface to *see* who's already in the workspace, change a teammate's name or role, or remove someone who's left the company. Add a Team page (admin-only) with a member table, an edit drawer/dialog, and a soft-delete + restore flow.
 **Acceptance Criteria:**
-- AC1 — Given a 5MB file, When uploaded, Then the Cloudinary URL is returned and embedded in the message.
-- AC2 — Given a >10MB file, When uploaded, Then 413 is returned.
+- AC1 — Given an authenticated ADMIN+ user, When they open `/settings/team`, Then they see every active member of their tenant with email, name, role, joined-on date, and an actions menu.
+- AC2 — Given the actions menu on any member, When ADMIN clicks **Edit**, Then a dialog allows changing `name` + `role` with the OWNER-promotion / last-OWNER guards described in §2.4.
+- AC3 — Given the actions menu, When ADMIN clicks **Remove from workspace**, Then a typed-confirm dialog asks for the email; on confirm the user is soft-deleted (logged-out, can't sign in, no longer appears in lists) but their authored history (deals, invoices, audit log) stays attributed to them.
+- AC4 — Given a soft-deleted member, When ADMIN flips the table filter to **Removed**, Then the deleted row is visible with a **Restore** action that brings them back as a regular MEMBER (preserving id + history).
+- AC5 — Given an attempt to soft-delete the last OWNER OR demote the last OWNER, Then the API returns 422 `LAST_OWNER_PROTECTED` and the FE shows an inline error.
 
 ---
 
 ## 2. Context Check
-- **Three features in the title; only one (file attachments) has ACs + a coherent 5 SP shape.** The description only talks about uploads; the ACs only test uploads. **Voice chat** is a 21+ SP undertaking (WebRTC peer connections, signaling server, ICE/STUN/TURN, media stream UI, browser permissions UX, fallback polling) — it cannot honestly fit alongside a 5 SP attachment feature. **Emojis** is small enough to bundle (~1 SP) and lifts the chat UX visibly. This plan ships **attachments + a small emoji picker**; voice chat gets a stub note in §7 spelling out why it's a separate epic.
-- **What exists going in.**
-  - **Cloudinary file storage** is already wired in `shared/storage/FileStorage.ts` (Story 2.4 — tenant logo). The interface has one method (`uploadLogo`); we generalize it by adding a second method (`uploadChatAttachment`) that stores under a different folder + returns the URL + bytes + width/height (when image). The `MemoryFileStorage` test mock gets a parallel method.
-  - **Multer** is already wired in `shared/upload.ts` with two existing presets (`logoUpload`, `csvUpload`). Adding a third (`chatAttachmentUpload`) follows the same shape: memory storage + size limit + fileFilter on mime type.
-  - **`Message` model** has `body: VarChar(4000)` and no attachment fields. We add four nullable columns: `attachment_url`, `attachment_mime_type`, `attachment_name`, `attachment_size_bytes`. Plus `attachment_width` + `attachment_height` for inline image rendering. Single attachment per message — multi-attachment is a future normalize-to-table change if/when we feel the pain.
-  - **Chat send endpoint** today validates `body: z.string().min(1).max(4000)`. Needs to allow body to be empty when an attachment is present, AND allow attachment to be absent when body is present. New constraint: at least one of (body, attachment) must be present.
-- **Two-step upload flow — the right shape, vs one-shot multipart-send.** Two paths considered:
-  - **A)** One multipart `POST /chat/conversations/:id/messages` request with the file inline. Simpler client-side; one HTTP roundtrip.
-  - **B)** Separate `POST /chat/uploads` (multipart) → returns `{ url, mimeType, name, sizeBytes, width?, height? }` → then the existing `POST /chat/conversations/:id/messages` (JSON) accepts the attachment fields.
-  - **Going with B.** Reasons: (1) the upload can fail or be slow on flaky networks; the user shouldn't lose their typed body if the upload errors halfway through, (2) the message-send endpoint stays JSON (axios interceptor unchanged; WS emit shape unchanged), (3) re-using the same `/chat/uploads` endpoint for future "drag image into composer" UX is trivial without touching the message routes, (4) the upload is tenant-scoped via `requireTenant` but doesn't need a `conversationId` — we can pre-upload before the user picks a destination.
-- **Validation matrix.**
-  - Allowed mime types: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`. The story says "images/PDFs" — this is a tight list. Any other type → 422 `ATTACHMENT_BAD_MIME`.
-  - Size cap: `MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024` (10 MB). Multer's `LIMIT_FILE_SIZE` → mapped to **HTTP 413 Payload Too Large** with code `ATTACHMENT_TOO_LARGE` (per AC2 verbatim — 413 not 422). The other two existing presets return 422; this one is the exception, mandated by the spec.
-  - Filename sanitization: store the original name (capped at 255 chars) on the message row for display; the public_id Cloudinary uses is derived (`crm-saas/chat/{tenantId}/{messageId-or-uploadId}`) so we never bake user-controlled filenames into URLs.
-- **Cloudinary `resource_type`.** `image` for images; `raw` for PDFs (Cloudinary treats PDFs as raw assets unless you opt into PDF-as-image transformations — which we don't need). Single helper picks the resource type from the mime.
-- **DB shape — denormalized columns on `messages`, not a join table.**
-  ```prisma
-  model Message {
-    // ... existing fields ...
-    body                  String   @db.VarChar(4000)  // becomes effectively-nullable via service-side rules
-    attachmentUrl         String?  @map("attachment_url")
-    attachmentMimeType    String?  @map("attachment_mime_type") @db.VarChar(100)
-    attachmentName        String?  @map("attachment_name") @db.VarChar(255)
-    attachmentSizeBytes   Int?     @map("attachment_size_bytes")
-    attachmentWidth       Int?     @map("attachment_width")
-    attachmentHeight      Int?     @map("attachment_height")
+
+### 2.1 What exists going in.
+- **`User` model** has `id`, `tenantId`, `email`, `name`, `phoneNumber`, `role` (`OWNER|ADMIN|MEMBER`), `isVerified`, `createdAt`, `updatedAt`. **No `deletedAt` or `deletedByUserId`** — User is not currently a soft-deletable model.
+- **`GET /users` exists** (lists tenant members). ADMIN+ sees everyone; MEMBER sees only themselves. Returns `{ id, email, name, role }`. No `createdAt`, no `phoneNumber`, no soft-delete awareness.
+- **`POST /users/invite` exists** (Story 5.x). ADMIN+ only; OWNER promotion gated to OWNERS.
+- **`PATCH /users/me` exists** (self-profile name update). No admin-edit-other-user endpoint.
+- **No DELETE endpoint** for users.
+- **Invite flow** writes to `Invite` (separate model with `tokenHash` + `expiresAt`). On accept, the invite creates a User row. Soft-deleted users that get re-invited under the same email today would conflict (the `(tenantId, email)` unique would collide); see §2.7.
+- **FE `/settings/team` route doesn't exist.** The Sidebar's "Settings" link points to `/settings/tenant` (org GSTIN/logo). The team-invite dialog is mounted directly on the Dashboard — no list view anywhere.
+- **`useMembers` hook + `useInvite` hook** already in `apps/web/src/features/team/api/`. They use `GET /users` and `POST /users/invite`.
+- **Soft-delete pattern** already exists for `Lead`, `Contact`, `Deal` (Story 10.2): `deletedAt` + `deletedByUserId` columns; the Prisma extension auto-filters `WHERE deletedAt IS NULL` for `findMany`/`findUnique` etc., and a separate `runIncludeDeleted` wrapper turns the filter off for trash views. We extend the same pattern to `User`.
+
+### 2.2 The "soft-delete a User" decision matrix.
+- **Why soft-delete, not hard-delete:** the user's `id` is referenced by `Deal.ownerUserId` (Restrict), `Lead.assigneeUserId` (SetNull), `Invoice.createdByUserId` (Restrict), `Payment.recordedByUserId`, `AuditLog.actorUserId`, `Message.senderId`, etc. Hard-deleting an owner of any deal would either fail (Restrict) or cascade-corrupt the audit trail (SetNull turns "Alice did X" into "deleted did X" silently). Soft-delete keeps every reference valid; the row is just marked dead.
+- **Authorization scope:** ADMIN+ can edit / soft-delete any MEMBER or ADMIN. **Only an OWNER can edit / soft-delete another OWNER.** MEMBER can edit their own profile name only (existing `/users/me` endpoint).
+- **Self-targets:** an ADMIN can NOT soft-delete themselves (footgun → instant lockout). They CAN edit their own name. They can NOT change their own role (would let an ADMIN promote themselves to OWNER). Use the existing `/users/me` for self-name edits; admin-edit other endpoint refuses self-targets.
+- **The "last OWNER" trap:** if there's exactly one OWNER and you delete them OR demote them to ADMIN/MEMBER, the tenant is locked out of OWNER-only operations forever. Server-side guard: count OWNERs (excluding the target) — must be ≥ 1 after the operation. Returns 422 `LAST_OWNER_PROTECTED` otherwise.
+
+### 2.3 Auth + session implications of soft-delete.
+- A soft-deleted user might still hold a valid JWT until it expires (~15 min). We don't want them to keep using the app after removal.
+- **`requireAuth` middleware reload check:** the existing middleware reads the JWT and trusts the `sub`/`tenantId`/`role` claims. We add a single `User.findUnique({ where: { id }, select: { deletedAt: true, role: true } })` and reject the request with 401 `USER_DEACTIVATED` if `deletedAt !== null`. This adds 1 indexed-lookup per request — measurable but acceptable; **mitigate** by caching the result in-memory for 60s keyed by `userId` (LRU, ~1k entries).
+- **Token refresh:** the refresh-token endpoint already validates the user exists; extending to also check `deletedAt IS NULL` is a 1-line change.
+- **Socket.IO gateway:** the auth middleware in `shared/chat/gateway.ts` validates the JWT but doesn't check the DB. Add the same `deletedAt` check on connect — soft-deleted users get disconnected.
+
+### 2.4 Edit semantics — what's editable, by whom, with what guards.
+- **`name`** — free-form string (max 120 chars, trimmed). ADMIN+ can edit any non-OWNER's name; OWNER can edit anyone's name; MEMBER can only edit their own (via existing `/users/me`).
+- **`role`** — `OWNER | ADMIN | MEMBER`. Guards:
+  - **Promote to OWNER:** only an OWNER can do this.
+  - **Demote OWNER to ADMIN/MEMBER:** only an OWNER can do this; AND last-OWNER guard.
+  - **Promote MEMBER → ADMIN, demote ADMIN → MEMBER:** any ADMIN+ can do this.
+  - **Self-role-edit:** refused (use a different OWNER to demote yourself if needed).
+- **`email`** — NOT editable in this story. Email-changes need re-verification flow + invalidating sessions etc. Future story.
+- **`phoneNumber`** — editable on `/users/me` is future polish. Not in this story.
+
+### 2.5 The endpoints.
+- **`PATCH /users/:id`** (ADMIN+) — body `{ name?: string; role?: Role }`. Service enforces every guard from §2.4. Returns the updated `MemberDTO`.
+- **`DELETE /users/:id`** (ADMIN+) — soft-deletes (sets `deletedAt = now`, `deletedByUserId = me`). Self-target → 422 `CANNOT_DELETE_SELF`. Last-OWNER → 422 `LAST_OWNER_PROTECTED`. Returns 204.
+- **`POST /users/:id/restore`** (ADMIN+) — sets `deletedAt = null`, `deletedByUserId = null`. The restored user comes back with their old role (unless it was OWNER and an OWNER promotion happened in between — preserve it). Returns the updated DTO.
+- **`GET /users?includeDeleted=1`** — extends the existing list endpoint with a query flag (ADMIN+ only). Without the flag, list excludes soft-deleted. With it, list includes them and adds `deletedAt` / `deletedByUserId` on each row.
+- **`GET /users` adds extra columns** to the response: `createdAt` (joined-on date), `isVerified` (so the table can show "Pending invite" badge), `phoneNumber`. `MemberDTO` extended.
+
+### 2.6 The list endpoint enrichment.
+- Existing `MemberDTO` is `{ id, email, name, role }`. Extend to:
+  ```ts
+  type MemberDTO = {
+    id: string;
+    email: string;
+    name: string | null;
+    role: Role;
+    phoneNumber: string | null;
+    isVerified: boolean;
+    createdAt: string;        // ISO8601
+    deletedAt: string | null; // null when active
+    deletedByUserId: string | null;
+  };
+  ```
+- **Backwards-compat:** the leads-assignee picker already calls `useMembers()` and only reads `{ id, name, email, role }`. Adding extra fields is non-breaking.
+
+### 2.7 Re-inviting a soft-deleted email.
+- Today's `existingMember` check in `users/service.ts::invite` does `findFirst({ where: { tenantId, email } })` — the Prisma extension's auto-filter will need to include `deletedAt: null` once User joins the soft-delete set. So the invite check naturally skips soft-deleted users → re-invite works.
+- BUT: the `(tenantId, email)` unique index would still collide on the *DB level* if a soft-deleted row exists. **Two options:**
+  1. **Drop the unique, replace with a partial unique** `WHERE deleted_at IS NULL`. Re-inviting creates a new User row with the same email; the soft-deleted one stays in audit history.
+  2. **On invite-accept, if a soft-deleted row exists with this `(tenantId, email)`, restore it** (clear `deletedAt`, set role to the new invite's role). This preserves the original `id` so all their old history (deals, audit) re-attaches naturally.
+- **Going with #2.** It's the right product shape — "Alice came back" should re-light the same Alice. Implementation: invite-accept checks for a soft-deleted match before creating; if found, updates instead.
+
+### 2.8 Last-OWNER guard — the SQL.
+- For both delete and role-change-from-OWNER, the guard runs inside the same Prisma transaction:
+  ```ts
+  if (target.role === 'OWNER') {
+    const remainingOwners = await tx.user.count({
+      where: { tenantId: ctx.tenantId, role: 'OWNER', id: { not: target.id }, deletedAt: null },
+    });
+    if (remainingOwners === 0) {
+      throw new AppError('LAST_OWNER_PROTECTED', 422,
+        "Can't remove or demote the last OWNER. Promote someone else to OWNER first.");
+    }
   }
   ```
-  - `body` stays NOT NULL at the DB level (we set it to "" when attachment-only, which is cheaper than a nullable column + NULLs everywhere in code). Service guard rejects `body === "" && !attachment`.
-  - Six new columns, all nullable, no new indexes. Image dimensions enable the FE to render `<img>` without layout shift before the asset loads.
-- **Emoji picker (small bonus matching the title).**
-  - Plain CSS-only picker — no `emoji-mart` dep (~150 KB). A 60-emoji curated grid covering the most-used Unicode emoji (smileys, hands, hearts, common reactions). Smile-icon button next to the paperclip in the composer; click opens a popover; click an emoji inserts it at the textarea's cursor.
-  - Browser native picker (Win+. / Ctrl+Cmd+Space) keeps working — this is just a friendlier always-available alternative.
-  - **No message reactions** in this story (👍 emoji as a reaction tag on a message). Reactions need a `MessageReaction` table + per-reaction WS events + UI affordance. Future story.
-- **FE rendering of attachments in the bubble.**
-  - **Image:** `<img src={url} class="rounded-lg max-w-[400px] max-h-[400px]" loading="lazy" />` with `width`/`height` attrs from the DB (avoids cumulative layout shift). Click → opens in new tab. No lightbox this story.
-  - **PDF:** small "card" — paperclip icon + `attachmentName` + size formatted (`1.2 MB`) + a download icon. Click → opens the URL in a new tab; the browser handles PDF preview natively.
-  - The `body` (if any) renders ABOVE the attachment in the bubble. Layout: text first, then the attachment block.
-- **WS event shape.** No change — `chat:message:new` just carries the new attachment fields on the existing payload. Receivers' `MessageBubble` re-renders with the attachment block when present.
-- **Out of scope:**
-  - **Voice chat (audio calls / voice messages).** Either interpretation is a multi-week build:
-    - *Audio calls* = WebRTC peer connections + signaling server (the existing Socket.IO gateway can carry the SDP/ICE exchange but the media path needs STUN/TURN servers, ICE candidate handling, browser mic permissions, peer connection state machine, in-call UI, screen-share later). 21+ SP minimum.
-    - *Voice messages* (record audio, upload like a file, recipient plays it back) = MediaRecorder API + a player component + the same upload pipeline as files. Smaller (~5 SP) but still its own story because the recording UX deserves design attention.
-  - **Multiple attachments per message.** Single attachment now; normalize to a `MessageAttachment` table when we feel the constraint.
-  - **Drag-and-drop into the message thread.** Future polish — the paperclip picker covers the AC.
-  - **Inline video / audio file rendering.** Out — only image and PDF this story.
-  - **PDF first-page thumbnail** (Cloudinary can transform PDFs to images). Out; the file card is enough.
-  - **Lightbox / image gallery.** Out; click-to-open-in-new-tab is the MVP.
-  - **Server-side virus scanning.** Cloudinary doesn't scan; ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees.
-  - **Per-tenant storage quotas.** Out — Cloudinary's per-tenant subdir makes accounting easy when we need it.
-  - **Attachment delete cascade** (when a message is deleted, delete the Cloudinary asset). Messages don't have a delete endpoint yet (chat is append-only). Tackle when delete lands.
-  - **Message reactions.** Out — needs its own table + event flow.
-  - **Custom emoji upload.** Way out.
-  - **Image compression before upload** (browser-side resize). Out — the 10MB cap is the gate. If users complain about long uploads, add it as polish.
-  - **Drag-paste-from-clipboard image upload.** Out; paperclip picker is the MVP.
+
+### 2.9 Out of scope.
+- **Email change.** Re-verification flow + session invalidation = its own story.
+- **Hard-delete (purge).** Future "GDPR erasure" story; complex because of FK references to audit + invoices.
+- **Bulk operations** (delete N users at once). MVP is one-at-a-time.
+- **Permission groups / custom roles.** RBAC stays at OWNER/ADMIN/MEMBER.
+- **Activity timeline per user** ("Alice did X yesterday"). Future "user detail" page.
+- **Pending-invite management** (cancel sent invite, resend). The Invite table exists but its lifecycle UX is its own story.
+- **Phone-number editing on profile.** Future polish.
+- **2FA / SSO / SAML** — way out.
+- **Audit-log entries for user edits.** The existing audit module covers invoices + payments; extending it to USER actions is a logical next step but adds surface beyond the AC.
+- **Email notification when a member is deleted.** "You've been removed from Acme" courtesy email — future polish.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ 6 nullable attachment columns on `Message`) · `packages/db/prisma/migrations/<ts>_chat_attachments/migration.sql` |
-| API (modify) | `apps/api/src/shared/storage/FileStorage.ts` (`uploadChatAttachment` method on `FileStorage` + `CloudinaryStorage` + `MemoryFileStorage`) · `apps/api/src/shared/upload.ts` (`chatAttachmentUpload` multer preset + `mapChatAttachmentMulterError` returning **413** for size; `MAX_CHAT_ATTACHMENT_BYTES` + `ALLOWED_CHAT_ATTACHMENT_MIME` constants) · `apps/api/src/modules/chat/schema.ts` (relax `sendMessageBodySchema`: body min 0; require at-least-one-of `body \| attachment`) · `apps/api/src/modules/chat/service.ts` (`send` accepts attachment fields + writes them on the row; `toMessageDto` includes them) · `apps/api/src/modules/chat/controller.ts` (new `uploadAttachment` handler; existing `send` accepts the new body fields) · `apps/api/src/modules/chat/routes.ts` (POST `/chat/uploads` with `chatAttachmentUpload.single("file")` middleware) |
-| Shared types | `packages/shared-types/src/chat.ts` (`ChatMessage` gains 6 attachment fields all `\| null`; new `ChatAttachmentUploadResult` shape returned by `/chat/uploads`) |
-| API tests | `modules/chat/chat-attachments.test.ts` (~5 cases: 5MB image upload returns Cloudinary URL → embed in send → DB row carries it; >10MB → 413; bad mime → 422; send with neither body nor attachment → 422; image attachment dimensions captured on response) |
-| FE (new) | `apps/web/src/features/chat/api/useUploadAttachment.ts` (multipart POST `/chat/uploads`) · `apps/web/src/features/chat/components/AttachmentChip.tsx` (preview chip in the composer for the picked file) · `apps/web/src/features/chat/components/AttachmentInBubble.tsx` (renders inline image OR PDF file card inside `MessageBubble`) · `apps/web/src/features/chat/components/EmojiPicker.tsx` (small popover with a curated 60-emoji grid; inserts at cursor) |
-| FE (modify) | `apps/web/src/features/chat/components/MessageComposer.tsx` (paperclip + smile buttons; file picker → upload → attach; emoji picker → insert) · `apps/web/src/features/chat/components/MessageBubble.tsx` (renders `<AttachmentInBubble>` when message has attachment) · `apps/web/src/features/chat/api/useSendMessage.ts` (POST body includes the attachment fields) |
-| Postman | EPIC 12 — new `Upload chat attachment` (multipart) + updated `Send message` body example showing attachment fields |
+| DB | `packages/db/prisma/schema.prisma` (+ `User.deletedAt`, `User.deletedByUserId`; relax `(tenantId, email)` to a partial unique `WHERE deleted_at IS NULL`) · `packages/db/prisma/migrations/<ts>_user_soft_delete/migration.sql` |
+| Shared types | `packages/shared-types/src/auth.ts` (extend `MemberDTO` with `phoneNumber`/`isVerified`/`createdAt`/`deletedAt`/`deletedByUserId`) · `packages/shared-types/src/user.ts` (NEW — `UpdateMemberInput`, `MemberListQuery`) · `packages/shared-types/src/index.ts` (re-export) |
+| API (modify) | `apps/api/src/shared/db.ts` (add `User` to `SOFT_DELETABLE_MODELS`; add `User` to `TENANT_SCOPED_MODELS` if not already — verify) · `apps/api/src/shared/middleware/requireAuth.ts` (DB lookup gate `deletedAt IS NULL`; 60s LRU cache) · `apps/api/src/shared/chat/gateway.ts` (same gate on socket connect) · `apps/api/src/modules/users/service.ts` (extend `listMembers` with `includeDeleted`, add `updateMember`, `softDelete`, `restore`; extend invite-accept to revive soft-deleted rows) · `apps/api/src/modules/users/controller.ts` (handlers for the three new endpoints + `includeDeleted` query) · `apps/api/src/modules/users/routes.ts` (3 new routes + extend GET) · `apps/api/src/modules/users/schema.ts` (Zod for `UpdateMemberInput`) · `apps/api/src/modules/auth/refresh.ts` (gate on `deletedAt`) |
+| API tests | `apps/api/src/modules/users/admin-edit.test.ts` (~6 cases — see §4) · `apps/api/src/modules/users/admin-soft-delete.test.ts` (~6 cases) · existing `list-members.test.ts` (UPDATE: assert new fields on the DTO; assert soft-deleted excluded) · existing `invite.test.ts` (UPDATE: re-invite soft-deleted email → revives the same row) |
+| FE (new) | `apps/web/src/features/team/pages/TeamPage.tsx` (table view + filter tabs + actions menu) · `apps/web/src/features/team/components/EditMemberDialog.tsx` (name + role form with guard hints) · `apps/web/src/features/team/components/RemoveMemberDialog.tsx` (typed-confirm) · `apps/web/src/features/team/api/useUpdateMember.ts` · `apps/web/src/features/team/api/useSoftDeleteMember.ts` · `apps/web/src/features/team/api/useRestoreMember.ts` |
+| FE (modify) | `apps/web/src/features/team/api/useMembers.ts` (accept `{ includeDeleted }`) · `apps/web/src/features/team/schema.ts` (add `updateMemberSchema`) · `apps/web/src/app/router.tsx` (add `/settings/team`) · `apps/web/src/app/Sidebar.tsx` (add "Team" link under Setup, ADMIN+ only) · `apps/web/src/features/dashboard/pages/DashboardPage.tsx` (the "Invite teammate" button keeps working — point it at `/settings/team` as well, OR keep the dialog and add a "Manage team" link) |
+| FE tests | none new (component-test ceremony for jsdom is heavyweight; manual + e2e covers it) |
+| Postman | "Users" folder updated — `GET Members` (with `includeDeleted=1` example), new `PATCH Update member`, new `DELETE Remove member`, new `POST Restore member` |
+| Docs | `user_manual.html` — new "Team management" section under Account & team |
 
 ## 4. Implementation Steps
 
-**DB:**
-1. **Schema** — add the six nullable attachment columns to `Message`. No new indexes (we don't query by attachment fields).
-2. **Migration** `<ts>_chat_attachments` — six `ALTER TABLE messages ADD COLUMN ... NULL`. Backwards-compatible: existing rows have NULLs; readers tolerate NULLs.
-
-**BE — storage:**
-1. **`FileStorage` interface** — add a third method:
-   ```ts
-   uploadChatAttachment(input: {
-     buffer: Buffer;
-     mimeType: string;
-     tenantId: string;
-     uploadId: string; // uuid for the public_id
-   }): Promise<{
-     url: string;
-     publicId: string;
-     bytes: number;
-     width: number | null;
-     height: number | null;
-   }>;
+### 4.1 DB
+1. **Schema** — add to `User`:
+   ```prisma
+   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+   deletedByUserId String?   @map("deleted_by_user_id") @db.Uuid
+   deletedBy       User?     @relation("usersDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
+   usersDeleted    User[]    @relation("usersDeletedBy")
    ```
-2. **`CloudinaryStorage`** — `resource_type` = `image` for `image/*`, `raw` for `application/pdf`. `public_id` = `crm-saas/chat/{tenantId}/{uploadId}`. No `overwrite: true` (each upload gets a fresh id; we never re-upload to the same public_id). Returns the secure URL + bytes from Cloudinary's response + width/height (NULL for PDFs).
-3. **`MemoryFileStorage`** — synthesizes a fake URL `memory://chat/{tenantId}/{uploadId}` + records the call so tests can assert.
-
-**BE — upload middleware:**
-1. **`shared/upload.ts`** — append:
-   ```ts
-   export const ALLOWED_CHAT_ATTACHMENT_MIME = [
-     "image/png", "image/jpeg", "image/webp", "image/gif",
-     "application/pdf",
-   ] as const;
-   export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-   // ...
-   export const chatAttachmentUpload = multer({
-     storage: memoryStorage,
-     limits: { fileSize: MAX_CHAT_ATTACHMENT_BYTES, files: 1 },
-     fileFilter: chatAttachmentFileFilter,
-   });
-   export function mapChatAttachmentMulterError(err: unknown): AppError {
-     if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
-       return new AppError("ATTACHMENT_TOO_LARGE", 413,  // ← AC2: 413, not 422
-         `Attachment must be ${MAX_CHAT_ATTACHMENT_BYTES / 1024 / 1024} MB or smaller`);
-     }
-     // ... shape mirrors the existing mapMulterError + mapCsvMulterError
-   }
+2. **Replace `@@unique([tenantId, email])`** with a partial unique index built in the migration:
+   ```sql
+   ALTER TABLE "users" DROP CONSTRAINT "users_tenantId_email_key";
+   CREATE UNIQUE INDEX "users_tenant_email_active_uq"
+     ON "users" ("tenant_id", "email") WHERE "deleted_at" IS NULL;
    ```
-2. **AppError + global error handler** — verify it honors the 413 status. If not, add a tiny mapping in `errorHandler.ts` so the response really is `413 Payload Too Large` (not 500).
+3. Add `@@index([tenantId, deletedAt])` for the list query.
+4. Migration `<ts>_user_soft_delete` — add columns + drop-and-recreate the unique index.
+5. Apply to dev + test DBs; `prisma generate`.
 
-**BE — chat module:**
-1. **`schema.ts::sendMessageBodySchema`** — change to:
-   ```ts
-   export const sendMessageBodySchema = z.object({
-     body: z.string().trim().max(4000).optional().default(""),
-     attachmentUrl: z.string().url().optional(),
-     attachmentMimeType: z.string().max(100).optional(),
-     attachmentName: z.string().max(255).optional(),
-     attachmentSizeBytes: z.number().int().positive().optional(),
-     attachmentWidth: z.number().int().positive().nullable().optional(),
-     attachmentHeight: z.number().int().positive().nullable().optional(),
-   }).refine(
-     (v) => v.body.length > 0 || !!v.attachmentUrl,
-     { message: "Message must have a body or an attachment", path: ["body"] },
-   ).refine(
-     (v) => !v.attachmentUrl || (!!v.attachmentMimeType && !!v.attachmentName && !!v.attachmentSizeBytes),
-     { message: "Attachment requires url + mimeType + name + sizeBytes", path: ["attachmentUrl"] },
-   );
-   ```
-2. **`service.ts::send`** — pass the attachment fields through to the `tx.message.create({ data: ... })` call. `toMessageDto` returns them all (or null).
-3. **`service.ts::MESSAGE_SELECT`** — add the six attachment columns.
-4. **`controller.ts::uploadAttachment`** (new) — pulls `req.file` from multer, calls `fileStorage().uploadChatAttachment({ buffer, mimeType, tenantId, uploadId: randomUUID() })`, returns:
-   ```ts
-   ok(res, {
-     url, mimeType: req.file.mimetype, name: req.file.originalname,
-     sizeBytes: result.bytes, width: result.width, height: result.height,
-   });
-   ```
-5. **`routes.ts`** — `POST /uploads` with `chatAttachmentUpload.single("file")` + `mapChatAttachmentMulterError` wrapper. Mounted under the existing `requireTenant` chain.
+### 4.2 BE — Prisma extension wires
+1. **`shared/db.ts`** — add `"User"` to `SOFT_DELETABLE_MODELS`. The existing extension already injects `deletedAt: null` on `WHERE_OPS` for soft-deletable models; this gives us free filtering on every user query.
+2. **`runIncludeDeleted`** wrapper — already exists; the `GET /users?includeDeleted=1` handler wraps its call with it.
 
-**Tests (`chat-attachments.test.ts`, ~5 cases):**
-1. **AC1 — happy path:** POST `/chat/uploads` with a 5MB synthetic image buffer → 200 with `{ url, mimeType, name, sizeBytes, width, height }`. Then POST `/chat/conversations/:id/messages` with the attachment fields → 201; assert `message.findUnique` returns a row with `attachment_url` populated.
-2. **AC2 — too large:** POST with an 11MB buffer → status **413** + code `ATTACHMENT_TOO_LARGE`. No row in storage's `uploaded` log.
-3. **Bad mime:** POST a 1KB `text/csv` → 422 + code `ATTACHMENT_BAD_MIME`.
-4. **Send guard — neither body nor attachment:** `POST /messages` with `{}` → 400 (Zod refine rejects).
-5. **Image dimensions captured:** synthetic 50×50 PNG → upload response carries `width: 50, height: 50` (memory mock returns parsed-from-buffer dims).
+### 4.3 BE — auth gate on `deletedAt`
+1. **`shared/middleware/requireAuth.ts`** — after JWT verify, look up the user (60s LRU cache keyed by userId, value `{ deletedAt }`). If `deletedAt !== null`, throw `AppError('USER_DEACTIVATED', 401, ...)`.
+   - Use a tiny module-level `Map<string, { until: number; deletedAt: Date | null }>` with manual eviction; no LRU dep.
+2. **`shared/chat/gateway.ts::gatewayAuthMiddleware`** — same lookup. Use `rawPrisma()` (no tenant scoping needed — userId is global-unique).
+3. **`modules/auth/refresh`** — same check.
 
-**FE — upload hook:**
-1. **`useUploadAttachment.ts`** — `useMutation`:
+### 4.4 BE — service
+1. **`listMembers(ctx, { includeDeleted })`** — return new fields. When `includeDeleted` is true (and ADMIN+), wrap the call in `runIncludeDeleted(...)`. Map the rows into the new `MemberDTO`.
+2. **`updateMember(ctx, targetId, { name?, role? })`:**
+   - Load the target via tenant-scoped `prisma()` (404 if not found).
+   - Refuse self-target if changing `role` (allow self name-edit but route to `/users/me`).
+   - Apply role-guard matrix (§2.4): OWNER promotion / demotion gated to OWNER actor; last-OWNER guard.
+   - Update inside a tx.
+   - Return updated DTO.
+3. **`softDelete(ctx, targetId)`:**
+   - Refuse self.
+   - Last-OWNER guard.
+   - Tx: `user.update({ where: { id }, data: { deletedAt: now, deletedByUserId: ctx.userId } })` + cache invalidation.
+4. **`restore(ctx, targetId)`:**
+   - Wrap in `runIncludeDeleted` to find the soft-deleted row.
+   - 404 if not soft-deleted (or not found).
+   - Tx: clear `deletedAt`/`deletedByUserId`. Email-uniqueness conflict possible if a fresh user was created with the same email — return 409 `EMAIL_TAKEN` if so; the user manual mentions it.
+5. **Invite-accept revive logic** — in `auth/accept-invite` (or wherever invite acceptance lives): before creating a User, check via `runIncludeDeleted` for a soft-deleted row matching `(tenantId, email)`. If found, update (clear `deletedAt`, set role from invite, set new `passwordHash`). Else create.
+
+### 4.5 BE — controller + routes + schema
+1. **`schema.ts`** — `updateMemberSchema = z.object({ name?: z.string().trim().min(1).max(120), role?: z.enum(["OWNER","ADMIN","MEMBER"]) }).refine(...)`.
+2. **`controller.ts`** — three new handlers (`updateMember`, `softDelete`, `restore`) + extend `list` to read `req.query.includeDeleted`.
+3. **`routes.ts`:**
    ```ts
-   async function upload(file: File) {
-     const fd = new FormData();
-     fd.append("file", file);
-     const res = await api.post("/chat/uploads", fd, {
-       headers: { "Content-Type": "multipart/form-data" },
-     });
-     return res.data;
-   }
+   usersRouter.get("/", ...requireTenant, asyncHandler(controller.list));
+   usersRouter.patch("/:id", ...requireTenant, requireRole("ADMIN"),
+     validate(updateMemberSchema, "body"), asyncHandler(controller.updateMember));
+   usersRouter.delete("/:id", ...requireTenant, requireRole("ADMIN"),
+     asyncHandler(controller.softDelete));
+   usersRouter.post("/:id/restore", ...requireTenant, requireRole("ADMIN"),
+     asyncHandler(controller.restore));
    ```
 
-**FE — composer:**
-1. **`MessageComposer.tsx`** — add three new state slots: `pickedFile: File | null`, `uploadResult: ChatAttachmentUploadResult | null`, `isUploading: boolean`. New paperclip button next to Send → opens a hidden `<input type="file" accept="image/*,application/pdf">` → on change: stash the file, fire `useUploadAttachment` → on success: show `<AttachmentChip file=... onRemove=...>` above the textarea.
-2. **Send wiring** — `submit()` builds the body to include `attachmentUrl`, `attachmentMimeType`, `attachmentName`, `attachmentSizeBytes`, `attachmentWidth`, `attachmentHeight` if `uploadResult` is set. After successful send, clear the picked file + upload result.
-3. **Disable Send while uploading** — `disabled={(!body.trim() && !uploadResult) || isUploading || send.isPending}`.
+### 4.6 BE — tests
+1. **`admin-edit.test.ts` (~6 cases):**
+   - Happy: ADMIN edits MEMBER's name → 200, returned DTO has new name.
+   - ADMIN edits MEMBER's role to ADMIN → 200.
+   - ADMIN attempts MEMBER → OWNER promotion → 403 `CANNOT_INVITE_OWNER` (reuse the existing code).
+   - OWNER demotes ADMIN → 200; ADMIN demotes OWNER → 403.
+   - Self-role-edit → 422 `CANNOT_EDIT_SELF_ROLE`.
+   - Last-OWNER demotion → 422 `LAST_OWNER_PROTECTED`.
+2. **`admin-soft-delete.test.ts` (~6 cases):**
+   - Happy: ADMIN deletes MEMBER → 204; subsequent `GET /users` doesn't include them.
+   - Deleted user's old JWT → 401 `USER_DEACTIVATED`.
+   - Self-delete → 422 `CANNOT_DELETE_SELF`.
+   - Last-OWNER delete → 422 `LAST_OWNER_PROTECTED`.
+   - Restore → 200; user can sign in again with old password.
+   - Re-invite soft-deleted email → invite-accept revives the SAME id (deals/leads still attributed).
+3. **Update existing `list-members.test.ts`** — assert the new fields are present; soft-deleted excluded by default; included with `?includeDeleted=1` for ADMIN+.
 
-**FE — emoji picker:**
-1. **`EmojiPicker.tsx`** — popover with a 6×10 grid of curated emoji (smileys, hands, hearts, common reactions). Pure CSS + emoji unicode chars (no images). On click → `onSelect(char)`.
-2. **Composer integration** — Smile button next to the paperclip; clicking opens the picker; selecting inserts at the textarea's current cursor position via `setSelectionRange`.
+### 4.7 FE — TeamPage
+1. **Route** `/settings/team` mounted in `router.tsx`. Sidebar adds "Team" link under Setup (ADMIN+ only via the existing `adminOnly` flag).
+2. **Page layout:** dense table with columns: avatar (initials chip) · name · email · role badge · joined date · status (Active / Pending invite / Removed) · actions menu (3-dot).
+3. **Filter tabs:** "Active" (default) / "Removed" (loads with `includeDeleted=1` and shows only `deletedAt !== null`).
+4. **Actions menu:**
+   - Active row: Edit · Remove
+   - Removed row: Restore
+5. **Edit dialog (`EditMemberDialog.tsx`):** name input + role select, with the role options disabled per the §2.4 matrix (computed against `useCurrentRole`). Show a hint line: "Only an OWNER can promote to OWNER", etc.
+6. **Remove dialog (`RemoveMemberDialog.tsx`):** typed-confirm — must type the email to enable the destructive button. Shows red callout: "This person will be signed out and won't be able to access this workspace. Their existing deals/invoices/audit history stay attributed to them."
+7. **Optimistic mutations:** edit + delete + restore all invalidate `["team","members"]` and the `includeDeleted` variant.
 
-**FE — bubble:**
-1. **`AttachmentInBubble.tsx`** — props `{ message }`; returns null if no `attachmentUrl`. Switches on `attachmentMimeType.startsWith("image/")`:
-   - **Image:** `<a href={url} target="_blank"><img src={url} width={attachmentWidth ?? undefined} height={attachmentHeight ?? undefined} className="block rounded-lg max-w-[360px] max-h-[360px] object-contain" loading="lazy" /></a>`. Width/height attrs reserve layout space before the asset loads (no CLS).
-   - **PDF / other:** small card — paperclip icon + filename + formatted size + download icon, all inside an `<a target="_blank">`.
-2. **`MessageBubble.tsx`** — render the existing body div, then `<AttachmentInBubble message={message} />` below it. Body renders even when empty if there's an attachment (so the bubble has something to anchor) — but if body is empty AND there's an attachment, skip the empty `<div>` for cleaner layout.
+### 4.8 FE — hooks
+1. `useUpdateMember()` — `PATCH /users/:id`; on success `queryClient.invalidateQueries(["team","members"])`.
+2. `useSoftDeleteMember()` — `DELETE /users/:id`.
+3. `useRestoreMember()` — `POST /users/:id/restore`.
+4. `useMembers({ includeDeleted? })` — extend to pass the query param.
+
+### 4.9 Docs
+- Add a "Team management" section under "Account & team" in `user_manual.html`: how to view, edit, remove, restore. Note the OWNER demotion guard + the typed-confirm step.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — 5MB upload → Cloudinary URL embedded in message | `chat-attachments.test.ts → "AC1: 5MB upload → URL → embed in message"`. Manual: open the chat composer, click the paperclip, pick a 5MB JPG → preview chip appears → type something → Send → bubble shows the inline image. Refresh → image is still there (persisted). |
-| 2 — >10MB upload → 413 | `chat-attachments.test.ts → "AC2: 11MB → 413 ATTACHMENT_TOO_LARGE"`. Manual: pick an 11MB file → toast "Attachment must be 10 MB or smaller" + chip never appears. |
+| 1 — Active member list visible to ADMIN+ | `list-members.test.ts → "ADMIN sees full directory with new fields"`. Manual: log in as OWNER, click Team in sidebar → table renders rows. |
+| 2 — Edit name + role with guards | `admin-edit.test.ts → all 6 cases`. Manual: open Edit dialog on a MEMBER → flip role to ADMIN → Save → toast + table updates. |
+| 3 — Typed-confirm soft-delete | `admin-soft-delete.test.ts → "ADMIN deletes MEMBER"`. Manual: open Remove dialog → type wrong email → button stays disabled; type correct email → confirm → row disappears from Active filter. |
+| 4 — Restore from Removed filter | `admin-soft-delete.test.ts → "Restore"`. Manual: switch tab to Removed → click Restore on the row → toast + row moves back to Active. |
+| 5 — Last-OWNER guard | `admin-edit.test.ts + admin-soft-delete.test.ts` cover the 422 paths. Manual: with one OWNER and one ADMIN, attempt to demote the OWNER → inline error "Promote someone else to OWNER first". |
 
 ## 6. Definition of Done
-**DB:** six nullable attachment columns added to `messages` table; migration applied to dev + test DBs.
-**BE:** `FileStorage.uploadChatAttachment` on Cloudinary + memory implementations · `chatAttachmentUpload` multer preset (10MB cap, image/PDF mime allowlist) · `mapChatAttachmentMulterError` returns **413** for size · `POST /chat/uploads` returns the result shape · `POST /chat/conversations/:id/messages` accepts attachment fields with Zod refine guarding "body or attachment required" · ~5 new tests + existing 406 still green · ESLint + typecheck clean.
-**FE:** paperclip button on the composer → file picker → upload → preview chip → send embeds the attachment · smile button → 60-emoji popover → inserts at cursor · `MessageBubble` renders inline image (max 360×360, lazy-loaded, click-to-open) or PDF file card · sonner errors on upload failure · web typecheck clean.
-**Ship:** Postman EPIC 12 + `Upload chat attachment` (multipart) entry + updated `Send message` example with attachment fields · PR linked to Jira `12.5` with a note that voice chat is deferred (see §7).
+**DB:** `deletedAt` + `deletedByUserId` on `users`; partial unique on `(tenant_id, email) WHERE deleted_at IS NULL`; migrations applied to dev + test.
+**BE:** new `PATCH /users/:id`, `DELETE /users/:id`, `POST /users/:id/restore` endpoints; `GET /users?includeDeleted=1` flag; auth middleware + chat gateway both gate on `deletedAt`; invite-accept revives soft-deleted rows; ~12 new tests + every existing user/auth/chat test still green; ESLint + typecheck clean.
+**FE:** `/settings/team` page with active/removed tabs, actions menu, edit dialog (with role-guard hints), typed-confirm remove dialog, restore action; sidebar entry under Setup (ADMIN+); existing leads-assignee picker still loads via `useMembers()` with no breakage; web typecheck clean.
+**Ship:** `user_manual.html` "Team management" section · Postman folder updated with the 3 new entries · PR linked to Jira `15.1` with the soft-delete-vs-hard-delete + last-OWNER-guard rationale named in §7.
 
 ## 7. Notes / Decisions
-- **Voice chat is deferred to its own epic.** The story title bundles it, but the description, ACs, and 5 SP estimate cover only attachments. Honest scoping: *audio calls* require WebRTC + signaling + STUN/TURN + permissions UX + connection state machine (~21 SP minimum); *voice messages* require MediaRecorder UX + a player component + the same upload pipeline as files (~5 SP on its own). Pretending either fits inside this story alongside file attachments would deliver something half-built. PR description names this explicitly.
-- **Two-step upload (POST /chat/uploads → JSON send) over one-shot multipart-send.** Survives flaky uploads without losing the typed body; keeps the message-send endpoint JSON (axios + WS shape unchanged); enables future drag-paste-image without touching the message routes.
-- **413 (not 422) for attachment-too-large.** AC2 names 413 verbatim. The two existing multer presets in the codebase return 422 for size — this one is the spec-mandated exception. Documented in `mapChatAttachmentMulterError`.
-- **Single attachment per message; six denormalized columns; no join table.** YAGNI on multi-attachment until we actually want to ship it. The columns are all nullable, the migration is forward-only and additive.
-- **Image dimensions captured at upload + stored on the message row.** Lets the FE render `<img width=... height=...>` and reserve layout space before the asset loads — eliminates cumulative layout shift in the thread. Cloudinary returns these dimensions in its upload response for free.
-- **`resource_type: image` for images, `raw` for PDFs.** Cloudinary's `image` pipeline does auto-format / auto-quality optimization; `raw` is a passthrough. PDFs as `image` would let us request a first-page thumbnail later but adds latency now and we don't need it for this story.
-- **No filename in the URL.** Cloudinary's `public_id` uses our generated UUID, not the user's filename. Avoids URL-encoding issues and prevents leaking weird filenames into logs.
-- **Body is allowed to be empty when an attachment is present.** Zod refine guards "at least one of (body, attachment) required". An attachment-only message (image with no caption) is the common WhatsApp/Slack pattern.
-- **Emoji picker is hand-rolled CSS + Unicode, not a library.** A 60-emoji curated grid covers the most-used reactions (😀 👍 ❤️ 🎉 🔥 🙌 🚀 + faces, hearts, hands). Saves ~150 KB vs `emoji-mart`. Browser native picker (Win+. / Cmd+Ctrl+Space) keeps working; this is just a friendly always-available alternative.
-- **Reactions to messages — out of scope.** `MessageReaction` table + per-reaction WS events + UI affordance is its own story. The emoji picker only inserts text into the composer; it doesn't tag existing messages.
-- **No virus scanning.** Cloudinary doesn't scan. ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees who already trust each other; we'd revisit if we ever opened external uploads.
-- **No attachment delete cascade.** Messages don't have a delete endpoint yet (chat is append-only). When delete lands, the cleanup story will (a) delete the Cloudinary asset and (b) hard-delete the message row OR set a tombstone — TBD then.
-- **PDF preview = native browser tab.** Click → opens the URL with `target="_blank"`; the browser's built-in PDF viewer handles it. A custom inline preview (PDF.js, etc.) is heavyweight and the click-to-open pattern matches Slack/Linear/Discord.
-- **Lightbox / image gallery — out.** Clicking an inline image opens the asset in a new tab. A proper lightbox (zoom, prev/next, swipe on mobile) is its own polish story.
-- **`uploadId` is a UUID minted server-side, not from the client.** Prevents a client from supplying a colliding id that overwrites another tenant's asset (defense in depth on top of the per-tenant Cloudinary subdir).
-- **`MAX_CHAT_ATTACHMENT_BYTES = 10 MB` is the gate; no client-side compression.** If users complain about long uploads on slow connections, a future polish story can add browser-side image resize before upload (canvas drawImage to a smaller dimension). Out for now.
+- **Soft-delete, not hard-delete.** `User.id` is referenced by deals, invoices, audit log, payments, chat messages — hard-deleting either fails (Restrict) or silently corrupts attribution. Soft-delete keeps every reference valid; the row is just marked dead.
+- **Last-OWNER guard, server-side, on every change.** The same SQL gates both delete and role-change-from-OWNER. Two bugs would have to align to lock a tenant out — and the FE can't bypass it.
+- **Self-delete refused.** A footgun (instant lockout). Self-name-edit stays on `/users/me`; admin-edit endpoint refuses self-targets for role changes.
+- **Auth middleware gates on `deletedAt`.** Without this, a soft-deleted user with a fresh JWT can keep using the app for 15 min. The DB roundtrip is cheap (1 indexed lookup) and cached for 60s. Same gate on the chat socket so an active connection drops on next handshake.
+- **Re-inviting a soft-deleted email revives the same id.** Preserves their old deals/invoices/audit history rather than creating an orphan. Requires the invite-accept code path to look up via `runIncludeDeleted`.
+- **Partial unique on `(tenant_id, email) WHERE deleted_at IS NULL`.** Lets a tenant have a "deleted Alice" + a "fresh Alice" if they really want; the revive path makes that the rare case.
+- **No audit-log entry on user edits this story.** Adding `USER_UPDATED` / `USER_DELETED` action types is logical next-pass but expands scope. Today the audit module covers invoices + payments — extending it is its own ticket.
+- **No "you were removed" courtesy email.** Future polish; the soft-delete flips the user out of the workspace cleanly without it.
+- **Email change is out.** Re-verification flow + session invalidation = its own multi-week story.
+- **`MemberDTO` extended is non-breaking.** Existing consumers (leads-assignee picker) read `{ id, name, email, role }`; new fields are additive.
+- **Removed filter is opt-in.** ADMIN has to actively switch tabs to see soft-deleted rows. Active is the default — keeps the table tidy.
+- **Typed-confirm for delete.** Matches the project's destructive-action pattern (Story 10.x trash); the user must type the target's email to enable the red button.
+- **No bulk operations.** One-at-a-time. Bulk is its own UX (multi-select + bulk action bar).
+- **No phone-number editing yet.** The `phoneNumber` column shipped in Story 13.1+13.2 for SMS; the profile UI to set it is future polish.
+- **Sidebar entry placed under Setup.** Same group as Settings + Audit log; ADMIN+ only via the existing `adminOnly` flag.
+- **The Dashboard's "Invite teammate" button stays.** It's a useful entry-point. The TeamPage gets its own "Invite" button at the top-right that opens the same dialog.

@@ -111,6 +111,19 @@ export type MemberDTO = {
   email: string;
   name: string | null;
   role: Role;
+  // Story 15.1 — extended for the Team Management page. All additive: every
+  // existing consumer (leads-assignee picker, etc.) ignores the new fields.
+  phoneNumber?: string | null;
+  isVerified?: boolean;
+  createdAt?: string;
+  /** ISO8601 — present and non-null only on rows fetched with includeDeleted. */
+  deletedAt?: string | null;
+  deletedByUserId?: string | null;
+};
+
+export type UpdateMemberInput = {
+  name?: string;
+  role?: Role;
 };
 
 export type PageMeta = {

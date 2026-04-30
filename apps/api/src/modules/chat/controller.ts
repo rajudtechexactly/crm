@@ -10,6 +10,7 @@ import {
 import { fileStorage } from "../../shared/storage/FileStorage.js";
 import { AppError } from "../../shared/errors.js";
 import * as service from "./service.js";
+import * as callsHistory from "./calls-history.service.js";
 
 export async function createConversation(
   req: Request,
@@ -79,6 +80,22 @@ export async function markRead(req: Request, res: Response): Promise<void> {
     readAt: readAt.toISOString(),
   });
   res.status(204).send();
+}
+
+// Story 12.7 — Call history.
+export async function listCallsInConversation(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const page = Number(req.query.page ?? 1) || 1;
+  const limit = Number(req.query.limit ?? 50) || 50;
+  const { rows, meta } = await callsHistory.listCallsInConversation(
+    req.context!,
+    req.params.id!,
+    page,
+    limit,
+  );
+  paged(res, rows, meta.total, { page: meta.page, limit: meta.limit });
 }
 
 export async function addMember(req: Request, res: Response): Promise<void> {

@@ -6,6 +6,7 @@ import { rawPrisma } from "../../shared/db-escape.js";
 import { signAccess } from "../../shared/jwt.js";
 import { createWithOwner } from "../tenants/repo.js";
 import { memoryTransport } from "../../test/setup.js";
+import { flushPaymentReceivedEvents } from "./test-helpers.js";
 
 const app = createApp();
 
@@ -104,6 +105,7 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
 
     const { id, totalCents } = await createSentInvoice(ownerToken);
     await payInFull(ownerToken, id, totalCents);
+    await flushPaymentReceivedEvents();
 
     // No invoice-paid email for the owner.
     const ownerEmails = memoryTransport.sent.filter(
@@ -131,6 +133,7 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
 
     const { id, totalCents } = await createSentInvoice(ownerToken);
     await payInFull(ownerToken, id, totalCents);
+    await flushPaymentReceivedEvents();
 
     const ownerInApp = await rawPrisma().notification.findMany({
       where: { tenantId, userId: ownerId, type: "INVOICE_PAID" },
@@ -149,6 +152,7 @@ describe("Story 9.5 — preferences gate fans out per-channel", () => {
 
     const { id, totalCents } = await createSentInvoice(ownerToken);
     await payInFull(ownerToken, id, totalCents);
+    await flushPaymentReceivedEvents();
 
     const ownerInApp = await rawPrisma().notification.findMany({
       where: { tenantId, userId: ownerId, type: "INVOICE_PAID" },

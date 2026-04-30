@@ -10,6 +10,8 @@
 export const ROUTING_KEYS = {
   INVOICE_SENT: "invoice.sent",
   EMAIL_SEND: "email.send",
+  /** Story 13.1+13.2 — money-arrived event; consumers fan out notifications. */
+  PAYMENT_RECEIVED: "payment.received",
 } as const;
 
 export type RoutingKey = (typeof ROUTING_KEYS)[keyof typeof ROUTING_KEYS];
@@ -20,6 +22,22 @@ export interface InvoiceSentPayload {
   invoiceNumber: string;
   customerEmail: string | null;
   sentAt: string; // ISO8601
+}
+
+/**
+ * Story 13.1+13.2 — payload for `payment.received` events.
+ * `invoiceTotalCents` is a string (BigInt → string for JSON wire format —
+ * matches the convention in `EmailSendPayload`).
+ */
+export interface PaymentReceivedPayload {
+  tenantId: string;
+  paymentId: string;
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceTotalCents: string;
+  invoiceCurrency: string;
+  customerName: string | null;
+  paidAt: string; // ISO8601
 }
 
 /**

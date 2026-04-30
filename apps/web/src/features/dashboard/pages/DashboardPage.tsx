@@ -9,6 +9,12 @@ import { useRole } from "@/shared/auth/useRole";
 import { InviteMemberDialog } from "@/features/team/components/InviteMemberDialog";
 import { RoleGate } from "@/shared/ui/RoleGate";
 import { useBranding } from "@/shared/branding/useBranding";
+import {
+  DateRangePicker,
+  presetRange,
+  type DateRange,
+} from "../components/DateRangePicker";
+import { SalesKpiGrid } from "../components/SalesKpiGrid";
 
 type QuickAction = {
   to: string;
@@ -37,6 +43,7 @@ export function DashboardPage() {
     "there";
   const isAdmin = useRole("ADMIN");
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [range, setRange] = useState<DateRange>(() => presetRange("this-month"));
   const visibleActions = quickActions.filter(
     (a) => !a.minRole || (a.minRole === "ADMIN" ? isAdmin : true),
   );
@@ -98,13 +105,18 @@ export function DashboardPage() {
       </section>
 
       <section className="mt-10">
-        <Card className="p-8 text-center">
-          <h2 className="text-lg font-medium">Nothing to show yet</h2>
-          <p className="mx-auto mt-1 max-w-md text-sm text-slate-500">
-            Once you add leads, deals and invoices, they'll appear here as KPIs and
-            recent activity.
-          </p>
-        </Card>
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-brand-600">
+              Performance
+            </p>
+            <h2 className="mt-1 text-lg font-semibold tracking-tight text-slate-900">
+              Sales KPIs
+            </h2>
+          </div>
+          <DateRangePicker value={range} onChange={setRange} />
+        </div>
+        <SalesKpiGrid range={range} />
       </section>
     </div>
   );

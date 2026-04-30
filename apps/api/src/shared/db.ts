@@ -43,6 +43,10 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   // column (the membership row carries only conversationId + userId; the
   // tenant comes from the parent Conversation). Service code reads it
   // through Conversation joins which ARE scoped.
+  // Story 12.7 — call history.
+  "Call",
+  // CallParticipant intentionally NOT scoped — same reasoning as
+  // ConversationMember (tenant comes through the Call relation).
 ]);
 
 // Story 10.2 — models with `deletedAt` soft-delete columns. The extension
@@ -52,6 +56,10 @@ const SOFT_DELETABLE_MODELS: ReadonlySet<string> = new Set([
   "Lead",
   "Contact",
   "Deal",
+  // Story 15.1 — soft-delete on users. Auto-filter excludes removed
+  // members from every list query; restore + admin "Removed" tab use
+  // `runIncludeDeleted` to opt back in.
+  "User",
 ]);
 
 const WHERE_OPS = new Set([
@@ -88,55 +96,60 @@ function buildExtended() {
     query: {
       $allModels: {
         async $allOperations({ model, operation, args, query }) {
-          if (!TENANT_SCOPED_MODELS.has(model)) return query(args);
-
-          if (FORBIDDEN_SCOPED_OPS.has(operation)) {
-            throw new AppError(
-              "SCOPED_FIND_UNIQUE",
-              500,
-              `Use findFirst on scoped model ${model}, or rawPrisma() from shared/db-escape.ts for cross-tenant lookups by globally unique key.`,
-            );
-          }
-
-          const ctx = getTenantContext();
-          if (!ctx) {
-            throw new AppError(
-              "TENANT_CONTEXT_MISSING",
-              500,
-              `Query on tenant-scoped model "${model}" executed without a tenant context. Wrap the call in runInTenantContext() or use rawPrisma() if the operation is intentionally cross-tenant.`,
-            );
-          }
+          const tenantScoped = TENANT_SCOPED_MODELS.has(model);
+          const softDeletable = SOFT_DELETABLE_MODELS.has(model);
+          if (!tenantScoped && !softDeletable) return query(args);
 
           const a = (args as Record<string, unknown>) ?? {};
 
-          if (WHERE_OPS.has(operation)) {
-            const where = (a.where ?? {}) as Record<string, unknown>;
-            a.where = { ...where, tenantId: ctx.tenantId };
-          }
-          if (operation === "create") {
-            const data = (a.data ?? {}) as Record<string, unknown>;
-            a.data = { ...data, tenantId: ctx.tenantId };
-          }
-          if (operation === "createMany") {
-            const data = Array.isArray(a.data) ? a.data : [a.data];
-            a.data = data.map((d: Record<string, unknown>) => ({
-              ...d,
-              tenantId: ctx.tenantId,
-            }));
-          }
-          if (operation === "upsert") {
-            const where = (a.where ?? {}) as Record<string, unknown>;
-            const create = (a.create ?? {}) as Record<string, unknown>;
-            a.where = { ...where, tenantId: ctx.tenantId };
-            a.create = { ...create, tenantId: ctx.tenantId };
+          if (tenantScoped) {
+            if (FORBIDDEN_SCOPED_OPS.has(operation)) {
+              throw new AppError(
+                "SCOPED_FIND_UNIQUE",
+                500,
+                `Use findFirst on scoped model ${model}, or rawPrisma() from shared/db-escape.ts for cross-tenant lookups by globally unique key.`,
+              );
+            }
+
+            const ctx = getTenantContext();
+            if (!ctx) {
+              throw new AppError(
+                "TENANT_CONTEXT_MISSING",
+                500,
+                `Query on tenant-scoped model "${model}" executed without a tenant context. Wrap the call in runInTenantContext() or use rawPrisma() if the operation is intentionally cross-tenant.`,
+              );
+            }
+
+            if (WHERE_OPS.has(operation)) {
+              const where = (a.where ?? {}) as Record<string, unknown>;
+              a.where = { ...where, tenantId: ctx.tenantId };
+            }
+            if (operation === "create") {
+              const data = (a.data ?? {}) as Record<string, unknown>;
+              a.data = { ...data, tenantId: ctx.tenantId };
+            }
+            if (operation === "createMany") {
+              const data = Array.isArray(a.data) ? a.data : [a.data];
+              a.data = data.map((d: Record<string, unknown>) => ({
+                ...d,
+                tenantId: ctx.tenantId,
+              }));
+            }
+            if (operation === "upsert") {
+              const where = (a.where ?? {}) as Record<string, unknown>;
+              const create = (a.create ?? {}) as Record<string, unknown>;
+              a.where = { ...where, tenantId: ctx.tenantId };
+              a.create = { ...create, tenantId: ctx.tenantId };
+            }
           }
 
-          // Story 10.2 — soft-delete auto-filter. Layered AFTER the tenant
-          // injection so the WHERE clause carries both filters together. Skip
-          // entirely when the caller wrapped this query in `runIncludeDeleted`
-          // (trash-view list / detail / restore lookup).
+          // Story 10.2 — soft-delete auto-filter. Independent of tenant
+          // scoping so models that aren't tenant-scoped (e.g. User in
+          // Story 15.1) still get the deletedAt: null injection. Skip
+          // entirely when the caller wrapped this query in
+          // `runIncludeDeleted` (trash-view / restore lookup).
           if (
-            SOFT_DELETABLE_MODELS.has(model) &&
+            softDeletable &&
             WHERE_OPS.has(operation) &&
             !isIncludeDeleted()
           ) {

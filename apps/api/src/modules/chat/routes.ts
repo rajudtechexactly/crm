@@ -78,6 +78,13 @@ chatRouter.post(
   asyncHandler(controller.uploadAttachment),
 );
 
+// Story 12.7 — call history
+chatRouter.get(
+  "/conversations/:id/calls",
+  validate(conversationIdParamSchema, "params"),
+  asyncHandler(controller.listCallsInConversation),
+);
+
 // Group membership
 chatRouter.post(
   "/conversations/:id/members",

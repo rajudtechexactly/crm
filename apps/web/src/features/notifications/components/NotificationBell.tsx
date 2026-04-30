@@ -8,9 +8,17 @@ import { useNotifications } from "../api/useNotifications";
 import { useMarkRead } from "../api/useMarkRead";
 import { useMarkAllRead } from "../api/useMarkAllRead";
 import { relativeTime } from "../utils/relativeTime";
+import { useBellState } from "../socket/bellState";
 
 export function NotificationBell() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpenLocal] = useState(false);
+  const setOpenStore = useBellState((s) => s.setOpen);
+  // Sync local state into the module-level store so the WS subscriber can
+  // gate its toast on "is the popover already open?".
+  useEffect(() => {
+    setOpenStore(open);
+  }, [open, setOpenStore]);
+  const setOpen = setOpenLocal;
   const popRef = useRef<HTMLDivElement | null>(null);
   const navigate = useNavigate();
 

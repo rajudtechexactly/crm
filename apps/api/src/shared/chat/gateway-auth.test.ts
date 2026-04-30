@@ -17,25 +17,39 @@ function fakeSocket(token: unknown): Socket {
 }
 
 describe("gatewayAuthMiddleware — Story 12.1 AC1+AC2", () => {
-  it("AC1 — valid tenant token: next() with no error; tenantId/userId stashed on socket.data", () => {
+  it("AC1 — valid tenant token: next() with no error; tenantId/userId stashed on socket.data", async () => {
+    // Story 15.1 — middleware now does a DB lookup to gate on deletedAt.
+    // Seed a real user row so the lookup returns a non-deleted member;
+    // otherwise the middleware would (correctly) reject with USER_DEACTIVATED.
+    const { rawPrisma } = await import("../db-escape.js");
+    const { createWithOwner } = await import("../../modules/tenants/repo.js");
+    const seeded = await rawPrisma().$transaction((tx) =>
+      createWithOwner(tx, {
+        orgName: "GatewayAuthTest",
+        email: `gateway-${Date.now()}-${Math.random()}@x.test`,
+        password: "Aa1bcdefghij",
+      }),
+    );
+
     const token = signAccess({
-      sub: "00000000-0000-0000-0000-000000000001",
-      tenantId: "00000000-0000-0000-0000-0000000000aa",
+      sub: seeded.userId,
+      tenantId: seeded.tenantId,
       role: "OWNER",
     });
     const socket = fakeSocket(token);
     const next = vi.fn();
 
     gatewayAuthMiddleware(socket, next);
+    // The middleware kicks off a DB lookup; poll until next fires (max 2s).
+    const deadline = Date.now() + 2_000;
+    while (next.mock.calls.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(next.mock.calls[0]![0]).toBeUndefined();
-    expect((socket.data as { userId: string }).userId).toBe(
-      "00000000-0000-0000-0000-000000000001",
-    );
-    expect((socket.data as { tenantId: string }).tenantId).toBe(
-      "00000000-0000-0000-0000-0000000000aa",
-    );
+    expect((socket.data as { userId: string }).userId).toBe(seeded.userId);
+    expect((socket.data as { tenantId: string }).tenantId).toBe(seeded.tenantId);
   });
 
   it("AC2 — missing token → next(Error('UNAUTHORIZED'))", () => {

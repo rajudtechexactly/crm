@@ -5,10 +5,58 @@ import { config } from "../config.js";
 import { logger } from "../logger.js";
 import { verifyAccess } from "../jwt.js";
 import { rawPrisma } from "../db-escape.js";
+import {
+  addParticipant,
+  createCall,
+  endCall,
+  getCall,
+  getCallIdsForUser,
+  isParticipant,
+  notifiableUserIds,
+  removeParticipant,
+  rosterSnapshot,
+  startCallsGc,
+} from "./calls.js";
+import {
+  persistCallEnded,
+  persistCallStarted,
+  persistParticipantJoined,
+  persistParticipantLeft,
+} from "./calls-history.js";
 
 // Story 12.4 — payload validator for client-emitted chat:typing events.
 const typingPayloadSchema = z.object({
   conversationId: z.string().uuid(),
+});
+
+// ─── Story 12.6 — Call signaling payload validators ───────────────────────
+
+const callInviteSchema = z.object({
+  conversationId: z.string().uuid(),
+  mode: z.enum(["AUDIO", "VIDEO"]),
+});
+const callIdOnlySchema = z.object({
+  callId: z.string().uuid(),
+});
+const callRejectSchema = z.object({
+  callId: z.string().uuid(),
+  reason: z
+    .enum(["DECLINED", "TIMEOUT"])
+    .optional(),
+});
+// SDP / ICE payloads are opaque to the server — we relay them verbatim.
+// Validate only the routing envelope.
+const callRelayEnvelopeSchema = z.object({
+  callId: z.string().uuid(),
+  toUserId: z.string().uuid(),
+});
+const callStateSchema = z.object({
+  callId: z.string().uuid(),
+  audio: z.boolean(),
+  video: z.boolean(),
+  // Story 12.7 — optional flags propagated through the same broadcast.
+  screenSharing: z.boolean().optional(),
+  recording: z.boolean().optional(),
 });
 
 /**
@@ -71,11 +119,26 @@ export const gatewayAuthMiddleware = (
   if (payload.actor !== "tenant") {
     return next(new Error("FORBIDDEN_ACTOR"));
   }
-  // Stash on socket.data — TypeScript-friendly via the SocketAuthData shape.
-  (socket.data as SocketAuthData).userId = payload.sub;
-  (socket.data as SocketAuthData).tenantId = payload.tenantId;
-  (socket.data as SocketAuthData).role = payload.role;
-  next();
+  // Story 15.1 — block soft-deleted users from establishing a socket. The
+  // HTTP middleware already does this on every request; mirroring it here
+  // ensures a soft-deleted user with a fresh JWT can't keep a chat session
+  // alive after removal.
+  rawPrisma()
+    .user.findUnique({
+      where: { id: payload.sub },
+      select: { deletedAt: true },
+    })
+    .then((row) => {
+      if (!row || row.deletedAt !== null) {
+        return next(new Error("USER_DEACTIVATED"));
+      }
+      // Stash on socket.data — TypeScript-friendly via the SocketAuthData shape.
+      (socket.data as SocketAuthData).userId = payload.sub;
+      (socket.data as SocketAuthData).tenantId = payload.tenantId;
+      (socket.data as SocketAuthData).role = payload.role;
+      next();
+    })
+    .catch(() => next(new Error("UNAUTHORIZED")));
 };
 
 export function initGateway(httpServer: HttpServer): Server {
@@ -93,6 +156,14 @@ export function initGateway(httpServer: HttpServer): Server {
     const { userId, tenantId } = socket.data as SocketAuthData;
     void socket.join(`tenant:${tenantId}`);
     void socket.join(`user:${userId}`);
+
+    // Story 12.6 — register call signaling + disconnect handlers
+    // synchronously. They use only user-rooms (joined above) so they
+    // don't need to wait for the conversation-room membership load
+    // below. This guards against clients that emit immediately after
+    // `connect`.
+    registerCallHandlers(socket, io);
+    registerDisconnectHandler(socket, io, userId, tenantId);
 
     // Story 12.3 — load my conversation memberships and join every
     // conversation room. Membership is on the rawPrisma client (not
@@ -121,56 +192,383 @@ export function initGateway(httpServer: HttpServer): Server {
       logger.error({ err, userId }, "chat: failed to load memberships on connect");
     }
 
-    // Story 12.4 — first client-to-server WS event in this codebase.
-    // Inline Zod parse + membership check + cached display-name lookup +
-    // broadcast to room (excluding sender). When a third such handler
-    // arrives, refactor into an onAuthedSocketEvent helper; one handler
-    // doesn't justify the abstraction yet.
-    socket.on("chat:typing", async (payload: unknown) => {
-      const parsed = typingPayloadSchema.safeParse(payload);
-      if (!parsed.success) return; // bad payload — silent drop
-      const { conversationId } = parsed.data;
-      const member = await rawPrisma().conversationMember.findUnique({
-        where: { conversationId_userId: { conversationId, userId } },
-        select: { userId: true },
-      });
-      if (!member) {
-        logger.warn(
-          { userId, conversationId },
-          "chat: typing from non-member dropped",
-        );
-        return;
-      }
-      // Cache the typer's display name on the socket so we don't hit the
-      // DB once per keystroke.
-      const data = socket.data as SocketAuthData & { name?: string };
-      if (!data.name) {
-        const u = await rawPrisma().user.findUnique({
-          where: { id: userId },
-          select: { name: true, email: true },
-        });
-        data.name = u?.name ?? u?.email ?? "Someone";
-      }
-      socket
-        .to(`conversation:${conversationId}`)
-        .emit("chat:typing:from", {
-          conversationId,
-          userId,
-          name: data.name,
-          expiresAt: new Date(Date.now() + 5_000).toISOString(),
-        });
-    });
-
-    socket.on("disconnect", (reason) => {
-      logger.info(
-        { socketId: socket.id, userId, tenantId, reason },
-        "chat: socket disconnected",
-      );
-    });
+    // chat:typing is registered AFTER the conversation-room join so the
+    // sender's emit-to-room reliably reaches members. Calls don't have
+    // this requirement (user-rooms are joined synchronously up-top).
+    registerChatHandlers(socket);
   });
+
+  // GC tick to drop stale call records that somehow leaked.
+  startCallsGc();
 
   _io = io;
   return io;
+}
+
+// ─── Story 12.4 — chat:typing handler (extracted) ────────────────────────
+
+function registerChatHandlers(socket: Socket): void {
+  const { userId } = socket.data as SocketAuthData;
+  // Story 12.4 — first client-to-server WS event in this codebase.
+  // Inline Zod parse + membership check + cached display-name lookup +
+  // broadcast to room (excluding sender).
+  socket.on("chat:typing", async (payload: unknown) => {
+    const parsed = typingPayloadSchema.safeParse(payload);
+    if (!parsed.success) return; // bad payload — silent drop
+    const { conversationId } = parsed.data;
+    const member = await rawPrisma().conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId, userId } },
+      select: { userId: true },
+    });
+    if (!member) {
+      logger.warn(
+        { userId, conversationId },
+        "chat: typing from non-member dropped",
+      );
+      return;
+    }
+    // Cache the typer's display name on the socket so we don't hit the
+    // DB once per keystroke.
+    const data = socket.data as SocketAuthData & { name?: string };
+    if (!data.name) {
+      const u = await rawPrisma().user.findUnique({
+        where: { id: userId },
+        select: { name: true, email: true },
+      });
+      data.name = u?.name ?? u?.email ?? "Someone";
+    }
+    socket
+      .to(`conversation:${conversationId}`)
+      .emit("chat:typing:from", {
+        conversationId,
+        userId,
+        name: data.name,
+        expiresAt: new Date(Date.now() + 5_000).toISOString(),
+      });
+  });
+}
+
+// ─── Story 12.6 — Disconnect handler with call cleanup ───────────────────
+
+function registerDisconnectHandler(
+  socket: Socket,
+  io: Server,
+  userId: string,
+  tenantId: string,
+): void {
+  socket.on("disconnect", (reason) => {
+    // Tear down any calls the user is in. Silent if none.
+    const userCallIds = getCallIdsForUser(userId);
+    for (const callId of userCallIds) {
+      const before = getCall(callId);
+      const result = removeParticipant(callId, userId);
+      if (!result.state || !before) continue;
+      void persistParticipantLeft(callId, userId);
+      if (result.ended) {
+        void persistCallEnded(callId, "INITIATOR_LEFT");
+        // The disconnecting user was the last participant — emit
+        // call:ended to anyone else who'd been invited (their incoming
+        // modal needs to close).
+        for (const uid of notifiableUserIds(before)) {
+          if (uid === userId) continue;
+          io.to(`user:${uid}`).emit("call:ended", {
+            callId,
+            reason: "INITIATOR_LEFT",
+          });
+        }
+      } else {
+        // Tell remaining participants the user left.
+        for (const p of result.state.participants.values()) {
+          io.to(`user:${p.userId}`).emit("call:participant-left", {
+            callId,
+            userId,
+          });
+        }
+      }
+    }
+    logger.info(
+      { socketId: socket.id, userId, tenantId, reason },
+      "chat: socket disconnected",
+    );
+  });
+}
+
+// ─── Story 12.6 — Call signaling handlers (extracted for readability) ────
+
+function registerCallHandlers(socket: Socket, io: Server): void {
+  const { userId, tenantId } = socket.data as SocketAuthData;
+
+  async function getDisplayName(): Promise<string> {
+    const data = socket.data as SocketAuthData & { name?: string };
+    if (!data.name) {
+      const u = await rawPrisma().user.findUnique({
+        where: { id: userId },
+        select: { name: true, email: true },
+      });
+      data.name = u?.name ?? u?.email ?? "Someone";
+    }
+    return data.name;
+  }
+
+  // call:invite — initiator → server. Validates membership, group cap,
+  // mints callId, emits call:incoming to other members' user-rooms.
+  socket.on("call:invite", async (payload: unknown) => {
+    const parsed = callInviteSchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { conversationId, mode } = parsed.data;
+    const convo = await rawPrisma().conversation.findFirst({
+      where: { id: conversationId, tenantId },
+      select: {
+        id: true,
+        type: true,
+        members: { select: { userId: true } },
+      },
+    });
+    if (!convo) {
+      socket.emit("call:rejected", {
+        callId: "",
+        reason: "NOT_MEMBER",
+      });
+      return;
+    }
+    const memberIds = convo.members.map((m) => m.userId);
+    if (!memberIds.includes(userId)) {
+      socket.emit("call:rejected", { callId: "", reason: "NOT_MEMBER" });
+      return;
+    }
+    // Group cap — mesh limit. DIRECT is always 2 members so it's always fine.
+    if (convo.type === "GROUP" && memberIds.length > 4) {
+      socket.emit("call:rejected", {
+        callId: "",
+        reason: "GROUP_TOO_LARGE",
+      });
+      return;
+    }
+    const fromName = await getDisplayName();
+    const invitedUserIds = memberIds.filter((id) => id !== userId);
+    const state = createCall({
+      tenantId,
+      conversationId,
+      conversationType: convo.type,
+      mode,
+      initiator: { userId, name: fromName, socketId: socket.id },
+      invitedUserIds,
+    });
+    // Story 12.7 — await the initial INSERT so subsequent lifecycle
+    // updates (cancel/leave/end) don't race ahead and silently no-op
+    // against a missing row. The helper itself catches errors internally.
+    await persistCallStarted(state);
+    // Echo callId to initiator so its FE knows which call to track.
+    socket.emit("call:participants", {
+      callId: state.callId,
+      participants: rosterSnapshot(state.callId),
+    });
+    // Ring everyone else.
+    for (const inviteeId of invitedUserIds) {
+      io.to(`user:${inviteeId}`).emit("call:incoming", {
+        callId: state.callId,
+        conversationId,
+        mode,
+        fromUserId: userId,
+        fromName,
+      });
+    }
+  });
+
+  // call:accept — invitee → server. Adds participant, broadcasts roster.
+  socket.on("call:accept", async (payload: unknown) => {
+    const parsed = callIdOnlySchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { callId } = parsed.data;
+    const state = getCall(callId);
+    if (!state || state.tenantId !== tenantId) return;
+    if (
+      !state.invitedUserIds.includes(userId) &&
+      state.initiatorUserId !== userId
+    ) {
+      socket.emit("call:rejected", { callId, reason: "NOT_MEMBER" });
+      return;
+    }
+    const name = await getDisplayName();
+    const result = addParticipant(callId, {
+      userId,
+      name,
+      socketId: socket.id,
+    });
+    if (!result.ok) {
+      socket.emit("call:rejected", { callId, reason: result.reason });
+      return;
+    }
+    void persistParticipantJoined(callId, { userId, name });
+    const roster = rosterSnapshot(callId);
+    for (const p of result.state.participants.values()) {
+      io.to(`user:${p.userId}`).emit("call:participants", {
+        callId,
+        participants: roster,
+      });
+    }
+  });
+
+  // call:reject — invitee declines.
+  socket.on("call:reject", (payload: unknown) => {
+    const parsed = callRejectSchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { callId, reason } = parsed.data;
+    const state = getCall(callId);
+    if (!state || state.tenantId !== tenantId) return;
+    if (
+      !state.invitedUserIds.includes(userId) &&
+      state.initiatorUserId !== userId
+    )
+      return;
+    if (state.conversationType === "DIRECT") {
+      // 1:1 reject ends the call.
+      const targets = notifiableUserIds(state);
+      endCall(callId);
+      void persistCallEnded(callId, reason ?? "DECLINED");
+      for (const uid of targets) {
+        io.to(`user:${uid}`).emit("call:ended", {
+          callId,
+          reason: reason ?? "DECLINED",
+        });
+      }
+    } else {
+      // Group: just inform initiator that this user declined.
+      io.to(`user:${state.initiatorUserId}`).emit("call:rejected", {
+        callId,
+        reason: reason ?? "DECLINED",
+        byUserId: userId,
+      });
+    }
+  });
+
+  // call:cancel — initiator ends the call before answer.
+  socket.on("call:cancel", (payload: unknown) => {
+    const parsed = callIdOnlySchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { callId } = parsed.data;
+    const state = getCall(callId);
+    if (!state || state.tenantId !== tenantId) return;
+    if (state.initiatorUserId !== userId) return;
+    const targets = notifiableUserIds(state);
+    endCall(callId);
+    void persistCallEnded(callId, "INITIATOR_LEFT");
+    for (const uid of targets) {
+      io.to(`user:${uid}`).emit("call:ended", { callId });
+    }
+  });
+
+  // call:leave — explicit hangup mid-call.
+  socket.on("call:leave", (payload: unknown) => {
+    const parsed = callIdOnlySchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { callId } = parsed.data;
+    const before = getCall(callId);
+    if (!before || before.tenantId !== tenantId) return;
+    const result = removeParticipant(callId, userId);
+    if (!result.state) return;
+    void persistParticipantLeft(callId, userId);
+    if (result.ended) {
+      void persistCallEnded(callId);
+      for (const uid of notifiableUserIds(before)) {
+        if (uid === userId) continue;
+        io.to(`user:${uid}`).emit("call:ended", { callId });
+      }
+    } else {
+      for (const p of result.state.participants.values()) {
+        io.to(`user:${p.userId}`).emit("call:participant-left", {
+          callId,
+          userId,
+        });
+      }
+    }
+  });
+
+  // call:offer / call:answer / call:ice — pure SDP/ICE relay between
+  // participants. Server validates only the routing envelope; payload bytes
+  // are opaque.
+  function relayPeerEvent(eventName: string) {
+    return (payload: unknown) => {
+      const env = callRelayEnvelopeSchema.safeParse(payload);
+      if (!env.success) return;
+      const { callId, toUserId } = env.data;
+      const state = getCall(callId);
+      if (!state || state.tenantId !== tenantId) return;
+      // Both sender and target must be current participants.
+      if (!isParticipant(callId, userId) || !isParticipant(callId, toUserId)) {
+        logger.warn(
+          { callId, fromUserId: userId, toUserId, eventName },
+          "calls: relay dropped — non-participant",
+        );
+        return;
+      }
+      // Pass through the original payload + add fromUserId for the receiver.
+      io.to(`user:${toUserId}`).emit(eventName, {
+        ...(payload as object),
+        fromUserId: userId,
+      });
+    };
+  }
+  socket.on("call:offer", relayPeerEvent("call:offer"));
+  socket.on("call:answer", relayPeerEvent("call:answer"));
+  socket.on("call:ice", relayPeerEvent("call:ice"));
+
+  // call:state — broadcast mute / cam-off / screen-share / recording.
+  socket.on("call:state", (payload: unknown) => {
+    const parsed = callStateSchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { callId, audio, video, screenSharing, recording } = parsed.data;
+    const state = getCall(callId);
+    if (!state || state.tenantId !== tenantId) return;
+    if (!isParticipant(callId, userId)) return;
+    for (const p of state.participants.values()) {
+      if (p.userId === userId) continue;
+      io.to(`user:${p.userId}`).emit("call:state", {
+        callId,
+        fromUserId: userId,
+        audio,
+        video,
+        ...(screenSharing !== undefined ? { screenSharing } : {}),
+        ...(recording !== undefined ? { recording } : {}),
+      });
+    }
+  });
+
+  // Story 12.7 — recording. Initiator-only. Server gates and broadcasts a
+  // call:state with `recording: true/false`; the recording bytes never
+  // touch the server (client-side canvas composite).
+  function handleRecordingToggle(active: boolean) {
+    return (payload: unknown) => {
+      const parsed = callIdOnlySchema.safeParse(payload);
+      if (!parsed.success) return;
+      const { callId } = parsed.data;
+      const state = getCall(callId);
+      if (!state || state.tenantId !== tenantId) return;
+      if (state.initiatorUserId !== userId) {
+        logger.warn(
+          { callId, fromUserId: userId, active },
+          "calls: recording toggle dropped — non-initiator",
+        );
+        return;
+      }
+      // Broadcast to ALL participants (including the initiator) so each
+      // client UI is in sync.
+      for (const p of state.participants.values()) {
+        io.to(`user:${p.userId}`).emit("call:state", {
+          callId,
+          fromUserId: userId,
+          // We don't know the initiator's current mic/cam state here;
+          // clients merge by `fromUserId` on the existing peer entry.
+          // Send neutral defaults so the type matches.
+          audio: true,
+          video: true,
+          recording: active,
+        });
+      }
+    };
+  }
+  socket.on("call:recording-start", handleRecordingToggle(true));
+  socket.on("call:recording-stop", handleRecordingToggle(false));
 }
 
 export function chatGateway(): Server {
