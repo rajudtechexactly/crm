@@ -378,6 +378,7 @@ model Conversation {
   createdBy User?                  @relation("conversationsCreated", fields: [createdById], references: [id], onDelete: SetNull)
   members   ConversationMember[]
   messages  Message[]
+  calls     Call[]
 
   @@index([tenantId, updatedAt])
   @@map("conversations")
@@ -431,6 +432,46 @@ model Message {
 
   @@index([tenantId, conversationId, createdAt])
   @@map("messages")
+}
+
+/// Story 12.7 — Call history. One row per call started in the gateway;
+/// `endedAt` populated when the call ends (cancel / all-left / server
+/// cleanup). `mode` is a VarChar to avoid an enum migration; values are
+/// "AUDIO" or "VIDEO". Persistence is fire-and-forget from the gateway —
+/// a failed insert never blocks an in-flight call.
+model Call {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  conversationId  String    @map("conversation_id") @db.Uuid
+  mode            String    @db.VarChar(8)
+  initiatorUserId String    @map("initiator_user_id") @db.Uuid
+  startedAt       DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  endedAt         DateTime? @map("ended_at") @db.Timestamptz(6)
+  endedReason     String?   @map("ended_reason") @db.VarChar(40)
+
+  conversation Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  participants CallParticipant[]
+
+  @@index([tenantId, conversationId, startedAt])
+  @@map("calls")
+}
+
+/// Per-call participant record. `name` is denormalized so soft-deleted
+/// users still render correctly in the call timeline. `leftAt` set when
+/// the participant hangs up or disconnects.
+model CallParticipant {
+  id       String    @id @default(uuid()) @db.Uuid
+  callId   String    @map("call_id") @db.Uuid
+  userId   String    @map("user_id") @db.Uuid
+  name     String    @db.VarChar(120)
+  joinedAt DateTime  @default(now()) @map("joined_at") @db.Timestamptz(6)
+  leftAt   DateTime? @map("left_at") @db.Timestamptz(6)
+
+  call Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+  @@unique([callId, userId])
+  @@index([userId])
+  @@map("call_participants")
 }
 
 /// Story 9.4 — in-app notification center. One row per (tenant, user, event)

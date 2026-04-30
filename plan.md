@@ -26,243 +26,265 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `12.6` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 8`
-**Title:** Video Calls — 1:1 + Group Mesh (≤4 participants, fully free, no SFU)
-**Description:** Add audio + video calling on top of existing chat conversations. DIRECT conversations get classic 1:1 P2P calls; GROUP conversations get full-mesh group calls capped at 4 concurrent participants (mesh's practical limit on typical home upload links). Pure WebRTC — signaling rides on the existing Socket.IO gateway, ICE uses Google's free public STUN servers, **no TURN, no SFU, no recording, no screen share, no LiveKit**. Zero infrastructure cost, zero new accounts, zero new env vars.
+**Jira ID:** `12.7` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 13`
+**Title:** Calls — Screen Share + Call History + Recording (client-side composite)
+**Description:** Three follow-up features layered on Story 12.6's WebRTC mesh:
+1. **Screen sharing** during a video call (replace camera with screen, swap back).
+2. **Call history** — persist every call in the DB and render an inline timeline entry in the conversation thread (Slack-style).
+3. **Recording** — initiator-only, client-side canvas composite + Web Audio mix → MediaRecorder → WebM file, downloaded locally and (if small enough) auto-attached to the conversation.
+All three reuse the existing call signaling gateway and add no new infrastructure beyond two DB tables.
 **Acceptance Criteria:**
-- AC1 — Given a DIRECT conversation, When user A clicks the call button, Then user B receives a full-screen incoming-call modal with ringtone + Accept/Decline; on Accept, both users see each other's video and hear each other's audio within ~3s on a normal home network.
-- AC2 — Given a GROUP conversation with ≤4 members, When members join the call, Then each sees one tile per remote participant + their own local Picture-in-Picture; a 5th invitee is rejected by the server with `CALL_FULL` (HTTP-equivalent over WS).
-- AC3 — Given any participant clicks Hangup or closes the tab, Then within 5s the other participants see them removed from the grid.
-- AC4 — Given a participant toggles mic-mute or camera-off, Then within 1s the other participants see the change reflected on that participant's tile (greyed video / mic-off icon).
+- AC1 — During a video call, a participant clicks the **Share screen** button → browser opens its native picker → on selection, all other participants see the screen share replace that participant's video tile within ~1s; clicking **Stop sharing** swaps the camera back.
+- AC2 — Every call (started, joined, left, ended) is persisted with timestamps. The conversation thread shows an inline "system row" per ended call: `📞 Voice call · 3:42 · 2 participants` (DM) / `📹 Video call · 5:08 · Alice, Bob, Carol` (group). Reload the page → the row is still there.
+- AC3 — The call initiator clicks **Record** → all participants see a "Recording" badge; on **Stop**, the recorder gets a `.webm` file downloaded automatically; if the file is ≤10MB it's also attached to the conversation as a chat message ("Recording · 1:24 · 4.2 MB"). Maximum recording length is 30 minutes (auto-stops to keep file size sane).
+- AC4 — Only the initiator can start/stop recording; non-initiators see the badge but no Record button.
 
 ---
 
 ## 2. Context Check
-- **Why mesh, not SFU.** With ≤4 participants every browser uploads ≤3 streams = manageable on a 5–10 Mbps upload link. The moment we want 5+ participants we'd need an SFU (LiveKit / mediasoup / Jitsi videobridge); the user has explicitly chosen to defer that until customer demand justifies running one. Mesh keeps the build entirely client-side: server is a dumb signaling relay, never sees media bytes. **Server enforces the cap of 4 on the `call:invite`/`call:join` paths.**
-- **Why no TURN.** TURN matters only when both peers are behind symmetric NATs / strict corporate firewalls. ~10–15% of real-world calls need it. We accept that those calls fail in this MVP — error toast says "Could not connect — try a different network." If usage data shows it's actually a problem, two follow-up paths: (a) install **coturn** on the existing API VPS (10 min config, $0), or (b) point at **Open Relay Project** (`openrelay.metered.ca` — free public TURN, no signup). Neither is in this story.
-- **Signaling rides on existing Socket.IO.** The chat gateway is already authenticated, tenant-scoped, and joins each socket to a per-user room. Reusing it for SDP/ICE relay means: no new auth surface, no new transport, no new env vars. We add a small set of `call:*` events on the same gateway. The relay logic checks: (1) sender is a member of the conversation the call belongs to, (2) target user is a current participant of the call. Anything else → silent drop + warn log.
-- **No DB changes — calls are ephemeral.** Adding a `Call` table buys nothing today (no UI consumes it; the chat thread is enough of a record). State lives in an **in-memory `Map<callId, CallState>`** on the API process, with TTL cleanup on socket-disconnect. If the API restarts, all in-flight calls die — acceptable for an MVP. Call history / missed-call notifications would be a future story (`Call` + `CallParticipant` tables + push notifications + a "Calls" tab). Out for this one.
-- **Server-side `CallState` shape:**
-  ```ts
-  type CallState = {
-    callId: string;          // uuid v4 minted by server on `call:invite`
-    tenantId: string;        // for cross-tenant isolation guard
-    conversationId: string;
-    mode: 'AUDIO' | 'VIDEO';
-    initiatorUserId: string;
-    participants: Map<string, { socketId: string; joinedAt: number; }>;
-    invitedAt: number;
-  };
+
+### 2.1 Three features, why bundle them.
+All three sit on top of the **same `useCall.ts` orchestrator + the same `call:state` broadcast pattern**. Doing them in three separate stories would mean three separate PRs touching the same files. Bundling lets a single migration carry the new tables and a single `call:state` payload extension carries `screenSharing` + `recording`.
+
+### 2.2 What exists going in.
+- **Story 12.6 shipped:** mesh WebRTC, Google STUN, in-memory `CallState` registry, 9 `call:*` events, `useCall` Zustand store, `CallView`/`ParticipantTile`/`IncomingCallModal`/`CallButton`, ringtone util.
+- **Story 12.5 shipped:** Cloudinary chat-attachment upload pipeline (`POST /chat/uploads`, `MAX_CHAT_ATTACHMENT_BYTES = 10MB`, `application/pdf` allowlist + image types). We extend the allowlist to include `video/webm` for recording uploads.
+- **Conversation + Message tables exist.** `Message` has the 6 attachment columns from 12.5; the recording can be attached to a normal Message row (no new "recording column").
+
+### 2.3 Screen share — the small one.
+- **API:** `navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })`. Returns a MediaStream with one video track (the screen) and zero or one audio tracks (system audio if the browser/user opts in).
+- **Swap mechanism:** for each `RTCPeerConnection`, find the video sender (`pc.getSenders().find(s => s.track?.kind === 'video')`) and call `sender.replaceTrack(screenTrack)`. No renegotiation needed (same track kind). On stop, replace back with the original camera track (held in store). System audio gets added as a parallel audio sender via `pc.addTrack(screenAudioTrack)` — DOES require renegotiation, so we trigger an offer→answer round on each peer pair when system audio is present.
+- **Auto-stop hook:** `screenTrack.onended = () => stopScreenShare()`. Browsers fire this when the user clicks the system "Stop sharing" overlay.
+- **VIDEO calls only.** AUDIO calls have no video sender; adding one mid-call is renegotiation-heavy and noise. Audio-only calls don't get the screen-share button — disabled with tooltip.
+- **One sharer at a time per call.** If user A is sharing and user B clicks Share, B's share goes through but A's keeps going (mesh allows multiple). UI shows the most recent sharer prominently. Trade-off: simpler than locking via the server. The norm in Zoom is one-at-a-time, but enforcing that means a server-side check + a "request to take over" UX. Out for this story.
+
+### 2.4 Call history — the persistence one.
+- **DB shape — new `Call` and `CallParticipant` tables:**
+  ```prisma
+  model Call {
+    id              String   @id @default(uuid()) @db.Uuid
+    tenantId        String   @map("tenant_id") @db.Uuid
+    conversationId  String   @map("conversation_id") @db.Uuid
+    mode            String   @db.VarChar(8)        // "AUDIO" | "VIDEO"
+    initiatorUserId String   @map("initiator_user_id") @db.Uuid
+    startedAt       DateTime @default(now()) @map("started_at") @db.Timestamptz(6)
+    endedAt         DateTime? @map("ended_at") @db.Timestamptz(6)
+    endedReason     String?  @map("ended_reason") @db.VarChar(40)
+
+    conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+    participants    CallParticipant[]
+
+    @@index([tenantId, conversationId, startedAt])
+    @@map("calls")
+  }
+  model CallParticipant {
+    id        String    @id @default(uuid()) @db.Uuid
+    callId    String    @map("call_id") @db.Uuid
+    userId    String    @map("user_id") @db.Uuid
+    name      String    @db.VarChar(120)
+    joinedAt  DateTime  @default(now()) @map("joined_at") @db.Timestamptz(6)
+    leftAt    DateTime? @map("left_at") @db.Timestamptz(6)
+
+    call      Call @relation(fields: [callId], references: [id], onDelete: Cascade)
+
+    @@unique([callId, userId])
+    @@index([userId])
+    @@map("call_participants")
+  }
   ```
-  Lookups are by `callId`. A garbage-collect tick every 30s drops calls older than 30 min (sanity floor).
-- **Event matrix (Socket.IO).** All events carry `callId`. Server validates membership + tenant on every relay.
-  | Event | Direction | Server action |
-  |---|---|---|
-  | `call:invite` `{ conversationId, mode }` | client → server | mint `callId`, register `CallState` with initiator only, broadcast `call:incoming` to **other** convo members' user-rooms; if `participants.length >= 4` (group already in call) → reply `call:rejected { reason: 'CALL_FULL' }` to initiator |
-  | `call:incoming` `{ callId, conversationId, mode, fromUserId, fromName }` | server → invitee | client opens IncomingCallModal |
-  | `call:accept` `{ callId }` | invitee → server | add invitee to participants; emit `call:participants` to everyone in the call (the new joiner triggers each existing participant to send them an offer) |
-  | `call:reject` `{ callId, reason? }` | invitee → server | drop invitee; if no participants left other than initiator, emit `call:ended` to initiator |
-  | `call:cancel` `{ callId }` | initiator → server | end the call before answer; emit `call:ended` to all invitees |
-  | `call:join` `{ callId }` | client → server | for "join in-progress group call" UX (later); enforce ≤4 cap |
-  | `call:leave` `{ callId }` | client → server | remove from participants; emit `call:participant-left` to others; if 0 participants left, drop the CallState |
-  | `call:participants` `{ callId, userIds[] }` | server → all participants | full roster snapshot whenever it changes |
-  | `call:offer` `{ callId, toUserId, sdp }` | client → server → target | relay verbatim only if both sender and target are participants of `callId` |
-  | `call:answer` `{ callId, toUserId, sdp }` | same | same |
-  | `call:ice` `{ callId, toUserId, candidate }` | same | same |
-  | `call:state` `{ callId, audio, video }` | client → server → all peers | broadcast mute / camera-off state for UI |
-  | `call:ended` `{ callId, reason? }` | server → all participants | terminal — clients tear down PCs and close UI |
-  - **Disconnect cleanup**: when a socket disconnects, the gateway iterates `CallState`s the user is in and emits `call:participant-left` for each; if the call empties, it's dropped.
-- **Mesh peer-pair offer/answer protocol.**
-  - When a new participant joins (server emits updated `call:participants` roster), each **existing** participant initiates `call:offer` toward the new joiner. The joiner responds with `call:answer`. ICE candidates trickle in both directions via `call:ice`. **Server is a pure relay — never inspects SDP.**
-  - Avoids the "glare" problem (both sides offering simultaneously) by making the rule deterministic: existing participants offer, new joiners answer. Server's roster ordering is the source of truth.
-- **Free STUN.** ICE config:
-  ```ts
-  const RTC_CONFIG: RTCConfiguration = {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-    ],
-  };
-  ```
-  Hardcoded constant on the FE. No env var, no key, no rate limit (Google's been running these since 2010). Future TURN can be added by extending this array.
-- **Permissions UX.** First call attempt fires `getUserMedia({ audio: true, video: mode === 'VIDEO' })`. Browsers gate on a permission prompt. Failures we handle:
-  - `NotAllowedError` (user clicked Deny) → toast "Camera/mic access denied. Update site permissions and try again." + close call view.
-  - `NotFoundError` (no device) → toast "No camera or microphone found."
-  - `NotReadableError` (device in use by another app) → toast "Camera or mic is in use by another app."
-  - Generic → toast with the error message.
-- **Ringtone.** Reuse the existing `playMessageChime()` infra — duplicate-and-tweak into `playRingtone()` that loops a 1.5s two-tone WAV until accept/decline/timeout (45s). Same base64 data-URI approach, no new asset. Also the existing user-gesture unlock in `sound.ts` covers this (page is already unlocked by the time someone clicks the call button).
-- **Group-cap enforcement on the FE too (defense in depth).** The `CallButton` reads `conversation.members.length`; for GROUP convos with >4 members the button is disabled with tooltip "Group calls are limited to 4 participants in this build". Server still enforces — FE check is a UX nicety.
-- **Z-index / layout strategy for the call UI.**
-  - `IncomingCallModal` — fixed `inset-0`, `z-50`, dark backdrop, centered card. Renders at the app shell level (mounted from `RequireAuth`, fed by a tiny `useIncomingCallStore` — Zustand singleton like `useChatSocket`). Means an incoming call is visible from *any* page, not just `/messages/*`.
-  - `CallView` — fixed `inset-0`, `z-40`, full-screen black background. Participant grid auto-lays-out 1×1 (1 remote), 2×1 (2 remotes), 2×2 (3 remotes). Local stream is a 200×150 PiP in the bottom-right. Controls bar at the bottom: mic toggle, cam toggle, hangup (red).
-  - The chat header gets a small `CallButton` (camera-icon, brand color). Clicking opens the call modal directly (no confirm), starts the local stream, and emits `call:invite`.
-- **Mute / camera-off semantics.** Toggling mic mutes the local `MediaStreamTrack` (`track.enabled = false`) on every existing PC's sender — no renegotiation needed. Camera off uses `replaceTrack(null)` on the video sender (so remote sees a frozen black frame instead of the last frame). Local UI shows the icons toggled. We also emit `call:state` so remotes can render the mute icon on the participant tile (a cleaner UX than relying on "is the audio level zero").
-- **Audio-only calls** (`mode: 'AUDIO'`). Same protocol; `getUserMedia({ video: false })`. UI shows avatars instead of video tiles. Saves bandwidth and is the polite default for desks-with-no-camera. Composer gets two buttons: phone icon + camera icon, side by side.
-- **Out of scope (must be explicit — story is already 8 SP):**
-  - **TURN server** (coturn or Open Relay) — accept the 10–15% strict-NAT failure rate; document in §7.
-  - **SFU / LiveKit / mediasoup** — only needed for 5+ participants, deferred until product demand.
-  - **Call history persistence** — no `Call` / `CallParticipant` tables. Future story.
-  - **Missed-call notifications** — when invitee is offline, the call simply rings and times out at 45s. No "you missed a call from X" entry in the chat thread (yet).
-  - **Browser push notifications** for calls when tab is backgrounded — title-flash + favicon-bump only.
-  - **Recording** — would need server-side stream capture (which means an SFU or a recording bot peer). Multi-week build.
-  - **Screen sharing** — `getDisplayMedia` works in browsers but adds a whole UI surface (which screen, system audio toggle, share-only-window vs full-screen). Future story.
-  - **Background blur / virtual backgrounds** — needs MediaPipe / TensorFlow.js, large bundle. Future polish.
-  - **Speaker view vs gallery toggle** — gallery only.
-  - **Reactions during call (emoji react)** — future polish.
-  - **Mobile responsive optimization** — works on mobile browsers (WebRTC is universal) but the controls bar is desktop-first; no specific mobile pass.
-  - **Renegotiation for adding mid-call screen share** — out (no screen share).
-  - **Call quality stats overlay** — future debug story.
-  - **Bandwidth-adaptive simulcast** — only an SFU can do that. Not applicable to mesh.
-  - **End-to-end encryption beyond browser default DTLS-SRTP** — DTLS-SRTP is already E2E between peers in mesh; no extra layer needed (and an SFU would be the only reason to add insertable streams).
-  - **Per-tenant call billing / usage logs.** No DB rows = no usage logs. When we do add the Call table, billing telemetry comes free.
+  - `mode` is a `VarChar(8)` not a Prisma enum to avoid the migration churn of adding an enum (existing convo type enum is plenty). String comparison works fine in queries.
+  - `name` is denormalized on `CallParticipant` so the call-row UI can render names without a join to `users` (which gets ugly for soft-deleted accounts).
+- **BE — gateway integration.** The gateway today maintains in-memory `CallState`. We add async DB persistence as a side effect of:
+  - `createCall` → `INSERT INTO calls + INSERT INTO call_participants(initiator)`
+  - `addParticipant` (on `call:accept`) → `INSERT INTO call_participants` (or `UPDATE leftAt = NULL` on rejoin)
+  - `removeParticipant` (on `call:leave` / disconnect) → `UPDATE leftAt = now()`
+  - `endCall` (on cancel, all-left, server cleanup) → `UPDATE endedAt = now(), endedReason = ...`
+  - **All wrapped in `try/catch` so DB failures DON'T break the in-flight call** — the call is the user-facing thing; persistence is for history. Log warn on failure.
+- **REST — `GET /chat/conversations/:id/calls`.** Returns calls in the convo, ordered by `startedAt desc`, paginated (default 50). Reuses the existing tenant-scoping middleware. No POST endpoint — calls are created via the gateway.
+- **FE — render in the message thread.** Mix calls into the timeline. `MessageThread` already fetches messages via `useChatMessages(conversationId)`. We add a parallel `useChatCalls(conversationId)` and merge by timestamp. Each call renders as a **`CallTimelineRow`** — a compact row with icon + mode + duration + participants + (for ended-by-decline) "Missed" tag.
+- **Live updates.** When a call ends, server emits `call:ended` (already does). FE invalidates `['chat', 'calls', conversationId]` so the thread shows the new entry without refresh. The same applies on `call:participant-left`.
+- **Out of scope:** "Calls" tab in the sidebar (global call log across all convos). The inline-row UX is enough; a dedicated tab is its own polish story.
+
+### 2.5 Recording — the risky one.
+- **Approach: client-side canvas composite, initiator-only.** A hidden `<canvas>` of fixed dimensions (1280×720) is painted via `requestAnimationFrame` with all participant video tiles in a grid. Audio mixing via Web Audio API: `MediaStreamAudioSourceNode` for each peer's MediaStream + the local stream, all routed into a `MediaStreamAudioDestinationNode`. The combined `canvas.captureStream()` (video) + audio destination's stream → final MediaStream → `MediaRecorder({ mimeType: 'video/webm;codecs=vp9,opus' })`. On stop: collected `Blob` with `type: 'video/webm'`.
+- **Why initiator-only.** If every participant could record, you'd get N copies of the same call (storage waste) and a permission dance ("Alice is recording — does Bob consent?" each time). Restricting to the initiator avoids the consent UX at MVP cost. Future polish: any participant can request, server approves only after all-consent.
+- **Why client-side, not server.** Mesh: the server never sees media. To record server-side we'd need a "recorder peer" (headless Chromium joining as a participant) — multi-week build. Client-side keeps this story under 13 SP.
+- **Browser support.** `MediaRecorder` + `canvas.captureStream` work on Chrome/Edge/Firefox/Safari 14.1+ (webm with VP9+Opus on Chromium/Firefox; Safari prefers H.264+AAC in MP4). We'll use `mimeType` with a fallback chain: `video/webm;codecs=vp9,opus` → `video/webm;codecs=vp8,opus` → `video/mp4` → unsupported toast.
+- **Length cap = 30 minutes.** Auto-stop at the cap so files don't exceed 1.5–2 GB. Most mesh calls won't hit this.
+- **Output flow:**
+  1. `MediaRecorder` accumulates chunks every 1s (`timeslice: 1000`).
+  2. On stop, concat chunks into a single `Blob`.
+  3. **Always download to user's Downloads** via `URL.createObjectURL(blob)` + `<a download>` — guaranteed local copy.
+  4. **If `blob.size <= MAX_CHAT_ATTACHMENT_BYTES (10MB)`:** also upload via the existing `POST /chat/uploads` pipeline (we extend `ALLOWED_CHAT_ATTACHMENT_MIME` to include `video/webm` and `video/mp4`) → on success, `POST /chat/conversations/:id/messages` with the attachment fields → recording shows up as a chat message with an inline `<video controls>` player. Body: `"Recording · 1:24"` (mm:ss).
+  5. **If too large:** toast "Recording saved to Downloads (too large to attach to chat)".
+- **All participants see a `recording: true` indicator.** Done by extending the existing `call:state` payload with a `recording: boolean` field. The recorder broadcasts on start/stop. UI shows a red "REC" badge on the CallView header.
+- **Server-side gate.** The gateway only accepts `call:recording-start` / `call:recording-stop` from the initiator. (Client-side `RecordButton` is also gated, but server is the source of truth.)
+- **Out of scope:**
+  - **Per-participant consent flow** — single-user start/stop only, no opt-in modal for non-initiators.
+  - **Recording resumed across reconnects** — if the recorder's tab refreshes, the recording is lost (the WebM in-progress file is gone). Acceptable.
+  - **Audio-only call recording** — same approach but skips canvas, just MediaRecorder of the audio destination stream. Plumbed but not the focus.
+  - **Server-side recording / SFU recorder** — requires Puppeteer or a real SFU. Future story.
+  - **Transcription** — out.
+  - **Recording playback inside CallView** — the recording is delivered as a chat-message `<video>` after the call. Users replay via the message thread.
+
+### 2.6 Risks called out in advance.
+- **Screen share + system audio renegotiation** is the trickiest WebRTC bit. If the renegotiation race-conditions (both sides re-offering at once), peers may stick at "have-local-offer". Test on 3-peer group calls.
+- **Recording with N>2 peers** stresses the canvas paint loop on slower machines. We'll pin canvas dimensions to 1280×720 and tile counts up to 4; tile size shrinks as N grows.
+- **Cloudinary `raw` vs `video` resource type** for webm. Cloudinary treats `.webm` as `video` resource_type for transformation/playback. Storage is the same. Verify with a small test upload before shipping.
+- **DB persistence races with rapid disconnects** (e.g., a participant closes their tab during the gateway disconnect handler's await). Use `try/catch` + log warn; don't propagate.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | **none** (calls are ephemeral; no schema change) |
-| API (new) | `apps/api/src/shared/chat/calls.ts` (in-memory `CallState` registry + helper functions: `createCall`, `addParticipant`, `removeParticipant`, `endCall`, `getCall`, `getCallsByUser`) |
-| API (modify) | `apps/api/src/shared/chat/gateway.ts` (register `call:*` event handlers; on socket-disconnect iterate calls and clean up) · `apps/api/src/shared/chat/types.ts` *(if exists)* — types for the new event payloads, or inline in the gateway |
-| Shared types | `packages/shared-types/src/chat.ts` (export `CallEventName` union, `CallInvitePayload`, `CallIncomingPayload`, `CallParticipantsPayload`, `CallOfferPayload`, `CallAnswerPayload`, `CallIcePayload`, `CallStatePayload`, `CallEndedPayload`; `CALL_EVENTS` const; `CallMode = 'AUDIO' \| 'VIDEO'`) |
-| API tests | `apps/api/src/shared/chat/gateway-calls.test.ts` (~10 cases — see §4) |
-| FE (new) | `apps/web/src/features/chat/socket/useCall.ts` (the heart of the FE — manages local state, RTCPeerConnections per peer, signaling, mute/cam toggles) · `apps/web/src/features/chat/socket/useIncomingCallStore.ts` (Zustand singleton — receives `call:incoming` and stores the pending invite so the modal can render from any page) · `apps/web/src/features/chat/components/IncomingCallModal.tsx` · `apps/web/src/features/chat/components/CallView.tsx` (full-screen overlay + participant grid + controls) · `apps/web/src/features/chat/components/ParticipantTile.tsx` (one tile — `<video ref autoPlay playsInline>` + name + mute icon overlay) · `apps/web/src/features/chat/components/CallButton.tsx` (camera + phone icon-buttons in chat header) · `apps/web/src/features/chat/utils/ringtone.ts` (loops a base64 WAV on a single Audio element) · `apps/web/src/features/chat/utils/rtc.ts` (`RTC_CONFIG` constant + small helpers like `applyMuteState`, `attachLocalStream`) |
-| FE (modify) | `apps/web/src/features/chat/pages/MessagesPage.tsx` (add `<CallButton>` in the header next to the bell) · `apps/web/src/app/RequireAuth.tsx` (mount `<IncomingCallModal>` + `<CallView>` so they're visible app-wide; subscribe `useIncomingCallStore` to socket) · `apps/web/src/features/chat/socket/useChatSocket.ts` (no behavior change — the new `call:*` events use the existing `on()` / `emit()` API) |
-| FE tests | none new — WebRTC interaction is too browser-API-heavy for vitest+jsdom; verified via manual checks per §5 |
-| Postman | EPIC 12 — no REST endpoints added; `WS Events` doc note in the collection root describing the `call:*` events and their payloads |
-| Docs | `user_manual.html` — add a "Voice & Video Calls" sub-entry under "Communication (chat)" with how to start/answer/leave a call + the 4-participant cap |
+| DB | `packages/db/prisma/schema.prisma` (+ `Call` + `CallParticipant` models, + `calls Call[]` relation on `Conversation`) · `packages/db/prisma/migrations/<ts>_call_history/migration.sql` |
+| API (modify) | `apps/api/src/shared/chat/calls.ts` (no behavior change — exposed types only used elsewhere) · `apps/api/src/shared/chat/gateway.ts` (persist on createCall/addParticipant/removeParticipant/endCall; new `call:recording-start` + `call:recording-stop` handlers; relay `screenSharing` + `recording` flags through `call:state`) · `apps/api/src/shared/chat/calls-history.ts` (NEW — DB persistence helpers, isolated from gateway) · `apps/api/src/modules/chat/calls-history.service.ts` + `controller.ts` + `routes.ts` (NEW — `GET /chat/conversations/:id/calls`) · `apps/api/src/modules/chat/routes.ts` (mount the new sub-router) · `apps/api/src/shared/upload.ts` (extend `ALLOWED_CHAT_ATTACHMENT_MIME` with `video/webm` + `video/mp4`) · `apps/api/src/shared/storage/FileStorage.ts` (`resource_type: video` for `video/*` mime types) |
+| Shared types | `packages/shared-types/src/chat.ts` (extend `CallStatePayload` with `screenSharing?: boolean` + `recording?: boolean`; add `CALL_EVENTS.RECORDING_START` / `.RECORDING_STOP`; add `CallHistoryEntry` + `CallHistoryParticipant` types) |
+| API tests | `apps/api/src/shared/chat/gateway-calls.test.ts` (extend with: recording start/stop only-initiator gate; DB rows after createCall/leave/end) · `apps/api/src/modules/chat/calls-history.test.ts` (NEW — 4 cases: list returns calls in convo, paginated, ordered desc; ended_at populated; participant leftAt updated; cross-tenant isolation) |
+| FE (modify) | `apps/web/src/features/chat/socket/useCall.ts` (add `screenStream` + `isRecording` state; `startScreenShare`, `stopScreenShare`, `startRecording`, `stopRecording` actions; `screenSharing`/`recording` propagated through `call:state`) · `apps/web/src/features/chat/components/CallView.tsx` (Share + Record buttons in controls bar; "REC" badge in header) · `apps/web/src/features/chat/components/ParticipantTile.tsx` (badge when peer is sharing screen) · `apps/web/src/features/chat/components/MessageThread.tsx` (merge call rows into timeline) |
+| FE (new) | `apps/web/src/features/chat/components/CallTimelineRow.tsx` (system-message-style row: icon + mode + duration + participants) · `apps/web/src/features/chat/api/useChatCalls.ts` (`useQuery(['chat','calls', conversationId])`) · `apps/web/src/features/chat/utils/recorder.ts` (canvas composite + WebAudio mix + MediaRecorder; pure utilities — no React) |
+| Postman | EPIC 12 — new `GET Calls in conversation` entry; doc on the new `call:recording-start` / `call:recording-stop` WS events |
+| Docs | `user_manual.html` — extend "Voice & video calls" section with: starting screen share, viewing call history in the thread, recording (initiator-only, 30-min cap, auto-attach if ≤10MB) |
 
 ## 4. Implementation Steps
 
-**BE — call registry (`shared/chat/calls.ts`):**
-1. Module-level `Map<string, CallState>` keyed by `callId`. Plus a reverse index `Map<string, Set<string>>` (userId → set of callIds) so disconnect cleanup is O(1) per user.
-2. **`createCall(opts)`** — validates `tenantId` + `conversationId` + `initiatorUserId`; mints `callId = randomUUID()`; registers the state with the initiator as the only participant; returns `CallState`.
-3. **`addParticipant(callId, userId, socketId)`** — refuses if already 4 participants (returns `{ ok: false, reason: 'CALL_FULL' }`); otherwise adds, returns the updated roster.
-4. **`removeParticipant(callId, userId)`** — removes; if 0 participants left, drops the state and returns `{ ended: true }`.
-5. **`endCall(callId)`** — drops the state and returns the participant list at-end (so the gateway can emit `call:ended` to everyone).
-6. **30-second GC tick** — `setInterval` removes calls older than 30 minutes (paranoia floor against leaks).
+### 4.1 DB
+1. Add `Call` + `CallParticipant` models per §2.4.
+2. Generate migration `<ts>_call_history` — two `CREATE TABLE`s with indexes; add the back-relation on `Conversation` (`calls Call[]`).
+3. Run `prisma generate` + apply locally.
 
-**BE — gateway wiring (`shared/chat/gateway.ts`):**
-1. **`socket.on('call:invite', ...)`** — Zod-parse payload; verify the user is a member of `conversationId`; if conv is GROUP and `members.length > 4` → reply `call:rejected { reason: 'GROUP_TOO_LARGE' }`; else `createCall`, then emit `call:incoming` to every other member's user-room.
-2. **`socket.on('call:accept', ...)`** — `addParticipant`; if `CALL_FULL` reply with `call:rejected`; else emit `call:participants` (full roster) to everyone in the call. Each existing participant's client uses this signal to start the offer→answer flow toward the new joiner.
-3. **`socket.on('call:reject', ...)`** — `removeParticipant` (well, the invitee was never in `participants` until they accepted — but the call may need to end if no one accepts and the initiator hangs up); emit `call:ended` to all addressed.
-4. **`socket.on('call:cancel', ...)`** — initiator-only; `endCall` + emit `call:ended` to all invitees.
-5. **`socket.on('call:leave', ...)`** — `removeParticipant`; emit `call:participants` to remaining; if empty, drop.
-6. **`socket.on('call:offer'/'call:answer'/'call:ice', ...)`** — relay to `toUserId`'s socket(s) **only if** both sender + target are in the call's participants. Otherwise silent-drop + warn-log.
-7. **`socket.on('call:state', ...)`** — broadcast to everyone else in the call.
-8. **On `disconnect`** — for each `callId` in the user's reverse-index set, `removeParticipant`; emit `call:participant-left` to others; if call ends, emit `call:ended`.
-
-**Tests (`gateway-calls.test.ts`, ~10 cases):**
-1. `call:invite` for DIRECT → other member receives `call:incoming` with same `callId`.
-2. `call:invite` for GROUP with 5+ members → initiator receives `call:rejected { reason: 'GROUP_TOO_LARGE' }`.
-3. `call:accept` adds the invitee to participants and broadcasts updated `call:participants` to everyone in the call.
-4. 5th `call:accept` on a 4-participant group call → `call:rejected { reason: 'CALL_FULL' }`.
-5. `call:offer` from a non-participant → silent drop; target receives nothing.
-6. `call:offer` from a participant to a non-participant target → silent drop.
-7. `call:offer` from one participant to another → target receives the relayed `call:offer` verbatim.
-8. `call:cancel` by initiator → all invitees receive `call:ended`.
-9. `call:leave` by last participant → call state is dropped; subsequent `call:offer` referencing that `callId` is silent-dropped.
-10. Socket-disconnect of a participant → others receive `call:participant-left`; if it was the last, the call ends.
-
-**FE — RTC config + helpers (`utils/rtc.ts`):**
-1. Export `RTC_CONFIG` with the two Google STUN URLs.
-2. `applyMuteState(pc, audio, video)` — flips `track.enabled` on the local audio track + uses `replaceTrack(null)` for video off.
-3. `attachLocalStream(pc, stream)` — adds all tracks to the peer connection.
-
-**FE — `useCall.ts` (Zustand singleton):**
-1. State shape:
+### 4.2 BE — call-history persistence (`shared/chat/calls-history.ts`)
+1. Export async helpers — each wrapped in `try/catch` returning a result discriminator:
    ```ts
-   type CallStore = {
-     state: 'idle' | 'inviting' | 'in-call' | 'ended';
-     callId: string | null;
-     conversationId: string | null;
-     mode: 'AUDIO' | 'VIDEO';
-     localStream: MediaStream | null;
-     localAudio: boolean;       // mic on?
-     localVideo: boolean;       // cam on?
-     peers: Map<userId, { pc: RTCPeerConnection; remoteStream: MediaStream; audio: boolean; video: boolean; name: string; }>;
-     // actions
-     start(conversationId, mode): Promise<void>;
-     accept(callId, conversationId, mode, fromUserId): Promise<void>;
-     hangup(): void;
-     toggleAudio(): void;
-     toggleVideo(): void;
-     // internal
-     _onParticipants(userIds: string[]): void;
-     _onOffer(fromUserId, sdp): Promise<void>;
-     _onAnswer(fromUserId, sdp): Promise<void>;
-     _onIce(fromUserId, candidate): Promise<void>;
-     _onParticipantLeft(userId: string): void;
-     _onCallEnded(): void;
+   export async function persistCallStarted(state: CallState): Promise<void> {...}
+   export async function persistParticipantJoined(callId, p): Promise<void> {...}
+   export async function persistParticipantLeft(callId, userId): Promise<void> {...}
+   export async function persistCallEnded(callId, reason?): Promise<void> {...}
+   ```
+2. Each uses `rawPrisma()` (not tenant-scoped — tenancy is enforced upstream by the gateway's auth + membership check).
+
+### 4.3 BE — gateway hooks (`shared/chat/gateway.ts`)
+1. After `createCall(...)` returns the new state → `void persistCallStarted(state).catch(err => logger.warn({err}, 'calls: persist start failed'))`.
+2. After `addParticipant(...)` ok → `void persistParticipantJoined(...)`.
+3. After `removeParticipant(...)` (in both `call:leave` handler and `disconnect` handler) → `void persistParticipantLeft(...)`. If `result.ended` → also `void persistCallEnded(callId)`.
+4. After `endCall(...)` (in `call:cancel`, DIRECT-reject path) → `void persistCallEnded(callId, reason)`.
+5. New `socket.on("call:recording-start", ...)`:
+   - Zod parse `{ callId }`
+   - Verify caller is `state.initiatorUserId`. Reject silently otherwise (warn log).
+   - Broadcast `call:state { recording: true, fromUserId: caller }` to all participants.
+6. New `socket.on("call:recording-stop", ...)`:
+   - Same gate; broadcast `call:state { recording: false }`.
+7. Extend `callStateSchema` to include optional `screenSharing` + `recording` booleans.
+
+### 4.4 BE — REST (`modules/chat/calls-history`)
+1. **Service:**
+   ```ts
+   export async function listCallsInConversation(ctx: Ctx, conversationId: string, page = 1, limit = 50) {
+     // Verify membership (re-use existing helper).
+     await loadConversationOrThrow(ctx, conversationId);
+     const rows = await prisma().call.findMany({
+       where: { tenantId: ctx.tenantId, conversationId },
+       include: { participants: { select: { userId: true, name: true, joinedAt: true, leftAt: true } } },
+       orderBy: { startedAt: 'desc' },
+       skip: (page - 1) * limit,
+       take: limit,
+     });
+     return rows.map(toCallHistoryDto);
    }
    ```
-2. `start()` — `getUserMedia` → emit `call:invite` → state = `inviting` → wait for `call:participants` (i.e., someone accepted).
-3. `accept()` — `getUserMedia` → emit `call:accept` → state = `in-call`. The server's `call:participants` broadcast triggers the existing participants to send offers; we wait for them.
-4. **Offer/answer flow** — on `call:participants`, for each new userId we don't have a PC for: if `userId < me.id` lexicographically, **wait** for them to offer; else **we** offer first. Actually simpler rule (deterministic, avoids glare): **existing participants offer to new joiners**. The new joiner waits and answers.
-   - `existingParticipantOffersTo(userId)` — `new RTCPeerConnection(RTC_CONFIG)` → attach local tracks → `pc.createOffer()` → `setLocalDescription` → emit `call:offer { toUserId, sdp }`.
-   - `_onOffer({ fromUserId, sdp })` — create PC if absent → `setRemoteDescription` → `createAnswer` → `setLocalDescription` → emit `call:answer { toUserId: fromUserId, sdp }`.
-5. **ICE trickle** — `pc.onicecandidate` emits `call:ice`. `_onIce` calls `pc.addIceCandidate`.
-6. **Remote stream rendering** — `pc.ontrack` event sets `peers.get(userId).remoteStream = ev.streams[0]`; `<ParticipantTile>` binds the `<video>` element's `srcObject` via a ref effect.
-7. `hangup()` — emit `call:leave` → close all PCs → stop local tracks → state = `ended` → reset.
-8. `_onCallEnded()` — same teardown (initiated by server).
-9. Module-level subscription to `useChatSocket.on('call:*')` — registered once when the store initializes (StrictMode-safe, same pattern as the chat socket binding).
+2. **Controller + routes:** `GET /chat/conversations/:id/calls?page=&limit=`. Standard envelope `{ rows, meta }`.
 
-**FE — incoming call (`useIncomingCallStore.ts` + `IncomingCallModal.tsx`):**
-1. **Store** — `{ pending: { callId, conversationId, mode, fromUserId, fromName } | null; setPending; clear; }`. Subscribed at module-level to `call:incoming`. Plays ringtone on set, stops on clear. Auto-clears after 45s if no action.
-2. **Modal** — fixed full-screen card. Avatar + caller name + "Incoming video/voice call". Two buttons: green Accept (calls `useCall.accept(...)` then `clear()`) and red Decline (emits `call:reject` then `clear()`).
+### 4.5 BE — upload mime extension
+1. `ALLOWED_CHAT_ATTACHMENT_MIME` += `'video/webm', 'video/mp4'`.
+2. `CloudinaryStorage.uploadChatAttachment` → if `mimeType.startsWith('video/')` use `resource_type: 'video'`. Returns `width`/`height` from Cloudinary's video metadata when available (else null).
 
-**FE — call view (`CallView.tsx` + `ParticipantTile.tsx`):**
-1. **CallView** subscribes to `useCall`. Renders only when `state === 'in-call'`. Full-screen black backdrop, participant tiles in a CSS grid (`grid-cols-1` for 1, `grid-cols-2` for 2–4), local PiP in the corner, controls bar at the bottom.
-2. **Controls bar** — three icon-buttons (mic, cam, hangup). Hangup is red (`bg-rose-600`).
-3. **ParticipantTile** — `<video ref autoPlay playsInline />` bound to `peer.remoteStream` via `useEffect(() => { ref.current.srcObject = stream; }, [stream])`. Mute icon overlay when `peer.audio === false`. Greyed avatar fallback when `peer.video === false`.
+### 4.6 BE — tests
+1. Extend `gateway-calls.test.ts`:
+   - Recording start by non-initiator → no broadcast.
+   - Recording start by initiator → all participants receive `call:state { recording: true }`.
+2. New `calls-history.test.ts`:
+   - Start a call via `call:invite` + `call:accept` → `GET /chat/conversations/:id/calls` returns one row with `endedAt: null`, both participants present.
+   - End the call via `call:cancel` → `endedAt` populated.
+   - User from a different tenant → 404 (membership enforced).
+   - Pagination: 60 calls, page 1 returns 50, page 2 returns 10.
 
-**FE — call button (`CallButton.tsx` + `MessagesPage.tsx`):**
-1. **CallButton** — two icon buttons (phone, camera). Disabled when:
-   - active call already running (`useCall.state !== 'idle'`)
-   - GROUP conversation with >4 members (`disabled` + tooltip "Limited to 4 participants in group calls")
-2. Clicking starts the call (`useCall.start(conversationId, mode)`).
+### 4.7 FE — useCall extensions (`socket/useCall.ts`)
+1. Add to store: `screenStream: MediaStream | null`, `originalCameraTrack: MediaStreamTrack | null`, `isRecording: boolean`, `recordingPeerNames: { userId: string; name: string }[]` (track who else is recording).
+2. **`startScreenShare()`:**
+   - `navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })`.
+   - For each peer's PC: find the video sender, capture the current track as `originalCameraTrack` (only on the first peer; same track is shared across senders since one local stream).
+   - `sender.replaceTrack(screenVideoTrack)` for each peer.
+   - If screen has an audio track: `pc.addTrack(screenAudioTrack)` per peer + `await renegotiate(pc)` (createOffer → setLocalDescription → emit `call:offer`).
+   - Set `screenStream`; emit `call:state { ..., screenSharing: true }`.
+   - Listen `screenVideoTrack.onended = () => stopScreenShare()`.
+3. **`stopScreenShare()`:** reverse — replace each peer's video sender's track with `originalCameraTrack`; remove the screen audio sender if added; stop the screenStream tracks; set `screenStream: null`; emit `call:state { ..., screenSharing: false }`.
+4. **`startRecording()`** (calls `recorder.ts`'s `RecordingSession.start()` — see 4.9). Emits `call:recording-start`. Sets `isRecording: true`.
+5. **`stopRecording()`** — calls session's `.stop()` → returns Blob; emits `call:recording-stop`; downloads + optionally uploads.
+6. Update `_onRemoteState` handler to reflect `screenSharing` / `recording` flags on the per-peer entry.
 
-**FE — RequireAuth wiring (`RequireAuth.tsx`):**
-1. Import `useIncomingCallStore` (module-side-effect wires the listener) just like `useChatSocket`.
-2. Render `<IncomingCallModal />` and `<CallView />` once at the app shell level (visible app-wide).
+### 4.8 FE — recorder util (`utils/recorder.ts`)
+```ts
+export interface RecordingSession {
+  start(): void;
+  stop(): Promise<Blob>;
+  isRecording: () => boolean;
+}
+export function createRecordingSession(opts: {
+  width: number; height: number;
+  getPeers: () => { userId: string; remoteStream: MediaStream; name: string }[];
+  localStream: MediaStream;
+  maxDurationMs: number;
+}): RecordingSession;
+```
+- Internally creates an offscreen `<canvas>` + RAF loop painting peers in a tiled grid (1×1, 2×1, 2×2 based on count) + `<video>` elements wired to each remote MediaStream as paint sources.
+- WebAudio: `AudioContext` → mix all peer streams + local mic into a `MediaStreamAudioDestinationNode`. Local track must NOT be played back to speakers (echo) — we use a dedicated AudioContext that doesn't connect to `destination`, only to the recording output.
+- `MediaRecorder` chained with `mimeType` fallback. Emits `dataavailable` chunks every 1s.
+- `stop()` resolves with concat'd Blob.
+- Auto-stop at `maxDurationMs`.
 
-**FE — ringtone (`utils/ringtone.ts`):**
-1. Reuse the base64 WAV trick from `sound.ts`: synthesize a 1.5s two-tone (B♭ → F) tune once at module-load, store in a `<audio loop>` element.
-2. Export `playRingtone()` and `stopRingtone()`.
-3. Volume capped at 0.6.
+### 4.9 FE — UI
+1. **`CallView.tsx`:** add two new buttons in the controls bar — Share (Monitor icon) + Record (Circle icon, red when active). Show "REC" badge in the header when `isRecording`. Show "Screen sharing" pill when any peer is sharing.
+2. **`ParticipantTile.tsx`:** if peer's `screenSharing` is true, replace tile content with a `<video>` of the peer's stream (their video sender now carries the screen) + a corner pill "Sharing screen".
+3. **`CallTimelineRow.tsx`:** centered horizontal row with icon (`Phone` for AUDIO, `Video` for VIDEO), title (`Voice call` / `Video call`), duration (`mm:ss`), participants (`Alice, Bob, Carol`), tone color: brand for completed, slate for missed.
+4. **`MessageThread.tsx`:** merge `messages` and `calls` arrays by timestamp → render `<MessageBubble>` or `<CallTimelineRow>` per row.
 
-**Docs (`user_manual.html`):**
-1. Add a sub-entry under "Communication (chat)" → "Voice & Video Calls" with: starting a call (camera/phone button), answering an incoming call, ending a call, the 4-participant cap on groups, the "may not work on strict corporate networks" note (TURN-less limitation).
+### 4.10 FE — `useChatCalls.ts`
+Standard `useQuery(['chat','calls', conversationId])` → `GET /chat/conversations/:id/calls` → returns `CallHistoryEntry[]`. Invalidate on `call:ended` socket event (subscribed via the existing `useChatSocket.on()` plumbing).
+
+### 4.11 Docs
+Extend the existing `#chat-calls` section in `user_manual.html` with three sub-sections:
+- **Sharing your screen** — click the monitor icon during a video call → pick window/screen → others see it; click again to stop.
+- **Call history** — every call leaves a row in the conversation timeline showing duration + participants.
+- **Recording** — initiator clicks Record (red dot); all participants see "REC" badge; click again to stop; file downloads to your computer; if it's small enough (≤10MB / about 90 seconds at default quality) it's also auto-attached to the conversation as a video message.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — DIRECT 1:1 video call works end-to-end | Manual: User A on Chrome, User B on Edge (same network or two browsers same machine). A clicks the video-call button on a DIRECT conv; B sees the IncomingCallModal + ringtone; B clicks Accept; both see each other's video and hear each other's audio within ~3s. Hangup from either side closes the call cleanly on both. |
-| 2 — GROUP up to 4, 5th rejected | `gateway-calls.test.ts → "5th call:accept on a 4-participant group call → CALL_FULL"`. Manual: a GROUP convo with 5 members; 4 join the call; the 5th's accept is rejected with a toast "Call is full"; FE button is disabled with tooltip when the conversation already has >4 members in the *room* (server is the source of truth). |
-| 3 — Hangup / disconnect within 5s | `gateway-calls.test.ts → "Socket-disconnect of a participant → others receive call:participant-left"`. Manual: in a 3-way call, kill one tab; within ~3s the other two see that participant's tile vanish + roster shrink. |
-| 4 — Mute / cam-off propagates within 1s | Manual: in a 2-way call, toggle mute → other party's tile shows the mute icon within a frame; toggle cam-off → other party's tile shows greyed avatar (last frame is replaced with `null` track). |
+| 1 — Screen share replaces video tile within ~1s | Manual: 2-browser DM, A clicks Share, picks a window → B's tile of A becomes the shared window within ~1s. A clicks Stop → B's tile reverts to A's camera. |
+| 2 — Calls persisted + rendered inline | `calls-history.test.ts → "Start + end → row exists with endedAt"`. Manual: make a call, end it; reload the page; the call row is in the thread. |
+| 3 — Recording flow end-to-end | Manual: 2-browser DM in video; initiator clicks Record (REC badge appears for both); chat for 30s; click Stop; webm downloads + small enough → also appears as a chat message with an inline player. |
+| 4 — Only initiator can record | `gateway-calls.test.ts → "non-initiator call:recording-start → silently dropped"`. Manual: B (non-initiator) has no Record button. |
 
 ## 6. Definition of Done
-**DB:** no migrations (calls are ephemeral).
-**BE:** in-memory `CallState` registry · 13 `call:*` event handlers in the gateway · server enforces the 4-participant cap + tenant + membership checks on every relay · disconnect cleanup tested · ~10 new gateway-calls tests + existing chat tests still green · ESLint + typecheck clean.
-**FE:** `useCall` Zustand store managing local state + per-peer RTCPeerConnections + offer/answer/ICE relay · `IncomingCallModal` (app-wide, ringtone, accept/decline) · `CallView` (full-screen, gallery grid, local PiP, controls bar) · `ParticipantTile` (video / muted-icon / camera-off avatar fallback) · `CallButton` (phone + camera, disabled at 5+ members) · `RTC_CONFIG` with Google STUN · permission errors mapped to friendly toasts · `useChatSocket` carries the new events with no API change · web typecheck clean.
-**Ship:** `user_manual.html` "Voice & Video Calls" section · Postman doc note on the new WS events · PR linked to Jira `12.6` with the explicit "no TURN, no SFU, mesh-capped-at-4" decision called out.
+**DB:** `Call` + `CallParticipant` tables migrated; foreign keys cascade on Conversation delete.
+**BE:** persistence helpers wired into the existing call gateway (start/join/leave/end) with try/catch + warn-on-failure · `GET /chat/conversations/:id/calls` returns paginated history · `call:recording-start` / `call:recording-stop` gated to initiator · `call:state` carries `screenSharing` + `recording` · upload allowlist extended to `video/webm` + `video/mp4` · ESLint + typecheck clean · ~6 new tests + existing 23+40 still green.
+**FE:** Share button starts screen share, swaps back cleanly, surfaces remote sharer in tile · Record button (initiator-only) records via canvas+WebAudio composite, downloads, auto-attaches if small · `MessageThread` merges call rows inline · `useChatCalls` invalidates on `call:ended` · web typecheck clean.
+**Ship:** `user_manual.html` updated · Postman EPIC 12 adds `GET Calls` entry + doc note · PR linked to Jira `12.7` with scope-and-risk callouts named in §7.
 
 ## 7. Notes / Decisions
-- **Mesh, not SFU.** Caps participants at 4 (mesh's practical limit on 5–10 Mbps upload). Trade-off accepted: zero infra, zero cost, ship today; revisit when product asks for 10-person all-hands. The WebRTC mesh code is structured so that swapping in a LiveKit-style SFU later is a localized change in `useCall.ts` (peer-pair → server-pair) rather than a rewrite.
-- **No TURN means ~10–15% of calls fail in strict-NAT scenarios.** Documented in the user manual ("may not work on some corporate networks"). Easy follow-up: install coturn on the existing API VPS, or point `RTC_CONFIG.iceServers` at Open Relay Project (no signup, free). Both are 30-min stories when we want them.
-- **No `Call` table — calls are ephemeral.** State is in-memory only; API restart cancels in-flight calls. Buying call-history persistence costs (a) a migration, (b) a `Call` + `CallParticipant` table, (c) a "Calls" tab UI, (d) WS events to refresh that tab. Pure cost with no current consumer. Defer until we want missed-call notifications or billing.
-- **Signaling rides the existing chat gateway.** No new auth surface. The relay rules ("must be a participant of `callId` to send `call:offer`") are the security boundary that keeps tenants isolated.
-- **Server is a pure SDP/ICE relay — never inspects payload.** Means we don't constrain SDP shape, codec preferences, or anything else the browsers negotiate. WebRTC handles VP8/VP9/H.264 codec selection, DTLS-SRTP encryption, and NAT traversal out of the box.
-- **Existing-participant-offers-new-joiner rule** avoids glare deterministically without comparing user IDs. The server's roster ordering (insertion order) is the source of truth: when a new userId appears, every existing participant fires an offer to them.
-- **Mute = `track.enabled = false`. Cam-off = `replaceTrack(null)`.** No renegotiation needed for mute (it's a per-frame gate); cam-off via `replaceTrack` triggers a tiny renegotiation but is cleaner than freezing on the last frame. Both also emit `call:state` so the remote UI can render the mute / cam-off icons.
-- **`getUserMedia` permission failures are user-actionable toasts**, not silent failures. The four named errors (`NotAllowedError` / `NotFoundError` / `NotReadableError` / generic) each map to a copy line.
-- **45s ringer timeout.** If no one accepts in 45s, the call self-cancels (initiator emits `call:cancel`, server emits `call:ended`). Same window WhatsApp uses.
-- **Group-call cap of 4 is enforced both client-side (UX) and server-side (security).** The server is the source of truth — the FE gate just keeps the button from looking enabled when it shouldn't be.
-- **Local Picture-in-Picture is fixed bottom-right, 200×150.** Not draggable, not resizable. We can polish later if anyone asks.
-- **Audio-only mode shows avatars instead of video.** Saves bandwidth; same protocol, just `getUserMedia({ video: false })`. Composer gets two buttons (phone for audio, camera for video).
-- **No WebRTC codec preference forcing.** Browsers negotiate the best available; on modern Chromium that's VP9 or AV1, on Safari it's H.264. Forcing a codec is a useful debugging knob but not needed at MVP.
-- **Connection-state UX.** Each `RTCPeerConnection` exposes `connectionState`. Tile shows a small "Connecting…" overlay while `connectionState === 'connecting'`; on `'failed'` we show a "Connection lost" overlay (the user can choose to leave). No automatic ICE-restart in this story.
-- **Future TURN integration is one config swap.** Coturn install + add `{ urls: 'turn:turn.example.com', username: '...', credential: '...' }` to `RTC_CONFIG.iceServers`. Credentials should be **time-limited HMAC** (per Coturn's REST auth), not static — credentials story for that day.
-- **Future SFU swap is localized.** When we want LiveKit, the change is: replace per-peer PCs in `useCall` with a single LiveKit Room object. The Zustand store shape, the UI components, and the call invite/accept flow all stay. Even the call gateway can stay as the *invite/accept* signaling, with LiveKit handling the *media* signaling separately.
-- **The ringtone reuses the existing `sound.ts` user-gesture-unlock plumbing.** No new autoplay-policy headaches.
-- **No screen share, no recording, no virtual backgrounds, no E2E encryption beyond DTLS-SRTP.** Each is its own future story; documented in §2 out-of-scope to prevent scope drift.
-- **Plain WebRTC, no library.** No `simple-peer`, no `peerjs`, no LiveKit client. The native browser API is well-documented; mesh logic is ~150 lines in `useCall.ts`. A library would just hide ICE handling we want to control later when adding TURN.
+- **Three features, one story.** They share the call gateway and `call:state` channel; bundling avoids three concurrent PRs editing the same files. Trade-off: bigger PR, slower review. Acceptable because the surface is one feature area (chat/calls).
+- **No new infra. No SFU. No TURN. No LiveKit.** All three features stay on the existing mesh + Socket.IO + Cloudinary stack.
+- **Screen share — VIDEO calls only.** Audio-only doesn't have a video sender to replace; adding one mid-call is renegotiation cost we don't need at MVP.
+- **Screen share — multiple sharers allowed.** Mesh permits it; the UI just shows the most recently received share. Single-sharer enforcement is a server-side lock we can add later.
+- **Call history — denormalized `name` on CallParticipant.** Soft-deleted users still render correctly in the timeline. Trade-off: name-rename doesn't update old call rows. Acceptable.
+- **Call history — inline rows over a sidebar tab.** Less surface area; the conversation IS the natural call log. Sidebar tab is a future polish.
+- **Persistence runs as fire-and-forget side effects.** A DB blip cannot break a live call. Worst case: missing rows in history (logged warn).
+- **Recording — initiator-only.** Cuts the consent UX entirely. Future: per-participant opt-in modal.
+- **Recording — client-side composite.** Server-side recording would need a recorder peer (headless Chromium joining the call). Multi-week build, deferred.
+- **Recording — webm with VP9+Opus default.** Cross-browser playback is good (Chromium, Firefox; Safari 14.1+ supports webm import via system codec or via `video/mp4` fallback).
+- **Recording — 30-min cap.** Files past that are >1.5GB and a chat-thread upload is meaningless. Auto-stop at the cap. Initiator can immediately start a new recording if they want.
+- **Recording — always download locally; chat-attach only if ≤10MB.** Guarantees the recorder always has the file even if the upload step fails. The 10MB attach gate is the existing `MAX_CHAT_ATTACHMENT_BYTES` — bumping that for video uploads is its own discussion (storage cost, retention).
+- **`video/webm` Cloudinary handling.** Cloudinary's `video` resource_type covers webm; the existing `image`/`raw`/`audio` switch in `FileStorage.uploadChatAttachment` extends to `video` cleanly.
+- **No transcription.** Speech-to-text is a paid API (Whisper, Deepgram, AssemblyAI) and a separate product decision.
+- **No screen-sharing audio renegotiation when system audio is unavailable.** The most common path (window share, no system audio) skips renegotiation entirely. We only renegotiate when `getDisplayMedia` returns an audio track AND the user OK'd "share audio" in the picker.
+- **Recording during screen share works.** The canvas paints whatever the peer's video sender is currently transmitting — if it's the screen, the recording captures the screen. No special case.
+- **TURN audit cron is scheduled separately** (out of this story). 4 weeks from 2026-04-30 → 2026-05-28.

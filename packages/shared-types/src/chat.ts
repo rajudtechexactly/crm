@@ -105,6 +105,8 @@ export const CALL_EVENTS = {
   ANSWER: "call:answer",
   ICE: "call:ice",
   STATE: "call:state",
+  RECORDING_START: "call:recording-start",
+  RECORDING_STOP: "call:recording-stop",
   // server → client
   INCOMING: "call:incoming",
   REJECTED: "call:rejected",
@@ -205,12 +207,16 @@ export interface CallIcePayload {
   candidate: IceCandidate;
 }
 
-/** Mute / camera-off broadcast. */
+/** Mute / camera-off / screen-share / recording broadcast. */
 export interface CallStatePayload {
   callId: string;
   fromUserId?: string;
   audio: boolean;
   video: boolean;
+  /** Story 12.7 — peer is currently sharing their screen. */
+  screenSharing?: boolean;
+  /** Story 12.7 — peer is currently recording the call. */
+  recording?: boolean;
 }
 
 export interface CallRejectedPayload {
@@ -221,4 +227,33 @@ export interface CallRejectedPayload {
 export interface CallEndedPayload {
   callId: string;
   reason?: CallRejectReason;
+}
+
+// ─── Story 12.7 — Call history (persisted) ────────────────────────────────
+
+export interface CallHistoryParticipant {
+  userId: string;
+  name: string;
+  joinedAt: string;
+  leftAt: string | null;
+}
+
+export interface CallHistoryEntry {
+  id: string;
+  conversationId: string;
+  mode: CallMode;
+  initiatorUserId: string;
+  startedAt: string;
+  endedAt: string | null;
+  endedReason: string | null;
+  /** Convenience: ms between started and ended; null while in-progress. */
+  durationMs: number | null;
+  participants: CallHistoryParticipant[];
+}
+
+export interface CallRecordingStartPayload {
+  callId: string;
+}
+export interface CallRecordingStopPayload {
+  callId: string;
 }

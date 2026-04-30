@@ -17,6 +17,12 @@ import {
   rosterSnapshot,
   startCallsGc,
 } from "./calls.js";
+import {
+  persistCallEnded,
+  persistCallStarted,
+  persistParticipantJoined,
+  persistParticipantLeft,
+} from "./calls-history.js";
 
 // Story 12.4 — payload validator for client-emitted chat:typing events.
 const typingPayloadSchema = z.object({
@@ -48,6 +54,9 @@ const callStateSchema = z.object({
   callId: z.string().uuid(),
   audio: z.boolean(),
   video: z.boolean(),
+  // Story 12.7 — optional flags propagated through the same broadcast.
+  screenSharing: z.boolean().optional(),
+  recording: z.boolean().optional(),
 });
 
 /**
@@ -239,7 +248,9 @@ function registerDisconnectHandler(
       const before = getCall(callId);
       const result = removeParticipant(callId, userId);
       if (!result.state || !before) continue;
+      void persistParticipantLeft(callId, userId);
       if (result.ended) {
+        void persistCallEnded(callId, "INITIATOR_LEFT");
         // The disconnecting user was the last participant — emit
         // call:ended to anyone else who'd been invited (their incoming
         // modal needs to close).
@@ -328,6 +339,10 @@ function registerCallHandlers(socket: Socket, io: Server): void {
       initiator: { userId, name: fromName, socketId: socket.id },
       invitedUserIds,
     });
+    // Story 12.7 — await the initial INSERT so subsequent lifecycle
+    // updates (cancel/leave/end) don't race ahead and silently no-op
+    // against a missing row. The helper itself catches errors internally.
+    await persistCallStarted(state);
     // Echo callId to initiator so its FE knows which call to track.
     socket.emit("call:participants", {
       callId: state.callId,
@@ -369,6 +384,7 @@ function registerCallHandlers(socket: Socket, io: Server): void {
       socket.emit("call:rejected", { callId, reason: result.reason });
       return;
     }
+    void persistParticipantJoined(callId, { userId, name });
     const roster = rosterSnapshot(callId);
     for (const p of result.state.participants.values()) {
       io.to(`user:${p.userId}`).emit("call:participants", {
@@ -394,6 +410,7 @@ function registerCallHandlers(socket: Socket, io: Server): void {
       // 1:1 reject ends the call.
       const targets = notifiableUserIds(state);
       endCall(callId);
+      void persistCallEnded(callId, reason ?? "DECLINED");
       for (const uid of targets) {
         io.to(`user:${uid}`).emit("call:ended", {
           callId,
@@ -420,6 +437,7 @@ function registerCallHandlers(socket: Socket, io: Server): void {
     if (state.initiatorUserId !== userId) return;
     const targets = notifiableUserIds(state);
     endCall(callId);
+    void persistCallEnded(callId, "INITIATOR_LEFT");
     for (const uid of targets) {
       io.to(`user:${uid}`).emit("call:ended", { callId });
     }
@@ -434,7 +452,9 @@ function registerCallHandlers(socket: Socket, io: Server): void {
     if (!before || before.tenantId !== tenantId) return;
     const result = removeParticipant(callId, userId);
     if (!result.state) return;
+    void persistParticipantLeft(callId, userId);
     if (result.ended) {
+      void persistCallEnded(callId);
       for (const uid of notifiableUserIds(before)) {
         if (uid === userId) continue;
         io.to(`user:${uid}`).emit("call:ended", { callId });
@@ -478,11 +498,11 @@ function registerCallHandlers(socket: Socket, io: Server): void {
   socket.on("call:answer", relayPeerEvent("call:answer"));
   socket.on("call:ice", relayPeerEvent("call:ice"));
 
-  // call:state — broadcast mute / cam-off to other participants.
+  // call:state — broadcast mute / cam-off / screen-share / recording.
   socket.on("call:state", (payload: unknown) => {
     const parsed = callStateSchema.safeParse(payload);
     if (!parsed.success) return;
-    const { callId, audio, video } = parsed.data;
+    const { callId, audio, video, screenSharing, recording } = parsed.data;
     const state = getCall(callId);
     if (!state || state.tenantId !== tenantId) return;
     if (!isParticipant(callId, userId)) return;
@@ -493,9 +513,47 @@ function registerCallHandlers(socket: Socket, io: Server): void {
         fromUserId: userId,
         audio,
         video,
+        ...(screenSharing !== undefined ? { screenSharing } : {}),
+        ...(recording !== undefined ? { recording } : {}),
       });
     }
   });
+
+  // Story 12.7 — recording. Initiator-only. Server gates and broadcasts a
+  // call:state with `recording: true/false`; the recording bytes never
+  // touch the server (client-side canvas composite).
+  function handleRecordingToggle(active: boolean) {
+    return (payload: unknown) => {
+      const parsed = callIdOnlySchema.safeParse(payload);
+      if (!parsed.success) return;
+      const { callId } = parsed.data;
+      const state = getCall(callId);
+      if (!state || state.tenantId !== tenantId) return;
+      if (state.initiatorUserId !== userId) {
+        logger.warn(
+          { callId, fromUserId: userId, active },
+          "calls: recording toggle dropped — non-initiator",
+        );
+        return;
+      }
+      // Broadcast to ALL participants (including the initiator) so each
+      // client UI is in sync.
+      for (const p of state.participants.values()) {
+        io.to(`user:${p.userId}`).emit("call:state", {
+          callId,
+          fromUserId: userId,
+          // We don't know the initiator's current mic/cam state here;
+          // clients merge by `fromUserId` on the existing peer entry.
+          // Send neutral defaults so the type matches.
+          audio: true,
+          video: true,
+          recording: active,
+        });
+      }
+    };
+  }
+  socket.on("call:recording-start", handleRecordingToggle(true));
+  socket.on("call:recording-stop", handleRecordingToggle(false));
 }
 
 export function chatGateway(): Server {

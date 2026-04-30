@@ -1301,9 +1301,40 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
         <span class="ico">i</span>
         <p>Privacy: calls are <strong>peer-to-peer</strong> in mesh mode — your video and audio go directly between browsers (encrypted with DTLS-SRTP). The server only relays the connection-setup messages (SDP / ICE), never the media bytes.</p>
       </div>
+      <h3>Sharing your screen</h3>
+      <ol class="steps">
+        <li>While in a video call, click the <strong>monitor icon</strong> in the controls bar.</li>
+        <li>The browser asks which window, tab, or full screen to share — pick one.</li>
+        <li>The other participants instantly see your screen replace your camera tile, with a small "Sharing" pill in the top-right of your tile.</li>
+        <li>To stop, click the same icon again (or use the browser's native "Stop sharing" overlay). Your camera comes back automatically.</li>
+      </ol>
       <div class="callout note">
         <span class="ico">i</span>
-        <p>Not yet shipped: screen sharing, recording, virtual backgrounds, missed-call notifications, and call history. All planned future enhancements.</p>
+        <p>Screen sharing only works on <strong>video</strong> calls (the camera tile is what gets replaced). Audio-only calls have no video sender to swap.</p>
+      </div>
+      <h3>Call history in the conversation</h3>
+      <p>Every call leaves a small system-style row in the conversation timeline:</p>
+      <ul>
+        <li><strong>📞 Voice call · 3:42 · Alice, Bob</strong> — completed call with duration + participants.</li>
+        <li>An emerald-green pulsing pill marks calls that are still in progress.</li>
+        <li>Hover the row for the start time and who initiated it.</li>
+      </ul>
+      <p>Reload the page or revisit the conversation later — the rows persist and stay sorted alongside messages by timestamp.</p>
+      <h3>Recording a call</h3>
+      <ol class="steps">
+        <li>The <strong>call initiator</strong> (whoever started the call) sees a red <strong>circle icon</strong> in the controls bar — click it to start recording.</li>
+        <li>All participants see a red <strong>REC</strong> badge in the call header so the recording is never hidden.</li>
+        <li>Click the icon again (it becomes a stop square) to end the recording. Maximum length is 30 minutes (auto-stops at the cap).</li>
+        <li>The .webm file downloads automatically to your Downloads folder.</li>
+        <li>If the file is small enough (≤10 MB, roughly 90 seconds at default quality), it's also auto-attached to the conversation as a chat message you and others can play back inline.</li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Only the initiator can record this build. Per-participant consent flow is a future enhancement. The recording captures every visible video tile via a canvas composite + everyone's audio mixed via Web Audio — quality is solid but not Zoom-grade. Server-side recording (heavier, higher quality) would require an SFU which we deliberately deferred.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Not yet shipped: virtual backgrounds, missed-call notifications, and live transcription. All planned future enhancements.</p>
       </div>
     </section>
 

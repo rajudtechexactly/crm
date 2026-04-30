@@ -435,6 +435,70 @@ describe("Story 12.6 — call signaling", () => {
     clientC.disconnect();
   });
 
+  it("call:recording-start by initiator → all participants receive call:state with recording: true", async () => {
+    const a = await seedOwner("Alice");
+    const b = await seedMember(a.tenantId, "Bob");
+    const convoId = await createDirectConvo(a.token, b.userId);
+
+    const clientA = connect(a.token);
+    const clientB = connect(b.token);
+    await Promise.all([waitConnected(clientA), waitConnected(clientB)]);
+
+    const bIncoming = once<{ callId: string }>(clientB, "call:incoming");
+    clientA.emit("call:invite", { conversationId: convoId, mode: "VIDEO" });
+    const inv = await bIncoming;
+    clientB.emit("call:accept", { callId: inv.callId });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const bRecState = new Promise<{
+      callId: string;
+      fromUserId: string;
+      recording: boolean;
+    }>((resolve) => {
+      clientB.on("call:state", (p) => {
+        const evt = p as { recording?: boolean };
+        if (evt.recording === true) resolve(p as never);
+      });
+    });
+    clientA.emit("call:recording-start", { callId: inv.callId });
+
+    const evt = await bRecState;
+    expect(evt.callId).toBe(inv.callId);
+    expect(evt.fromUserId).toBe(a.userId);
+    expect(evt.recording).toBe(true);
+
+    clientA.disconnect();
+    clientB.disconnect();
+  });
+
+  it("call:recording-start by non-initiator → silently dropped (initiator receives nothing)", async () => {
+    const a = await seedOwner("Alice");
+    const b = await seedMember(a.tenantId, "Bob");
+    const convoId = await createDirectConvo(a.token, b.userId);
+
+    const clientA = connect(a.token);
+    const clientB = connect(b.token);
+    await Promise.all([waitConnected(clientA), waitConnected(clientB)]);
+
+    const bIncoming = once<{ callId: string }>(clientB, "call:incoming");
+    clientA.emit("call:invite", { conversationId: convoId, mode: "VIDEO" });
+    const inv = await bIncoming;
+    clientB.emit("call:accept", { callId: inv.callId });
+    await new Promise((r) => setTimeout(r, 100));
+
+    let aGotRecState = false;
+    clientA.on("call:state", (p) => {
+      const evt = p as { recording?: boolean };
+      if (evt.recording === true) aGotRecState = true;
+    });
+    clientB.emit("call:recording-start", { callId: inv.callId });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(aGotRecState).toBe(false);
+
+    clientA.disconnect();
+    clientB.disconnect();
+  });
+
   it("call:state from a participant → other participants receive the broadcast", async () => {
     const a = await seedOwner("Alice");
     const b = await seedMember(a.tenantId, "Bob");

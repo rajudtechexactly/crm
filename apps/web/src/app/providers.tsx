@@ -2,7 +2,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import type { ReactNode } from "react";
 
-const queryClient = new QueryClient({
+// Exported so module-level subscribers (e.g. useCall) can invalidate
+// query keys without going through a React component tree.
+export const queryClient = new QueryClient({
   defaultOptions: {
     queries: { retry: false, refetchOnWindowFocus: false },
   },

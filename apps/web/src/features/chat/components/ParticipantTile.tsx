@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { MicOff, VideoOff } from "lucide-react";
+import { Circle, MicOff, Monitor, VideoOff } from "lucide-react";
 import type { PeerEntry } from "../socket/useCall";
 
 interface Props {
@@ -66,7 +66,19 @@ export function ParticipantTile({ peer }: Props) {
       <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-md bg-slate-900/70 px-2 py-1 text-xs font-medium text-white backdrop-blur-sm">
         {peer.name}
         {!peer.audio && <MicOff className="h-3 w-3 text-rose-400" />}
+        {peer.screenSharing && (
+          <Monitor className="h-3 w-3 text-amber-300" />
+        )}
+        {peer.recording && (
+          <Circle className="h-2.5 w-2.5 fill-rose-500 text-rose-500 animate-pulse" />
+        )}
       </div>
+      {peer.screenSharing && (
+        <div className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-semibold text-slate-900">
+          <Monitor className="h-3 w-3" />
+          Sharing
+        </div>
+      )}
     </div>
   );
 }

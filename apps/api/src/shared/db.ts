@@ -43,6 +43,10 @@ const TENANT_SCOPED_MODELS: ReadonlySet<string> = new Set([
   // column (the membership row carries only conversationId + userId; the
   // tenant comes from the parent Conversation). Service code reads it
   // through Conversation joins which ARE scoped.
+  // Story 12.7 — call history.
+  "Call",
+  // CallParticipant intentionally NOT scoped — same reasoning as
+  // ConversationMember (tenant comes through the Call relation).
 ]);
 
 // Story 10.2 — models with `deletedAt` soft-delete columns. The extension

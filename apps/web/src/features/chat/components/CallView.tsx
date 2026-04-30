@@ -1,5 +1,15 @@
 import { useEffect, useRef } from "react";
-import { Mic, MicOff, PhoneOff, Video, VideoOff } from "lucide-react";
+import {
+  Circle,
+  Mic,
+  MicOff,
+  Monitor,
+  MonitorOff,
+  PhoneOff,
+  Square,
+  Video,
+  VideoOff,
+} from "lucide-react";
 import { useCall } from "../socket/useCall";
 import { ParticipantTile } from "./ParticipantTile";
 
@@ -22,6 +32,13 @@ export function CallView() {
   const toggleAudio = useCall((s) => s.toggleAudio);
   const toggleVideo = useCall((s) => s.toggleVideo);
   const hangup = useCall((s) => s.hangup);
+  const screenStream = useCall((s) => s.screenStream);
+  const startScreenShare = useCall((s) => s.startScreenShare);
+  const stopScreenShare = useCall((s) => s.stopScreenShare);
+  const isRecording = useCall((s) => s.isRecording);
+  const isInitiator = useCall((s) => s.isInitiator);
+  const startRecording = useCall((s) => s.startRecording);
+  const stopRecording = useCall((s) => s.stopRecording);
 
   const localRef = useRef<HTMLVideoElement | null>(null);
   useEffect(() => {
@@ -35,13 +52,32 @@ export function CallView() {
   const peerArray = Array.from(peers.values());
   const gridCols =
     peerArray.length <= 1 ? "grid-cols-1" : "grid-cols-2";
+  const someoneRecording = isRecording || peerArray.some((p) => p.recording);
+  const someoneSharing =
+    !!screenStream || peerArray.some((p) => p.screenSharing);
 
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-slate-950">
-      {/* Header — minimal — just shows status */}
+      {/* Header — status + recording / screen-share indicators */}
       <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/80 px-6 py-3 backdrop-blur">
-        <div className="text-sm font-medium text-white">
-          {status === "inviting" ? "Calling…" : `${peerArray.length + 1} on call`}
+        <div className="flex items-center gap-3 text-sm font-medium text-white">
+          <span>
+            {status === "inviting"
+              ? "Calling…"
+              : `${peerArray.length + 1} on call`}
+          </span>
+          {someoneRecording && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600/90 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              REC
+            </span>
+          )}
+          {someoneSharing && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/90 px-2 py-0.5 text-[11px] font-semibold text-slate-900">
+              <Monitor className="h-3 w-3" />
+              Screen sharing
+            </span>
+          )}
         </div>
         <div className="text-xs text-slate-400">
           {mode === "VIDEO" ? "Video call" : "Voice call"}
@@ -115,6 +151,54 @@ export function CallView() {
             }`}
           >
             {localVideo ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+          </button>
+        )}
+        {/* Story 12.7 — screen share (video calls only). */}
+        {mode === "VIDEO" && (
+          <button
+            type="button"
+            onClick={() =>
+              screenStream
+                ? void stopScreenShare()
+                : void startScreenShare()
+            }
+            aria-label={screenStream ? "Stop sharing screen" : "Share screen"}
+            title={screenStream ? "Stop sharing screen" : "Share screen"}
+            className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+              screenStream
+                ? "bg-amber-500 text-slate-900 hover:bg-amber-400"
+                : "bg-slate-700 text-white hover:bg-slate-600"
+            }`}
+          >
+            {screenStream ? (
+              <MonitorOff className="h-5 w-5" />
+            ) : (
+              <Monitor className="h-5 w-5" />
+            )}
+          </button>
+        )}
+        {/* Story 12.7 — recording (initiator-only). */}
+        {isInitiator && (
+          <button
+            type="button"
+            onClick={() =>
+              isRecording
+                ? void stopRecording()
+                : void startRecording()
+            }
+            aria-label={isRecording ? "Stop recording" : "Start recording"}
+            title={isRecording ? "Stop recording" : "Record this call"}
+            className={`flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+              isRecording
+                ? "bg-rose-600 text-white hover:bg-rose-500"
+                : "bg-slate-700 text-white hover:bg-slate-600"
+            }`}
+          >
+            {isRecording ? (
+              <Square className="h-4 w-4 fill-current" />
+            ) : (
+              <Circle className="h-5 w-5 fill-rose-500 text-rose-500" />
+            )}
           </button>
         )}
         <button
