@@ -148,10 +148,17 @@ model User {
   phoneNumber  String?  @map("phone_number") @db.VarChar(40)
   role         Role     @default(MEMBER)
   isVerified   Boolean  @default(false) @map("is_verified")
+  // Story 15.1 — soft delete. User.id is referenced by deals/invoices/audit
+  // log/etc. so hard-delete corrupts attribution; soft-delete keeps every
+  // FK valid. The Prisma extension auto-filters `deletedAt: null` on reads.
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedByUserId String?   @map("deleted_by_user_id") @db.Uuid
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant                Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  deletedBy             User?                     @relation("usersDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
+  usersDeleted          User[]                    @relation("usersDeletedBy")
   verificationTokens    EmailVerificationToken[]
   passwordResetTokens   PasswordResetToken[]
   invitesSent           Invite[]                  @relation("invitedBy")
@@ -181,8 +188,12 @@ model User {
   conversationsCreated  Conversation[]            @relation("conversationsCreated")
   conversationMemberships ConversationMember[]    @relation("conversationMemberships")
 
-  @@unique([tenantId, email])
+  // Story 15.1 — replaced the rigid (tenantId, email) unique with a partial
+  // unique built in the migration: `WHERE deleted_at IS NULL`. Lets a tenant
+  // re-invite a soft-deleted email cleanly (the revive path on invite-accept
+  // restores the original row when one exists).
   @@index([email])
+  @@index([tenantId, deletedAt])
   @@map("users")
 }
 

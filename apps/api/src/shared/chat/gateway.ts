@@ -119,11 +119,26 @@ export const gatewayAuthMiddleware = (
   if (payload.actor !== "tenant") {
     return next(new Error("FORBIDDEN_ACTOR"));
   }
-  // Stash on socket.data — TypeScript-friendly via the SocketAuthData shape.
-  (socket.data as SocketAuthData).userId = payload.sub;
-  (socket.data as SocketAuthData).tenantId = payload.tenantId;
-  (socket.data as SocketAuthData).role = payload.role;
-  next();
+  // Story 15.1 — block soft-deleted users from establishing a socket. The
+  // HTTP middleware already does this on every request; mirroring it here
+  // ensures a soft-deleted user with a fresh JWT can't keep a chat session
+  // alive after removal.
+  rawPrisma()
+    .user.findUnique({
+      where: { id: payload.sub },
+      select: { deletedAt: true },
+    })
+    .then((row) => {
+      if (!row || row.deletedAt !== null) {
+        return next(new Error("USER_DEACTIVATED"));
+      }
+      // Stash on socket.data — TypeScript-friendly via the SocketAuthData shape.
+      (socket.data as SocketAuthData).userId = payload.sub;
+      (socket.data as SocketAuthData).tenantId = payload.tenantId;
+      (socket.data as SocketAuthData).role = payload.role;
+      next();
+    })
+    .catch(() => next(new Error("UNAUTHORIZED")));
 };
 
 export function initGateway(httpServer: HttpServer): Server {

@@ -397,6 +397,7 @@
       <a href="#forgot-password">Forgot your password</a>
       <a href="#invite-members">Invite members</a>
       <a href="#accept-invite">Accept an invite</a>
+      <a href="#team-management">Team management</a>
 
       <div class="toc-section">Workspace</div>
       <a href="#workspace-settings">Workspace settings</a>
@@ -877,6 +878,43 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
     <section id="profile">
       <h2>Your profile</h2>
       <p>Above the workspace fields on the <strong>Workspace</strong> settings tab, your <strong>Profile</strong> card lets you update your display name. Email can't be changed (it's your sign-in identity).</p>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="team-management">
+      <h2>Team management <span class="badge admin">Admin+</span></h2>
+      <p class="lead">Sidebar → <strong>Workspace → Team</strong> (or visit <code>/team</code> directly). Lists every active member of your workspace and lets ADMIN+ users edit, remove, or restore teammates.</p>
+      <h3>The table</h3>
+      <ul>
+        <li><strong>Member</strong> — avatar, name (or email's local part if no name set), and email.</li>
+        <li><strong>Role</strong> — OWNER / ADMIN / MEMBER badge.</li>
+        <li><strong>Joined</strong> — the date the user first signed up or accepted their invite.</li>
+        <li><strong>Status</strong> — Active (verified), Pending invite (invited but hasn't accepted), or Removed (soft-deleted).</li>
+        <li><strong>Actions</strong> menu (3-dot) per row — Edit and Remove for active members; Restore for removed members.</li>
+      </ul>
+      <h3>Tabs</h3>
+      <p>Two tabs above the table: <strong>Active</strong> (default) and <strong>Removed</strong>. The Removed tab shows previously-removed teammates so you can bring them back.</p>
+      <h3>Editing a member</h3>
+      <p>Click <strong>Edit</strong> in the actions menu. You can change the name and/or role:</p>
+      <ul>
+        <li>Any ADMIN can promote/demote between MEMBER and ADMIN.</li>
+        <li>Only an OWNER can promote someone to OWNER, or demote an OWNER.</li>
+        <li>You can't change your own role — ask another OWNER to do it.</li>
+        <li>You can't demote the last OWNER — promote someone else first, then demote.</li>
+      </ul>
+      <h3>Removing a member</h3>
+      <p>Click <strong>Remove from workspace</strong> in the actions menu. A typed-confirm dialog asks you to type the member's email to enable the destructive button. On confirm:</p>
+      <ul>
+        <li>The user is signed out and can no longer access the workspace (their JWT is rejected within ~60 seconds).</li>
+        <li>Their existing deals, invoices, audit log entries, and chat history stay attributed to them.</li>
+        <li>The same constraints as Edit apply: can't remove yourself, can't remove the last OWNER.</li>
+      </ul>
+      <h3>Restoring a member</h3>
+      <p>Open the <strong>Removed</strong> tab, find the member, and click <strong>Restore</strong>. They come back as the same user (same id, same history). They can sign in with their previous password.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>If you re-invite a removed member's email via the regular Invite flow, the system automatically revives the original row when the invite is accepted — preserving all their old deals, invoices, and audit history rather than creating an orphan account.</p>
+      </div>
     </section>
 
     <!-- ============================================================ -->

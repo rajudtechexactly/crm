@@ -26,286 +26,251 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `14.1` · **Epic:** Analytics Dashboard (Phase 3) · **Priority / Points:** `P0 | 8`
-**Title:** Sales KPIs (MRR, Pipeline Value, Won/Lost)
-**Description:** Dashboard cards showing key metrics scoped to tenant.
+**Jira ID:** `15.1` · **Epic:** Team Management · **Priority / Points:** `P0 | 5`
+**Title:** Team members — list, edit (name + role), soft-delete + restore
+**Description:** Today the dashboard exposes "Invite teammate" via a dialog, but there's no surface to *see* who's already in the workspace, change a teammate's name or role, or remove someone who's left the company. Add a Team page (admin-only) with a member table, an edit drawer/dialog, and a soft-delete + restore flow.
 **Acceptance Criteria:**
-- AC1 — Given tenant data, When the dashboard is loaded, Then MRR, pipeline $, won deals (this month), lost deals are shown.
-- AC2 — Given a date range filter, When applied, Then numbers are recalculated.
+- AC1 — Given an authenticated ADMIN+ user, When they open `/settings/team`, Then they see every active member of their tenant with email, name, role, joined-on date, and an actions menu.
+- AC2 — Given the actions menu on any member, When ADMIN clicks **Edit**, Then a dialog allows changing `name` + `role` with the OWNER-promotion / last-OWNER guards described in §2.4.
+- AC3 — Given the actions menu, When ADMIN clicks **Remove from workspace**, Then a typed-confirm dialog asks for the email; on confirm the user is soft-deleted (logged-out, can't sign in, no longer appears in lists) but their authored history (deals, invoices, audit log) stays attributed to them.
+- AC4 — Given a soft-deleted member, When ADMIN flips the table filter to **Removed**, Then the deleted row is visible with a **Restore** action that brings them back as a regular MEMBER (preserving id + history).
+- AC5 — Given an attempt to soft-delete the last OWNER OR demote the last OWNER, Then the API returns 422 `LAST_OWNER_PROTECTED` and the FE shows an inline error.
 
 ---
 
 ## 2. Context Check
 
 ### 2.1 What exists going in.
-- **`Deal` table** has `valueCents` (BigInt), `currency`, `status` (`OPEN | WON | LOST` denormalized at the moment of stage transition), `actualCloseDate` (Date), `expectedCloseDate`, `deletedAt` (soft delete from Story 10.2).
-- **`Invoice` table** has `totalCents`, `status` (`DRAFT | SENT | PAID | CANCELLED | OVERDUE`), `issueDate`, `dueDate`, `currency`. Payments live in their own `Payment` table with `paidAt`, `amountCents`, `status` (`SUCCEEDED | REFUNDED`).
-- **No subscription / recurring billing model.** No `Invoice.subscriptionId`, no `RecurringPlan`, no `billingInterval` column anywhere. The product invoices each engagement as a one-off issuance. **This means classical MRR ("the sum of contractual recurring monthly revenue") is not derivable from the schema.** See §2.3 for the pragmatic substitute.
-- **`/dashboard` page exists** as a placeholder (`apps/web/src/features/dashboard/pages/DashboardPage.tsx`) — quick-actions + an empty-state card. No KPI cards yet, no charts.
-- **Tenant scoping** is automatic for Deal + Invoice + Payment via the Prisma `$extends` extension (Story 10.x). Aggregations under `prisma()` auto-filter by tenant; no manual `where: { tenantId }` needed (and adding it would still be safe, just redundant).
-- **Soft deletes** auto-filter via the same extension on `Lead`, `Contact`, `Deal`. Aggregates pick up only live rows.
-- **No date-range picker primitive** exists in the codebase; the closest pattern is the `from`/`to` filter on the audit log (server-side `Date` query params parsed in the controller).
+- **`User` model** has `id`, `tenantId`, `email`, `name`, `phoneNumber`, `role` (`OWNER|ADMIN|MEMBER`), `isVerified`, `createdAt`, `updatedAt`. **No `deletedAt` or `deletedByUserId`** — User is not currently a soft-deletable model.
+- **`GET /users` exists** (lists tenant members). ADMIN+ sees everyone; MEMBER sees only themselves. Returns `{ id, email, name, role }`. No `createdAt`, no `phoneNumber`, no soft-delete awareness.
+- **`POST /users/invite` exists** (Story 5.x). ADMIN+ only; OWNER promotion gated to OWNERS.
+- **`PATCH /users/me` exists** (self-profile name update). No admin-edit-other-user endpoint.
+- **No DELETE endpoint** for users.
+- **Invite flow** writes to `Invite` (separate model with `tokenHash` + `expiresAt`). On accept, the invite creates a User row. Soft-deleted users that get re-invited under the same email today would conflict (the `(tenantId, email)` unique would collide); see §2.7.
+- **FE `/settings/team` route doesn't exist.** The Sidebar's "Settings" link points to `/settings/tenant` (org GSTIN/logo). The team-invite dialog is mounted directly on the Dashboard — no list view anywhere.
+- **`useMembers` hook + `useInvite` hook** already in `apps/web/src/features/team/api/`. They use `GET /users` and `POST /users/invite`.
+- **Soft-delete pattern** already exists for `Lead`, `Contact`, `Deal` (Story 10.2): `deletedAt` + `deletedByUserId` columns; the Prisma extension auto-filters `WHERE deletedAt IS NULL` for `findMany`/`findUnique` etc., and a separate `runIncludeDeleted` wrapper turns the filter off for trash views. We extend the same pattern to `User`.
 
-### 2.2 Why one endpoint, one query-string, one card grid.
-- The four numbers are cheap individually (each is one COUNT or SUM with a few indexed predicates) but **share the same date range and the same tenant** — round-tripping four endpoints would multiply auth + scoping overhead 4×. One endpoint returns one envelope.
-- Server-side filtering (not "fetch all rows + sum on the client") is the only sensible shape; even at 50k deals/invoices, an indexed aggregate is microseconds while shipping the rows is hundreds of KB.
-- The card grid layout (4 cards × 2 rows on desktop, 2×2 on tablet, 1×4 stacked on mobile) is the standard CRM dashboard shape (HubSpot / Pipedrive). Each card is a single number + label + tooltip-explainer.
+### 2.2 The "soft-delete a User" decision matrix.
+- **Why soft-delete, not hard-delete:** the user's `id` is referenced by `Deal.ownerUserId` (Restrict), `Lead.assigneeUserId` (SetNull), `Invoice.createdByUserId` (Restrict), `Payment.recordedByUserId`, `AuditLog.actorUserId`, `Message.senderId`, etc. Hard-deleting an owner of any deal would either fail (Restrict) or cascade-corrupt the audit trail (SetNull turns "Alice did X" into "deleted did X" silently). Soft-delete keeps every reference valid; the row is just marked dead.
+- **Authorization scope:** ADMIN+ can edit / soft-delete any MEMBER or ADMIN. **Only an OWNER can edit / soft-delete another OWNER.** MEMBER can edit their own profile name only (existing `/users/me` endpoint).
+- **Self-targets:** an ADMIN can NOT soft-delete themselves (footgun → instant lockout). They CAN edit their own name. They can NOT change their own role (would let an ADMIN promote themselves to OWNER). Use the existing `/users/me` for self-name edits; admin-edit other endpoint refuses self-targets.
+- **The "last OWNER" trap:** if there's exactly one OWNER and you delete them OR demote them to ADMIN/MEMBER, the tenant is locked out of OWNER-only operations forever. Server-side guard: count OWNERs (excluding the target) — must be ≥ 1 after the operation. Returns 422 `LAST_OWNER_PROTECTED` otherwise.
 
-### 2.3 The MRR question — design call.
-- **Pragmatic substitute: "Recurring Revenue (proxy)"** = sum of `Invoice.totalCents` for invoices with `status='PAID'` whose `issueDate` falls in the **trailing 30 days from today**. Independent of the user's date filter (it's a snapshot, not a windowed metric). This is the standard "what's coming in the door per month" eyeball metric for service-business CRMs that haven't modeled subscriptions.
-- **Tooltip is mandatory.** Card hover shows: "Trailing 30-day paid invoice revenue. Subscription billing isn't modeled in this build — true MRR will land when recurring invoices ship."
-- **Why not "this calendar month"?** Trailing-30 is a steadier line than "this month" (which goes to zero on the 1st). Linear / Stripe Billing both default to trailing-30 in their first dashboard tile.
-- **Date-filter behavior for MRR.** When the user changes the date range, **MRR does not change** (it's always trailing-30 from today). The other three cards do change. The filter UI shows a dot or label clarifying "(MRR is always trailing-30)" so the user isn't confused. Trade-off: violates the "one filter rules them all" gestalt slightly, in exchange for a saner metric.
-- **Future story note** (§7): when subscriptions / recurring billing land, the MRR card switches to the real calculation. The card shape and endpoint contract stay; only the SQL underneath changes.
+### 2.3 Auth + session implications of soft-delete.
+- A soft-deleted user might still hold a valid JWT until it expires (~15 min). We don't want them to keep using the app after removal.
+- **`requireAuth` middleware reload check:** the existing middleware reads the JWT and trusts the `sub`/`tenantId`/`role` claims. We add a single `User.findUnique({ where: { id }, select: { deletedAt: true, role: true } })` and reject the request with 401 `USER_DEACTIVATED` if `deletedAt !== null`. This adds 1 indexed-lookup per request — measurable but acceptable; **mitigate** by caching the result in-memory for 60s keyed by `userId` (LRU, ~1k entries).
+- **Token refresh:** the refresh-token endpoint already validates the user exists; extending to also check `deletedAt IS NULL` is a 1-line change.
+- **Socket.IO gateway:** the auth middleware in `shared/chat/gateway.ts` validates the JWT but doesn't check the DB. Add the same `deletedAt` check on connect — soft-deleted users get disconnected.
 
-### 2.4 Pipeline Value — current snapshot, not windowed.
-- **`pipelineValueCents` = SUM(`valueCents`) WHERE `status='OPEN'` AND `deletedAt IS NULL`.** All currencies summed naively in cents — see §2.7 for currency caveat.
-- **No date filter applied** on pipeline. "Pipeline" is by definition the *current open book*; windowing it means "open as of date X" which requires a stage-history time-travel query. Future story.
-- **Tooltip:** "Total value of all open deals (status = Open). Closed-won and closed-lost deals are excluded."
+### 2.4 Edit semantics — what's editable, by whom, with what guards.
+- **`name`** — free-form string (max 120 chars, trimmed). ADMIN+ can edit any non-OWNER's name; OWNER can edit anyone's name; MEMBER can only edit their own (via existing `/users/me`).
+- **`role`** — `OWNER | ADMIN | MEMBER`. Guards:
+  - **Promote to OWNER:** only an OWNER can do this.
+  - **Demote OWNER to ADMIN/MEMBER:** only an OWNER can do this; AND last-OWNER guard.
+  - **Promote MEMBER → ADMIN, demote ADMIN → MEMBER:** any ADMIN+ can do this.
+  - **Self-role-edit:** refused (use a different OWNER to demote yourself if needed).
+- **`email`** — NOT editable in this story. Email-changes need re-verification flow + invalidating sessions etc. Future story.
+- **`phoneNumber`** — editable on `/users/me` is future polish. Not in this story.
 
-### 2.5 Won / Lost — windowed by `actualCloseDate`.
-- **`wonCount` + `wonValueCents`** = count + SUM(`valueCents`) WHERE `status='WON'` AND `actualCloseDate >= from` AND `actualCloseDate < to+1day` AND `deletedAt IS NULL`.
-- **`lostCount` + `lostValueCents`** = same with `status='LOST'`.
-- **Default window:** start of the current month (in IST) → today (inclusive). The Jira AC names "won deals (this month)" verbatim.
-- **Why `actualCloseDate` and not `updatedAt`:** `actualCloseDate` is set when the deal moves to a Won/Lost stage. It's the canonical "when did this deal close" — `updatedAt` bumps on any field edit (note tweak, owner reassign).
+### 2.5 The endpoints.
+- **`PATCH /users/:id`** (ADMIN+) — body `{ name?: string; role?: Role }`. Service enforces every guard from §2.4. Returns the updated `MemberDTO`.
+- **`DELETE /users/:id`** (ADMIN+) — soft-deletes (sets `deletedAt = now`, `deletedByUserId = me`). Self-target → 422 `CANNOT_DELETE_SELF`. Last-OWNER → 422 `LAST_OWNER_PROTECTED`. Returns 204.
+- **`POST /users/:id/restore`** (ADMIN+) — sets `deletedAt = null`, `deletedByUserId = null`. The restored user comes back with their old role (unless it was OWNER and an OWNER promotion happened in between — preserve it). Returns the updated DTO.
+- **`GET /users?includeDeleted=1`** — extends the existing list endpoint with a query flag (ADMIN+ only). Without the flag, list excludes soft-deleted. With it, list includes them and adds `deletedAt` / `deletedByUserId` on each row.
+- **`GET /users` adds extra columns** to the response: `createdAt` (joined-on date), `isVerified` (so the table can show "Pending invite" badge), `phoneNumber`. `MemberDTO` extended.
 
-### 2.6 Date-range picker — minimal MVP.
-- **Three preset buttons** + a **custom range** popover.
-  - **Today** (single day)
-  - **This month** (default — start of month → today)
-  - **Last 30 days** (today − 29 → today)
-  - **Custom** → two date inputs
-- **Server contract:** `?from=YYYY-MM-DD&to=YYYY-MM-DD` (ISO date strings, IST-anchored at midnight). Server interprets `to` as inclusive end-of-day in IST.
-- **Storage:** picker state lives in the `DashboardPage` component (local `useState`) — no URL-sync this story; if the user reloads the page they get the default window. URL-sync is a polish story.
-- **Validation:** `from <= to`, `to <= today`, max 365 day span. Reject 422 otherwise.
-
-### 2.7 Currencies — naive sum, document the gotcha.
-- The schema allows per-deal / per-invoice currency (default INR but free-form). Summing across currencies in cents is wrong if any tenant uses mixed-currency deals.
-- **In practice** (this user base — Indian freelancers/SMBs), >99% of deals are INR. This MVP **sums naively in cents and labels the cards `₹`**. We add a `mixedCurrencies: boolean` flag on the response — when true, the card title prepends a small "?" tooltip: "This tenant has deals in multiple currencies. Numbers shown are summed naively in cents — multi-currency normalization will land in a future story."
-- **Future story:** FX rates + per-currency breakout cards. Not in this 8 SP.
-
-### 2.8 The endpoint shape.
-- `GET /analytics/sales-kpis?from=YYYY-MM-DD&to=YYYY-MM-DD`
-- Response (under the standard `data` envelope):
+### 2.6 The list endpoint enrichment.
+- Existing `MemberDTO` is `{ id, email, name, role }`. Extend to:
   ```ts
-  {
-    range: { from: string; to: string };       // echoed back, IST midnight-anchored ISO
-    currency: string;                          // tenant's primary currency (mode of OPEN deals; defaults "INR")
-    mixedCurrencies: boolean;
-    mrr: {
-      // Always trailing-30 — independent of `from`/`to`. Echoed window for clarity.
-      window: { from: string; to: string };
-      revenueCents: string;                    // BigInt → string
-      paidInvoiceCount: number;
-    };
-    pipelineValue: {
-      openDealCount: number;
-      valueCents: string;                      // BigInt → string
-    };
-    won: {
-      dealCount: number;
-      valueCents: string;
-    };
-    lost: {
-      dealCount: number;
-      valueCents: string;
-    };
+  type MemberDTO = {
+    id: string;
+    email: string;
+    name: string | null;
+    role: Role;
+    phoneNumber: string | null;
+    isVerified: boolean;
+    createdAt: string;        // ISO8601
+    deletedAt: string | null; // null when active
+    deletedByUserId: string | null;
+  };
+  ```
+- **Backwards-compat:** the leads-assignee picker already calls `useMembers()` and only reads `{ id, name, email, role }`. Adding extra fields is non-breaking.
+
+### 2.7 Re-inviting a soft-deleted email.
+- Today's `existingMember` check in `users/service.ts::invite` does `findFirst({ where: { tenantId, email } })` — the Prisma extension's auto-filter will need to include `deletedAt: null` once User joins the soft-delete set. So the invite check naturally skips soft-deleted users → re-invite works.
+- BUT: the `(tenantId, email)` unique index would still collide on the *DB level* if a soft-deleted row exists. **Two options:**
+  1. **Drop the unique, replace with a partial unique** `WHERE deleted_at IS NULL`. Re-inviting creates a new User row with the same email; the soft-deleted one stays in audit history.
+  2. **On invite-accept, if a soft-deleted row exists with this `(tenantId, email)`, restore it** (clear `deletedAt`, set role to the new invite's role). This preserves the original `id` so all their old history (deals, audit) re-attaches naturally.
+- **Going with #2.** It's the right product shape — "Alice came back" should re-light the same Alice. Implementation: invite-accept checks for a soft-deleted match before creating; if found, updates instead.
+
+### 2.8 Last-OWNER guard — the SQL.
+- For both delete and role-change-from-OWNER, the guard runs inside the same Prisma transaction:
+  ```ts
+  if (target.role === 'OWNER') {
+    const remainingOwners = await tx.user.count({
+      where: { tenantId: ctx.tenantId, role: 'OWNER', id: { not: target.id }, deletedAt: null },
+    });
+    if (remainingOwners === 0) {
+      throw new AppError('LAST_OWNER_PROTECTED', 422,
+        "Can't remove or demote the last OWNER. Promote someone else to OWNER first.");
+    }
   }
   ```
-- **One service function** computing all four metrics, parallelizing via `Promise.all` where safe.
 
-### 2.9 Performance + indexes.
-- Existing indexes cover the new aggregates:
-  - `Deal @@index([tenantId, status, stageId])` → covers OPEN-by-tenant + WON/LOST-by-tenant scans.
-  - `Deal @@index([tenantId, deletedAt])` → soft-delete filter is index-friendly.
-  - `Invoice @@index([tenantId, status, issueDate])` (existing) → covers the trailing-30 PAID query.
-  - **New composite suggested:** `Deal @@index([tenantId, status, actualCloseDate])` for the won/lost-by-window query. Add it in this story's migration.
-- **No materialized views, no caching layer.** Even on a 50k-deal tenant, these aggregates run in <50ms. Revisit when a real customer's data shows otherwise.
-
-### 2.10 Tenant scoping — defense in depth.
-- The `prisma()` extension auto-filters Deal + Invoice by tenant. **Even so**, the service explicitly passes `where: { tenantId: ctx.tenantId, ... }` so cross-tenant leakage requires both a query bug AND an extension bug (defense in depth).
-- The handler runs through `requireTenant` middleware (existing).
-- Test (§4) seeds two tenants with overlapping data and asserts zero leakage.
-
-### 2.11 Out of scope.
-- **True MRR / ARR / churn.** No subscription model exists.
-- **Charts / sparklines / trend lines.** Cards only this story.
-- **Per-owner / per-stage / per-source breakdowns.** Cards aggregate at the tenant level.
-- **Conversion funnel** (lead → contact → deal → invoice → paid). Future analytics story.
-- **CSV / Excel export of the KPIs.** Future polish.
-- **WebSocket push of KPI updates.** Cards refresh on filter change + a 60s refetch interval — that's enough.
-- **Cached / materialized aggregates.** Live aggregation is fast enough at the data scales we have.
-- **Comparison to previous period** ("won deals: 12 ▲ +30% vs last month"). Future polish — needs another query.
-- **Currency normalization (FX)** — naive sum + flag this story.
-- **Permission gating beyond auth.** All authenticated tenant users see the dashboard. Per-role gating (e.g., MEMBER can't see won/lost values) is a future ACL story.
-- **URL-sync of the date filter.** Component state only this story.
+### 2.9 Out of scope.
+- **Email change.** Re-verification flow + session invalidation = its own story.
+- **Hard-delete (purge).** Future "GDPR erasure" story; complex because of FK references to audit + invoices.
+- **Bulk operations** (delete N users at once). MVP is one-at-a-time.
+- **Permission groups / custom roles.** RBAC stays at OWNER/ADMIN/MEMBER.
+- **Activity timeline per user** ("Alice did X yesterday"). Future "user detail" page.
+- **Pending-invite management** (cancel sent invite, resend). The Invite table exists but its lifecycle UX is its own story.
+- **Phone-number editing on profile.** Future polish.
+- **2FA / SSO / SAML** — way out.
+- **Audit-log entries for user edits.** The existing audit module covers invoices + payments; extending it to USER actions is a logical next step but adds surface beyond the AC.
+- **Email notification when a member is deleted.** "You've been removed from Acme" courtesy email — future polish.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ optional `Deal @@index([tenantId, status, actualCloseDate])` for the won/lost-by-window query) · `packages/db/prisma/migrations/<ts>_deal_close_date_index/migration.sql` |
-| Shared types | `packages/shared-types/src/analytics.ts` (NEW — `SalesKpisResponse` + `SalesKpisQuery` + `KpiRange`) · `packages/shared-types/src/index.ts` (re-export) |
-| API (new) | `apps/api/src/modules/analytics/service.ts` · `apps/api/src/modules/analytics/controller.ts` · `apps/api/src/modules/analytics/routes.ts` · `apps/api/src/modules/analytics/schema.ts` (Zod for the query) |
-| API (modify) | `apps/api/src/app.ts` (mount the router under `/analytics`) |
-| API tests | `apps/api/src/modules/analytics/sales-kpis.test.ts` (~6 cases — see §4) |
-| FE (new) | `apps/web/src/features/dashboard/api/useSalesKpis.ts` (`useQuery(['analytics','sales-kpis', range])`) · `apps/web/src/features/dashboard/components/KpiCard.tsx` (label + big number + secondary line + tooltip) · `apps/web/src/features/dashboard/components/SalesKpiGrid.tsx` (grid of 4 cards + skeleton + error state) · `apps/web/src/features/dashboard/components/DateRangePicker.tsx` (preset buttons + custom popover) · `apps/web/src/features/dashboard/utils/formatMoney.ts` (BigInt cents → ₹/locale string) |
-| FE (modify) | `apps/web/src/features/dashboard/pages/DashboardPage.tsx` (replace the empty-state card with `<DateRangePicker>` + `<SalesKpiGrid>`) |
-| Postman | New "Analytics" folder — `GET Sales KPIs` with example query params |
-| Docs | `user_manual.html` — new section "Sales KPIs (dashboard)" describing the four cards + tooltip on the MRR caveat |
+| DB | `packages/db/prisma/schema.prisma` (+ `User.deletedAt`, `User.deletedByUserId`; relax `(tenantId, email)` to a partial unique `WHERE deleted_at IS NULL`) · `packages/db/prisma/migrations/<ts>_user_soft_delete/migration.sql` |
+| Shared types | `packages/shared-types/src/auth.ts` (extend `MemberDTO` with `phoneNumber`/`isVerified`/`createdAt`/`deletedAt`/`deletedByUserId`) · `packages/shared-types/src/user.ts` (NEW — `UpdateMemberInput`, `MemberListQuery`) · `packages/shared-types/src/index.ts` (re-export) |
+| API (modify) | `apps/api/src/shared/db.ts` (add `User` to `SOFT_DELETABLE_MODELS`; add `User` to `TENANT_SCOPED_MODELS` if not already — verify) · `apps/api/src/shared/middleware/requireAuth.ts` (DB lookup gate `deletedAt IS NULL`; 60s LRU cache) · `apps/api/src/shared/chat/gateway.ts` (same gate on socket connect) · `apps/api/src/modules/users/service.ts` (extend `listMembers` with `includeDeleted`, add `updateMember`, `softDelete`, `restore`; extend invite-accept to revive soft-deleted rows) · `apps/api/src/modules/users/controller.ts` (handlers for the three new endpoints + `includeDeleted` query) · `apps/api/src/modules/users/routes.ts` (3 new routes + extend GET) · `apps/api/src/modules/users/schema.ts` (Zod for `UpdateMemberInput`) · `apps/api/src/modules/auth/refresh.ts` (gate on `deletedAt`) |
+| API tests | `apps/api/src/modules/users/admin-edit.test.ts` (~6 cases — see §4) · `apps/api/src/modules/users/admin-soft-delete.test.ts` (~6 cases) · existing `list-members.test.ts` (UPDATE: assert new fields on the DTO; assert soft-deleted excluded) · existing `invite.test.ts` (UPDATE: re-invite soft-deleted email → revives the same row) |
+| FE (new) | `apps/web/src/features/team/pages/TeamPage.tsx` (table view + filter tabs + actions menu) · `apps/web/src/features/team/components/EditMemberDialog.tsx` (name + role form with guard hints) · `apps/web/src/features/team/components/RemoveMemberDialog.tsx` (typed-confirm) · `apps/web/src/features/team/api/useUpdateMember.ts` · `apps/web/src/features/team/api/useSoftDeleteMember.ts` · `apps/web/src/features/team/api/useRestoreMember.ts` |
+| FE (modify) | `apps/web/src/features/team/api/useMembers.ts` (accept `{ includeDeleted }`) · `apps/web/src/features/team/schema.ts` (add `updateMemberSchema`) · `apps/web/src/app/router.tsx` (add `/settings/team`) · `apps/web/src/app/Sidebar.tsx` (add "Team" link under Setup, ADMIN+ only) · `apps/web/src/features/dashboard/pages/DashboardPage.tsx` (the "Invite teammate" button keeps working — point it at `/settings/team` as well, OR keep the dialog and add a "Manage team" link) |
+| FE tests | none new (component-test ceremony for jsdom is heavyweight; manual + e2e covers it) |
+| Postman | "Users" folder updated — `GET Members` (with `includeDeleted=1` example), new `PATCH Update member`, new `DELETE Remove member`, new `POST Restore member` |
+| Docs | `user_manual.html` — new "Team management" section under Account & team |
 
 ## 4. Implementation Steps
 
 ### 4.1 DB
-1. **Schema** — add the new compound index on `Deal`:
+1. **Schema** — add to `User`:
    ```prisma
-   @@index([tenantId, status, actualCloseDate])
+   deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+   deletedByUserId String?   @map("deleted_by_user_id") @db.Uuid
+   deletedBy       User?     @relation("usersDeletedBy", fields: [deletedByUserId], references: [id], onDelete: SetNull)
+   usersDeleted    User[]    @relation("usersDeletedBy")
    ```
-2. **Migration** `<ts>_deal_close_date_index` — single `CREATE INDEX` statement; non-blocking (`CONCURRENTLY` not needed at our scale but doesn't hurt to add).
-3. `prisma generate` + apply to dev + test DBs.
+2. **Replace `@@unique([tenantId, email])`** with a partial unique index built in the migration:
+   ```sql
+   ALTER TABLE "users" DROP CONSTRAINT "users_tenantId_email_key";
+   CREATE UNIQUE INDEX "users_tenant_email_active_uq"
+     ON "users" ("tenant_id", "email") WHERE "deleted_at" IS NULL;
+   ```
+3. Add `@@index([tenantId, deletedAt])` for the list query.
+4. Migration `<ts>_user_soft_delete` — add columns + drop-and-recreate the unique index.
+5. Apply to dev + test DBs; `prisma generate`.
 
-### 4.2 Shared types (`packages/shared-types/src/analytics.ts`)
-```ts
-export interface KpiRange { from: string; to: string; }   // YYYY-MM-DD
+### 4.2 BE — Prisma extension wires
+1. **`shared/db.ts`** — add `"User"` to `SOFT_DELETABLE_MODELS`. The existing extension already injects `deletedAt: null` on `WHERE_OPS` for soft-deletable models; this gives us free filtering on every user query.
+2. **`runIncludeDeleted`** wrapper — already exists; the `GET /users?includeDeleted=1` handler wraps its call with it.
 
-export interface SalesKpisQuery {
-  from?: string;  // default: start of current month (IST)
-  to?: string;    // default: today (IST)
-}
+### 4.3 BE — auth gate on `deletedAt`
+1. **`shared/middleware/requireAuth.ts`** — after JWT verify, look up the user (60s LRU cache keyed by userId, value `{ deletedAt }`). If `deletedAt !== null`, throw `AppError('USER_DEACTIVATED', 401, ...)`.
+   - Use a tiny module-level `Map<string, { until: number; deletedAt: Date | null }>` with manual eviction; no LRU dep.
+2. **`shared/chat/gateway.ts::gatewayAuthMiddleware`** — same lookup. Use `rawPrisma()` (no tenant scoping needed — userId is global-unique).
+3. **`modules/auth/refresh`** — same check.
 
-export interface SalesKpisResponse {
-  range: KpiRange;
-  currency: string;
-  mixedCurrencies: boolean;
-  mrr: {
-    window: KpiRange;
-    revenueCents: string;
-    paidInvoiceCount: number;
-  };
-  pipelineValue: {
-    openDealCount: number;
-    valueCents: string;
-  };
-  won: { dealCount: number; valueCents: string; };
-  lost: { dealCount: number; valueCents: string; };
-}
-```
+### 4.4 BE — service
+1. **`listMembers(ctx, { includeDeleted })`** — return new fields. When `includeDeleted` is true (and ADMIN+), wrap the call in `runIncludeDeleted(...)`. Map the rows into the new `MemberDTO`.
+2. **`updateMember(ctx, targetId, { name?, role? })`:**
+   - Load the target via tenant-scoped `prisma()` (404 if not found).
+   - Refuse self-target if changing `role` (allow self name-edit but route to `/users/me`).
+   - Apply role-guard matrix (§2.4): OWNER promotion / demotion gated to OWNER actor; last-OWNER guard.
+   - Update inside a tx.
+   - Return updated DTO.
+3. **`softDelete(ctx, targetId)`:**
+   - Refuse self.
+   - Last-OWNER guard.
+   - Tx: `user.update({ where: { id }, data: { deletedAt: now, deletedByUserId: ctx.userId } })` + cache invalidation.
+4. **`restore(ctx, targetId)`:**
+   - Wrap in `runIncludeDeleted` to find the soft-deleted row.
+   - 404 if not soft-deleted (or not found).
+   - Tx: clear `deletedAt`/`deletedByUserId`. Email-uniqueness conflict possible if a fresh user was created with the same email — return 409 `EMAIL_TAKEN` if so; the user manual mentions it.
+5. **Invite-accept revive logic** — in `auth/accept-invite` (or wherever invite acceptance lives): before creating a User, check via `runIncludeDeleted` for a soft-deleted row matching `(tenantId, email)`. If found, update (clear `deletedAt`, set role from invite, set new `passwordHash`). Else create.
 
-### 4.3 BE — service (`modules/analytics/service.ts`)
-1. **`getSalesKpis(ctx, { from, to })`** signature.
-2. Compute the IST-midnight range:
+### 4.5 BE — controller + routes + schema
+1. **`schema.ts`** — `updateMemberSchema = z.object({ name?: z.string().trim().min(1).max(120), role?: z.enum(["OWNER","ADMIN","MEMBER"]) }).refine(...)`.
+2. **`controller.ts`** — three new handlers (`updateMember`, `softDelete`, `restore`) + extend `list` to read `req.query.includeDeleted`.
+3. **`routes.ts`:**
    ```ts
-   const istMidnight = (yyyyMmDd: string) =>
-     new Date(`${yyyyMmDd}T00:00:00.000+05:30`);
-   const fromAt = istMidnight(from);
-   // `to` is inclusive end-of-day → exclusive next-day midnight.
-   const toExclusive = new Date(istMidnight(to).getTime() + 24 * 3600_000);
+   usersRouter.get("/", ...requireTenant, asyncHandler(controller.list));
+   usersRouter.patch("/:id", ...requireTenant, requireRole("ADMIN"),
+     validate(updateMemberSchema, "body"), asyncHandler(controller.updateMember));
+   usersRouter.delete("/:id", ...requireTenant, requireRole("ADMIN"),
+     asyncHandler(controller.softDelete));
+   usersRouter.post("/:id/restore", ...requireTenant, requireRole("ADMIN"),
+     asyncHandler(controller.restore));
    ```
-3. **Run all 4 aggregates in `Promise.all`:**
-   - `prisma().deal.aggregate({ where: { status: 'OPEN' }, _sum: { valueCents: true }, _count: true })` → pipelineValue.
-   - `prisma().deal.aggregate({ where: { status: 'WON', actualCloseDate: { gte: fromAt, lt: toExclusive } }, _sum, _count })` → won.
-   - Same for `LOST`.
-   - **MRR (always trailing-30):**
-     ```ts
-     const mrrTo = new Date();
-     const mrrFrom = new Date(mrrTo.getTime() - 30 * 24 * 3600_000);
-     prisma().invoice.aggregate({
-       where: { status: 'PAID', issueDate: { gte: mrrFrom, lt: mrrTo } },
-       _sum: { totalCents: true },
-       _count: true,
-     });
-     ```
-4. **Tenant primary currency:** `prisma().deal.groupBy({ by: ['currency'], where: { status: 'OPEN' }, _count: true })`. Pick the highest-count row; if multiple currencies present → `mixedCurrencies: true`. If none → "INR".
-5. **BigInt → string** on the way out (every `valueCents` / `revenueCents` field).
 
-### 4.4 BE — schema + controller + routes
-1. **`schema.ts`** — Zod for the query:
-   ```ts
-   export const salesKpisQuerySchema = z.object({
-     from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-   }).superRefine((q, ctx) => {
-     if (q.from && q.to && q.from > q.to)
-       ctx.addIssue({ path: ['from'], message: 'from must be <= to', code: 'custom' });
-     // 365-day max span (computed in service).
-   });
-   ```
-2. **`controller.ts`** — `getSalesKpis(req, res)` — apply defaults if missing (start of current month / today in IST), call service, `ok(res, dto)`.
-3. **`routes.ts`** — `GET /sales-kpis` mounted under `analyticsRouter`. Wrap with `requireTenant` middleware.
-4. **`app.ts`** — `app.use('/analytics', analyticsRouter)`.
+### 4.6 BE — tests
+1. **`admin-edit.test.ts` (~6 cases):**
+   - Happy: ADMIN edits MEMBER's name → 200, returned DTO has new name.
+   - ADMIN edits MEMBER's role to ADMIN → 200.
+   - ADMIN attempts MEMBER → OWNER promotion → 403 `CANNOT_INVITE_OWNER` (reuse the existing code).
+   - OWNER demotes ADMIN → 200; ADMIN demotes OWNER → 403.
+   - Self-role-edit → 422 `CANNOT_EDIT_SELF_ROLE`.
+   - Last-OWNER demotion → 422 `LAST_OWNER_PROTECTED`.
+2. **`admin-soft-delete.test.ts` (~6 cases):**
+   - Happy: ADMIN deletes MEMBER → 204; subsequent `GET /users` doesn't include them.
+   - Deleted user's old JWT → 401 `USER_DEACTIVATED`.
+   - Self-delete → 422 `CANNOT_DELETE_SELF`.
+   - Last-OWNER delete → 422 `LAST_OWNER_PROTECTED`.
+   - Restore → 200; user can sign in again with old password.
+   - Re-invite soft-deleted email → invite-accept revives the SAME id (deals/leads still attributed).
+3. **Update existing `list-members.test.ts`** — assert the new fields are present; soft-deleted excluded by default; included with `?includeDeleted=1` for ADMIN+.
 
-### 4.5 BE tests (`sales-kpis.test.ts`, ~6 cases)
-1. **Empty tenant** → all numbers are 0 / null currency = "INR".
-2. **Pipeline math**: seed 3 OPEN deals (₹100 + ₹200 + ₹50), 1 WON, 1 LOST → `pipelineValue.openDealCount = 3` and `pipelineValue.valueCents = "35000"` (in paise).
-3. **Won/lost in window**: seed 2 WON deals — one with `actualCloseDate` inside the range, one outside → response counts only the inside one.
-4. **MRR ignores user-filter range**: seed a paid invoice 25 days ago + another 60 days ago. Pass `from=today, to=today`. Expect MRR includes only the 25-day-old invoice (trailing-30 from today, not the user's filter window).
-5. **Cross-tenant isolation**: seed tenant A with one WON deal, tenant B with another WON deal. Tenant A's response shows count=1, value matches its own deal (not tenant B's).
-6. **Mixed currencies flag**: seed tenant with one INR + one USD OPEN deal → `mixedCurrencies: true`.
+### 4.7 FE — TeamPage
+1. **Route** `/settings/team` mounted in `router.tsx`. Sidebar adds "Team" link under Setup (ADMIN+ only via the existing `adminOnly` flag).
+2. **Page layout:** dense table with columns: avatar (initials chip) · name · email · role badge · joined date · status (Active / Pending invite / Removed) · actions menu (3-dot).
+3. **Filter tabs:** "Active" (default) / "Removed" (loads with `includeDeleted=1` and shows only `deletedAt !== null`).
+4. **Actions menu:**
+   - Active row: Edit · Remove
+   - Removed row: Restore
+5. **Edit dialog (`EditMemberDialog.tsx`):** name input + role select, with the role options disabled per the §2.4 matrix (computed against `useCurrentRole`). Show a hint line: "Only an OWNER can promote to OWNER", etc.
+6. **Remove dialog (`RemoveMemberDialog.tsx`):** typed-confirm — must type the email to enable the destructive button. Shows red callout: "This person will be signed out and won't be able to access this workspace. Their existing deals/invoices/audit history stay attributed to them."
+7. **Optimistic mutations:** edit + delete + restore all invalidate `["team","members"]` and the `includeDeleted` variant.
 
-### 4.6 FE — money formatter (`utils/formatMoney.ts`)
-```ts
-export function formatMoneyCents(cents: string | number, currency = "INR"): string {
-  const rupees = Number(BigInt(cents)) / 100;
-  return rupees.toLocaleString("en-IN", {
-    style: "currency",
-    currency,
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  });
-}
-```
-For numbers >100k, format with `1.2 L` / `1.2 Cr` shorthand if the card width is tight (responsive helper). MVP: just locale string with no fraction digits.
+### 4.8 FE — hooks
+1. `useUpdateMember()` — `PATCH /users/:id`; on success `queryClient.invalidateQueries(["team","members"])`.
+2. `useSoftDeleteMember()` — `DELETE /users/:id`.
+3. `useRestoreMember()` — `POST /users/:id/restore`.
+4. `useMembers({ includeDeleted? })` — extend to pass the query param.
 
-### 4.7 FE — `useSalesKpis` hook
-- `useQuery({ queryKey: ['analytics','sales-kpis', range], queryFn: () => api.get(...), refetchInterval: 60_000, staleTime: 30_000 })`.
-- 60s refetch is enough for "live-ish" tile updates without hammering the API.
-
-### 4.8 FE — `KpiCard.tsx`
-- Props: `{ label: string; value: string; secondary?: string; tooltip?: string; tone?: 'brand' | 'emerald' | 'rose' }`.
-- Card body: eyebrow label (text-xs uppercase) + huge number (text-3xl font-semibold tabular-nums) + small secondary line (e.g., "12 deals") + a tiny info-icon that opens a Radix tooltip with the explainer.
-- Tones: pipeline = brand, won = emerald, lost = rose, MRR = brand (with the explainer tooltip).
-
-### 4.9 FE — `DateRangePicker.tsx`
-- Three preset chips (Today / This month / Last 30 days) + Custom button.
-- Custom opens a small popover with two `<input type="date">`s.
-- Emits `{ from, to }` (YYYY-MM-DD strings) via `onChange`.
-- Default selection: "This month".
-
-### 4.10 FE — `SalesKpiGrid.tsx` + `DashboardPage.tsx`
-- Grid: `grid-cols-1 sm:grid-cols-2 lg:grid-cols-4`.
-- Pulls `data` + `isLoading` + `isError` from `useSalesKpis(range)`.
-- Loading: 4 skeleton cards.
-- Error: one card spanning the grid with "Couldn't load KPIs · Retry" button (calls `refetch`).
-- DashboardPage wires `<DateRangePicker>` above the grid + replaces the empty-state card with `<SalesKpiGrid>`.
-
-### 4.11 Docs (`user_manual.html`)
-- New section "Sales KPIs (dashboard)" with: what each card means; the MRR caveat; the date-range picker; "data refreshes every 60 seconds".
+### 4.9 Docs
+- Add a "Team management" section under "Account & team" in `user_manual.html`: how to view, edit, remove, restore. Note the OWNER demotion guard + the typed-confirm step.
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — Dashboard loads with all 4 KPIs | `sales-kpis.test.ts → "empty tenant" + "pipeline math"`. Manual: log in, go to /dashboard → 4 cards appear with current-month numbers. |
-| 2 — Date range filter recalculates | `sales-kpis.test.ts → "won/lost in window"`. Manual: change filter to "Last 30 days" → won/lost numbers update; MRR card stays the same (trailing-30 by design). |
+| 1 — Active member list visible to ADMIN+ | `list-members.test.ts → "ADMIN sees full directory with new fields"`. Manual: log in as OWNER, click Team in sidebar → table renders rows. |
+| 2 — Edit name + role with guards | `admin-edit.test.ts → all 6 cases`. Manual: open Edit dialog on a MEMBER → flip role to ADMIN → Save → toast + table updates. |
+| 3 — Typed-confirm soft-delete | `admin-soft-delete.test.ts → "ADMIN deletes MEMBER"`. Manual: open Remove dialog → type wrong email → button stays disabled; type correct email → confirm → row disappears from Active filter. |
+| 4 — Restore from Removed filter | `admin-soft-delete.test.ts → "Restore"`. Manual: switch tab to Removed → click Restore on the row → toast + row moves back to Active. |
+| 5 — Last-OWNER guard | `admin-edit.test.ts + admin-soft-delete.test.ts` cover the 422 paths. Manual: with one OWNER and one ADMIN, attempt to demote the OWNER → inline error "Promote someone else to OWNER first". |
 
 ## 6. Definition of Done
-**DB:** new compound index applied to dev + test.
-**BE:** `/analytics/sales-kpis` endpoint live · tenant-scoped + soft-delete-aware aggregations · 6 new tests + existing chat/notification/payment tests still green · ESLint + typecheck clean.
-**FE:** dashboard page replaces the empty card with the KPI grid · `<DateRangePicker>` controls the range · 60s refetch · sonner-style error toast on retry · web typecheck clean.
-**Ship:** Postman entry · `user_manual.html` updated · PR linked to Jira `14.1` with the MRR-proxy note named in §7.
+**DB:** `deletedAt` + `deletedByUserId` on `users`; partial unique on `(tenant_id, email) WHERE deleted_at IS NULL`; migrations applied to dev + test.
+**BE:** new `PATCH /users/:id`, `DELETE /users/:id`, `POST /users/:id/restore` endpoints; `GET /users?includeDeleted=1` flag; auth middleware + chat gateway both gate on `deletedAt`; invite-accept revives soft-deleted rows; ~12 new tests + every existing user/auth/chat test still green; ESLint + typecheck clean.
+**FE:** `/settings/team` page with active/removed tabs, actions menu, edit dialog (with role-guard hints), typed-confirm remove dialog, restore action; sidebar entry under Setup (ADMIN+); existing leads-assignee picker still loads via `useMembers()` with no breakage; web typecheck clean.
+**Ship:** `user_manual.html` "Team management" section · Postman folder updated with the 3 new entries · PR linked to Jira `15.1` with the soft-delete-vs-hard-delete + last-OWNER-guard rationale named in §7.
 
 ## 7. Notes / Decisions
-- **MRR is a proxy.** The schema doesn't model subscriptions, so "MRR" here means "trailing-30-day paid-invoice revenue". Tooltip says so. When recurring billing lands as a real feature, the SQL behind this card switches; the contract / shape stays.
-- **MRR doesn't honor the user's date filter.** Trailing-30 is a snapshot, not a windowed metric. The label-line under the MRR card says "(trailing 30 days)" so users aren't confused.
-- **Pipeline is "current snapshot", not windowed.** Deal stage history could time-travel pipeline value, but that's a separate analytics story.
-- **Won/Lost windowed by `actualCloseDate`, not `updatedAt`.** Editing a won deal's note shouldn't reshuffle the dashboard.
-- **Naive cross-currency sum + a flag.** 99% of this user base is INR-only; FX normalization is a future story. Until then, mixed-currency tenants see a tooltip warning that numbers are summed in cents.
-- **One endpoint, four metrics.** Round-tripping four endpoints would multiply auth + scoping overhead; one indexed query per metric runs under 50ms even on 50k-deal tenants.
-- **No URL-sync of the filter.** Component-state only. URL-sync is polish; not required for AC.
-- **No comparison-to-previous-period.** "Won 12 ▲ +30% vs last month" is future polish; needs another query and would double the wire payload.
-- **No charts / sparklines.** Cards only this story. The dashboard's chart layer is its own multi-day story (lead funnel, deal-velocity heatmap, etc.).
-- **No caching / materialized aggregates.** Live SUMs are sub-50ms at our data scales. Revisit if real customer data shows hot spots.
-- **No per-role gating.** All authenticated tenant users see the cards. If product asks to hide won-revenue from MEMBERs, that's a future ACL pass.
-- **No exports.** CSV / Excel of the KPIs is a follow-up.
-- **Server timezone is IST.** Date inputs are date-only strings; the API anchors at IST midnight (consistent with invoice issueDate semantics).
-- **Soft deletes auto-excluded.** The Prisma extension's `WHERE deletedAt IS NULL` filter applies; no manual filter needed in the service.
-- **Defense in depth on tenant scoping.** Service explicitly passes `tenantId` even though the extension would inject it; cross-tenant leakage now requires two bugs aligning.
-- **Future MRR upgrade plan.** When `Subscription` / `RecurringPlan` lands, MRR = SUM(active subscription monthly value). Card / endpoint shape unchanged; the SQL underneath flips. Tooltip text is the only FE change.
+- **Soft-delete, not hard-delete.** `User.id` is referenced by deals, invoices, audit log, payments, chat messages — hard-deleting either fails (Restrict) or silently corrupts attribution. Soft-delete keeps every reference valid; the row is just marked dead.
+- **Last-OWNER guard, server-side, on every change.** The same SQL gates both delete and role-change-from-OWNER. Two bugs would have to align to lock a tenant out — and the FE can't bypass it.
+- **Self-delete refused.** A footgun (instant lockout). Self-name-edit stays on `/users/me`; admin-edit endpoint refuses self-targets for role changes.
+- **Auth middleware gates on `deletedAt`.** Without this, a soft-deleted user with a fresh JWT can keep using the app for 15 min. The DB roundtrip is cheap (1 indexed lookup) and cached for 60s. Same gate on the chat socket so an active connection drops on next handshake.
+- **Re-inviting a soft-deleted email revives the same id.** Preserves their old deals/invoices/audit history rather than creating an orphan. Requires the invite-accept code path to look up via `runIncludeDeleted`.
+- **Partial unique on `(tenant_id, email) WHERE deleted_at IS NULL`.** Lets a tenant have a "deleted Alice" + a "fresh Alice" if they really want; the revive path makes that the rare case.
+- **No audit-log entry on user edits this story.** Adding `USER_UPDATED` / `USER_DELETED` action types is logical next-pass but expands scope. Today the audit module covers invoices + payments — extending it is its own ticket.
+- **No "you were removed" courtesy email.** Future polish; the soft-delete flips the user out of the workspace cleanly without it.
+- **Email change is out.** Re-verification flow + session invalidation = its own multi-week story.
+- **`MemberDTO` extended is non-breaking.** Existing consumers (leads-assignee picker) read `{ id, name, email, role }`; new fields are additive.
+- **Removed filter is opt-in.** ADMIN has to actively switch tabs to see soft-deleted rows. Active is the default — keeps the table tidy.
+- **Typed-confirm for delete.** Matches the project's destructive-action pattern (Story 10.x trash); the user must type the target's email to enable the red button.
+- **No bulk operations.** One-at-a-time. Bulk is its own UX (multi-select + bulk action bar).
+- **No phone-number editing yet.** The `phoneNumber` column shipped in Story 13.1+13.2 for SMS; the profile UI to set it is future polish.
+- **Sidebar entry placed under Setup.** Same group as Settings + Audit log; ADMIN+ only via the existing `adminOnly` flag.
+- **The Dashboard's "Invite teammate" button stays.** It's a useful entry-point. The TeamPage gets its own "Invite" button at the top-right that opens the same dialog.
