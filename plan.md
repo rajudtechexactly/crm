@@ -26,223 +26,243 @@ Multi-tenant B2B SaaS — CRM + GST Invoicing for Indian freelancers/SMBs. Respo
 
 ## 1. Story (paste here)
 
-**Jira ID:** `12.5` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 5`
-**Title:** File Attachments + Voice Chat + Emojis
-**Description:** Upload images/PDFs; stored in Cloudinary, link shared in message.
+**Jira ID:** `12.6` · **Epic:** Chat System (Phase 3) · **Priority / Points:** `P2 | 8`
+**Title:** Video Calls — 1:1 + Group Mesh (≤4 participants, fully free, no SFU)
+**Description:** Add audio + video calling on top of existing chat conversations. DIRECT conversations get classic 1:1 P2P calls; GROUP conversations get full-mesh group calls capped at 4 concurrent participants (mesh's practical limit on typical home upload links). Pure WebRTC — signaling rides on the existing Socket.IO gateway, ICE uses Google's free public STUN servers, **no TURN, no SFU, no recording, no screen share, no LiveKit**. Zero infrastructure cost, zero new accounts, zero new env vars.
 **Acceptance Criteria:**
-- AC1 — Given a 5MB file, When uploaded, Then the Cloudinary URL is returned and embedded in the message.
-- AC2 — Given a >10MB file, When uploaded, Then 413 is returned.
+- AC1 — Given a DIRECT conversation, When user A clicks the call button, Then user B receives a full-screen incoming-call modal with ringtone + Accept/Decline; on Accept, both users see each other's video and hear each other's audio within ~3s on a normal home network.
+- AC2 — Given a GROUP conversation with ≤4 members, When members join the call, Then each sees one tile per remote participant + their own local Picture-in-Picture; a 5th invitee is rejected by the server with `CALL_FULL` (HTTP-equivalent over WS).
+- AC3 — Given any participant clicks Hangup or closes the tab, Then within 5s the other participants see them removed from the grid.
+- AC4 — Given a participant toggles mic-mute or camera-off, Then within 1s the other participants see the change reflected on that participant's tile (greyed video / mic-off icon).
 
 ---
 
 ## 2. Context Check
-- **Three features in the title; only one (file attachments) has ACs + a coherent 5 SP shape.** The description only talks about uploads; the ACs only test uploads. **Voice chat** is a 21+ SP undertaking (WebRTC peer connections, signaling server, ICE/STUN/TURN, media stream UI, browser permissions UX, fallback polling) — it cannot honestly fit alongside a 5 SP attachment feature. **Emojis** is small enough to bundle (~1 SP) and lifts the chat UX visibly. This plan ships **attachments + a small emoji picker**; voice chat gets a stub note in §7 spelling out why it's a separate epic.
-- **What exists going in.**
-  - **Cloudinary file storage** is already wired in `shared/storage/FileStorage.ts` (Story 2.4 — tenant logo). The interface has one method (`uploadLogo`); we generalize it by adding a second method (`uploadChatAttachment`) that stores under a different folder + returns the URL + bytes + width/height (when image). The `MemoryFileStorage` test mock gets a parallel method.
-  - **Multer** is already wired in `shared/upload.ts` with two existing presets (`logoUpload`, `csvUpload`). Adding a third (`chatAttachmentUpload`) follows the same shape: memory storage + size limit + fileFilter on mime type.
-  - **`Message` model** has `body: VarChar(4000)` and no attachment fields. We add four nullable columns: `attachment_url`, `attachment_mime_type`, `attachment_name`, `attachment_size_bytes`. Plus `attachment_width` + `attachment_height` for inline image rendering. Single attachment per message — multi-attachment is a future normalize-to-table change if/when we feel the pain.
-  - **Chat send endpoint** today validates `body: z.string().min(1).max(4000)`. Needs to allow body to be empty when an attachment is present, AND allow attachment to be absent when body is present. New constraint: at least one of (body, attachment) must be present.
-- **Two-step upload flow — the right shape, vs one-shot multipart-send.** Two paths considered:
-  - **A)** One multipart `POST /chat/conversations/:id/messages` request with the file inline. Simpler client-side; one HTTP roundtrip.
-  - **B)** Separate `POST /chat/uploads` (multipart) → returns `{ url, mimeType, name, sizeBytes, width?, height? }` → then the existing `POST /chat/conversations/:id/messages` (JSON) accepts the attachment fields.
-  - **Going with B.** Reasons: (1) the upload can fail or be slow on flaky networks; the user shouldn't lose their typed body if the upload errors halfway through, (2) the message-send endpoint stays JSON (axios interceptor unchanged; WS emit shape unchanged), (3) re-using the same `/chat/uploads` endpoint for future "drag image into composer" UX is trivial without touching the message routes, (4) the upload is tenant-scoped via `requireTenant` but doesn't need a `conversationId` — we can pre-upload before the user picks a destination.
-- **Validation matrix.**
-  - Allowed mime types: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`. The story says "images/PDFs" — this is a tight list. Any other type → 422 `ATTACHMENT_BAD_MIME`.
-  - Size cap: `MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024` (10 MB). Multer's `LIMIT_FILE_SIZE` → mapped to **HTTP 413 Payload Too Large** with code `ATTACHMENT_TOO_LARGE` (per AC2 verbatim — 413 not 422). The other two existing presets return 422; this one is the exception, mandated by the spec.
-  - Filename sanitization: store the original name (capped at 255 chars) on the message row for display; the public_id Cloudinary uses is derived (`crm-saas/chat/{tenantId}/{messageId-or-uploadId}`) so we never bake user-controlled filenames into URLs.
-- **Cloudinary `resource_type`.** `image` for images; `raw` for PDFs (Cloudinary treats PDFs as raw assets unless you opt into PDF-as-image transformations — which we don't need). Single helper picks the resource type from the mime.
-- **DB shape — denormalized columns on `messages`, not a join table.**
-  ```prisma
-  model Message {
-    // ... existing fields ...
-    body                  String   @db.VarChar(4000)  // becomes effectively-nullable via service-side rules
-    attachmentUrl         String?  @map("attachment_url")
-    attachmentMimeType    String?  @map("attachment_mime_type") @db.VarChar(100)
-    attachmentName        String?  @map("attachment_name") @db.VarChar(255)
-    attachmentSizeBytes   Int?     @map("attachment_size_bytes")
-    attachmentWidth       Int?     @map("attachment_width")
-    attachmentHeight      Int?     @map("attachment_height")
-  }
+- **Why mesh, not SFU.** With ≤4 participants every browser uploads ≤3 streams = manageable on a 5–10 Mbps upload link. The moment we want 5+ participants we'd need an SFU (LiveKit / mediasoup / Jitsi videobridge); the user has explicitly chosen to defer that until customer demand justifies running one. Mesh keeps the build entirely client-side: server is a dumb signaling relay, never sees media bytes. **Server enforces the cap of 4 on the `call:invite`/`call:join` paths.**
+- **Why no TURN.** TURN matters only when both peers are behind symmetric NATs / strict corporate firewalls. ~10–15% of real-world calls need it. We accept that those calls fail in this MVP — error toast says "Could not connect — try a different network." If usage data shows it's actually a problem, two follow-up paths: (a) install **coturn** on the existing API VPS (10 min config, $0), or (b) point at **Open Relay Project** (`openrelay.metered.ca` — free public TURN, no signup). Neither is in this story.
+- **Signaling rides on existing Socket.IO.** The chat gateway is already authenticated, tenant-scoped, and joins each socket to a per-user room. Reusing it for SDP/ICE relay means: no new auth surface, no new transport, no new env vars. We add a small set of `call:*` events on the same gateway. The relay logic checks: (1) sender is a member of the conversation the call belongs to, (2) target user is a current participant of the call. Anything else → silent drop + warn log.
+- **No DB changes — calls are ephemeral.** Adding a `Call` table buys nothing today (no UI consumes it; the chat thread is enough of a record). State lives in an **in-memory `Map<callId, CallState>`** on the API process, with TTL cleanup on socket-disconnect. If the API restarts, all in-flight calls die — acceptable for an MVP. Call history / missed-call notifications would be a future story (`Call` + `CallParticipant` tables + push notifications + a "Calls" tab). Out for this one.
+- **Server-side `CallState` shape:**
+  ```ts
+  type CallState = {
+    callId: string;          // uuid v4 minted by server on `call:invite`
+    tenantId: string;        // for cross-tenant isolation guard
+    conversationId: string;
+    mode: 'AUDIO' | 'VIDEO';
+    initiatorUserId: string;
+    participants: Map<string, { socketId: string; joinedAt: number; }>;
+    invitedAt: number;
+  };
   ```
-  - `body` stays NOT NULL at the DB level (we set it to "" when attachment-only, which is cheaper than a nullable column + NULLs everywhere in code). Service guard rejects `body === "" && !attachment`.
-  - Six new columns, all nullable, no new indexes. Image dimensions enable the FE to render `<img>` without layout shift before the asset loads.
-- **Emoji picker (small bonus matching the title).**
-  - Plain CSS-only picker — no `emoji-mart` dep (~150 KB). A 60-emoji curated grid covering the most-used Unicode emoji (smileys, hands, hearts, common reactions). Smile-icon button next to the paperclip in the composer; click opens a popover; click an emoji inserts it at the textarea's cursor.
-  - Browser native picker (Win+. / Ctrl+Cmd+Space) keeps working — this is just a friendlier always-available alternative.
-  - **No message reactions** in this story (👍 emoji as a reaction tag on a message). Reactions need a `MessageReaction` table + per-reaction WS events + UI affordance. Future story.
-- **FE rendering of attachments in the bubble.**
-  - **Image:** `<img src={url} class="rounded-lg max-w-[400px] max-h-[400px]" loading="lazy" />` with `width`/`height` attrs from the DB (avoids cumulative layout shift). Click → opens in new tab. No lightbox this story.
-  - **PDF:** small "card" — paperclip icon + `attachmentName` + size formatted (`1.2 MB`) + a download icon. Click → opens the URL in a new tab; the browser handles PDF preview natively.
-  - The `body` (if any) renders ABOVE the attachment in the bubble. Layout: text first, then the attachment block.
-- **WS event shape.** No change — `chat:message:new` just carries the new attachment fields on the existing payload. Receivers' `MessageBubble` re-renders with the attachment block when present.
-- **Out of scope:**
-  - **Voice chat (audio calls / voice messages).** Either interpretation is a multi-week build:
-    - *Audio calls* = WebRTC peer connections + signaling server (the existing Socket.IO gateway can carry the SDP/ICE exchange but the media path needs STUN/TURN servers, ICE candidate handling, browser mic permissions, peer connection state machine, in-call UI, screen-share later). 21+ SP minimum.
-    - *Voice messages* (record audio, upload like a file, recipient plays it back) = MediaRecorder API + a player component + the same upload pipeline as files. Smaller (~5 SP) but still its own story because the recording UX deserves design attention.
-  - **Multiple attachments per message.** Single attachment now; normalize to a `MessageAttachment` table when we feel the constraint.
-  - **Drag-and-drop into the message thread.** Future polish — the paperclip picker covers the AC.
-  - **Inline video / audio file rendering.** Out — only image and PDF this story.
-  - **PDF first-page thumbnail** (Cloudinary can transform PDFs to images). Out; the file card is enough.
-  - **Lightbox / image gallery.** Out; click-to-open-in-new-tab is the MVP.
-  - **Server-side virus scanning.** Cloudinary doesn't scan; ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees.
-  - **Per-tenant storage quotas.** Out — Cloudinary's per-tenant subdir makes accounting easy when we need it.
-  - **Attachment delete cascade** (when a message is deleted, delete the Cloudinary asset). Messages don't have a delete endpoint yet (chat is append-only). Tackle when delete lands.
-  - **Message reactions.** Out — needs its own table + event flow.
-  - **Custom emoji upload.** Way out.
-  - **Image compression before upload** (browser-side resize). Out — the 10MB cap is the gate. If users complain about long uploads, add it as polish.
-  - **Drag-paste-from-clipboard image upload.** Out; paperclip picker is the MVP.
+  Lookups are by `callId`. A garbage-collect tick every 30s drops calls older than 30 min (sanity floor).
+- **Event matrix (Socket.IO).** All events carry `callId`. Server validates membership + tenant on every relay.
+  | Event | Direction | Server action |
+  |---|---|---|
+  | `call:invite` `{ conversationId, mode }` | client → server | mint `callId`, register `CallState` with initiator only, broadcast `call:incoming` to **other** convo members' user-rooms; if `participants.length >= 4` (group already in call) → reply `call:rejected { reason: 'CALL_FULL' }` to initiator |
+  | `call:incoming` `{ callId, conversationId, mode, fromUserId, fromName }` | server → invitee | client opens IncomingCallModal |
+  | `call:accept` `{ callId }` | invitee → server | add invitee to participants; emit `call:participants` to everyone in the call (the new joiner triggers each existing participant to send them an offer) |
+  | `call:reject` `{ callId, reason? }` | invitee → server | drop invitee; if no participants left other than initiator, emit `call:ended` to initiator |
+  | `call:cancel` `{ callId }` | initiator → server | end the call before answer; emit `call:ended` to all invitees |
+  | `call:join` `{ callId }` | client → server | for "join in-progress group call" UX (later); enforce ≤4 cap |
+  | `call:leave` `{ callId }` | client → server | remove from participants; emit `call:participant-left` to others; if 0 participants left, drop the CallState |
+  | `call:participants` `{ callId, userIds[] }` | server → all participants | full roster snapshot whenever it changes |
+  | `call:offer` `{ callId, toUserId, sdp }` | client → server → target | relay verbatim only if both sender and target are participants of `callId` |
+  | `call:answer` `{ callId, toUserId, sdp }` | same | same |
+  | `call:ice` `{ callId, toUserId, candidate }` | same | same |
+  | `call:state` `{ callId, audio, video }` | client → server → all peers | broadcast mute / camera-off state for UI |
+  | `call:ended` `{ callId, reason? }` | server → all participants | terminal — clients tear down PCs and close UI |
+  - **Disconnect cleanup**: when a socket disconnects, the gateway iterates `CallState`s the user is in and emits `call:participant-left` for each; if the call empties, it's dropped.
+- **Mesh peer-pair offer/answer protocol.**
+  - When a new participant joins (server emits updated `call:participants` roster), each **existing** participant initiates `call:offer` toward the new joiner. The joiner responds with `call:answer`. ICE candidates trickle in both directions via `call:ice`. **Server is a pure relay — never inspects SDP.**
+  - Avoids the "glare" problem (both sides offering simultaneously) by making the rule deterministic: existing participants offer, new joiners answer. Server's roster ordering is the source of truth.
+- **Free STUN.** ICE config:
+  ```ts
+  const RTC_CONFIG: RTCConfiguration = {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+    ],
+  };
+  ```
+  Hardcoded constant on the FE. No env var, no key, no rate limit (Google's been running these since 2010). Future TURN can be added by extending this array.
+- **Permissions UX.** First call attempt fires `getUserMedia({ audio: true, video: mode === 'VIDEO' })`. Browsers gate on a permission prompt. Failures we handle:
+  - `NotAllowedError` (user clicked Deny) → toast "Camera/mic access denied. Update site permissions and try again." + close call view.
+  - `NotFoundError` (no device) → toast "No camera or microphone found."
+  - `NotReadableError` (device in use by another app) → toast "Camera or mic is in use by another app."
+  - Generic → toast with the error message.
+- **Ringtone.** Reuse the existing `playMessageChime()` infra — duplicate-and-tweak into `playRingtone()` that loops a 1.5s two-tone WAV until accept/decline/timeout (45s). Same base64 data-URI approach, no new asset. Also the existing user-gesture unlock in `sound.ts` covers this (page is already unlocked by the time someone clicks the call button).
+- **Group-cap enforcement on the FE too (defense in depth).** The `CallButton` reads `conversation.members.length`; for GROUP convos with >4 members the button is disabled with tooltip "Group calls are limited to 4 participants in this build". Server still enforces — FE check is a UX nicety.
+- **Z-index / layout strategy for the call UI.**
+  - `IncomingCallModal` — fixed `inset-0`, `z-50`, dark backdrop, centered card. Renders at the app shell level (mounted from `RequireAuth`, fed by a tiny `useIncomingCallStore` — Zustand singleton like `useChatSocket`). Means an incoming call is visible from *any* page, not just `/messages/*`.
+  - `CallView` — fixed `inset-0`, `z-40`, full-screen black background. Participant grid auto-lays-out 1×1 (1 remote), 2×1 (2 remotes), 2×2 (3 remotes). Local stream is a 200×150 PiP in the bottom-right. Controls bar at the bottom: mic toggle, cam toggle, hangup (red).
+  - The chat header gets a small `CallButton` (camera-icon, brand color). Clicking opens the call modal directly (no confirm), starts the local stream, and emits `call:invite`.
+- **Mute / camera-off semantics.** Toggling mic mutes the local `MediaStreamTrack` (`track.enabled = false`) on every existing PC's sender — no renegotiation needed. Camera off uses `replaceTrack(null)` on the video sender (so remote sees a frozen black frame instead of the last frame). Local UI shows the icons toggled. We also emit `call:state` so remotes can render the mute icon on the participant tile (a cleaner UX than relying on "is the audio level zero").
+- **Audio-only calls** (`mode: 'AUDIO'`). Same protocol; `getUserMedia({ video: false })`. UI shows avatars instead of video tiles. Saves bandwidth and is the polite default for desks-with-no-camera. Composer gets two buttons: phone icon + camera icon, side by side.
+- **Out of scope (must be explicit — story is already 8 SP):**
+  - **TURN server** (coturn or Open Relay) — accept the 10–15% strict-NAT failure rate; document in §7.
+  - **SFU / LiveKit / mediasoup** — only needed for 5+ participants, deferred until product demand.
+  - **Call history persistence** — no `Call` / `CallParticipant` tables. Future story.
+  - **Missed-call notifications** — when invitee is offline, the call simply rings and times out at 45s. No "you missed a call from X" entry in the chat thread (yet).
+  - **Browser push notifications** for calls when tab is backgrounded — title-flash + favicon-bump only.
+  - **Recording** — would need server-side stream capture (which means an SFU or a recording bot peer). Multi-week build.
+  - **Screen sharing** — `getDisplayMedia` works in browsers but adds a whole UI surface (which screen, system audio toggle, share-only-window vs full-screen). Future story.
+  - **Background blur / virtual backgrounds** — needs MediaPipe / TensorFlow.js, large bundle. Future polish.
+  - **Speaker view vs gallery toggle** — gallery only.
+  - **Reactions during call (emoji react)** — future polish.
+  - **Mobile responsive optimization** — works on mobile browsers (WebRTC is universal) but the controls bar is desktop-first; no specific mobile pass.
+  - **Renegotiation for adding mid-call screen share** — out (no screen share).
+  - **Call quality stats overlay** — future debug story.
+  - **Bandwidth-adaptive simulcast** — only an SFU can do that. Not applicable to mesh.
+  - **End-to-end encryption beyond browser default DTLS-SRTP** — DTLS-SRTP is already E2E between peers in mesh; no extra layer needed (and an SFU would be the only reason to add insertable streams).
+  - **Per-tenant call billing / usage logs.** No DB rows = no usage logs. When we do add the Call table, billing telemetry comes free.
 
 ## 3. Files to Touch
 | Layer | Path |
 |---|---|
-| DB | `packages/db/prisma/schema.prisma` (+ 6 nullable attachment columns on `Message`) · `packages/db/prisma/migrations/<ts>_chat_attachments/migration.sql` |
-| API (modify) | `apps/api/src/shared/storage/FileStorage.ts` (`uploadChatAttachment` method on `FileStorage` + `CloudinaryStorage` + `MemoryFileStorage`) · `apps/api/src/shared/upload.ts` (`chatAttachmentUpload` multer preset + `mapChatAttachmentMulterError` returning **413** for size; `MAX_CHAT_ATTACHMENT_BYTES` + `ALLOWED_CHAT_ATTACHMENT_MIME` constants) · `apps/api/src/modules/chat/schema.ts` (relax `sendMessageBodySchema`: body min 0; require at-least-one-of `body \| attachment`) · `apps/api/src/modules/chat/service.ts` (`send` accepts attachment fields + writes them on the row; `toMessageDto` includes them) · `apps/api/src/modules/chat/controller.ts` (new `uploadAttachment` handler; existing `send` accepts the new body fields) · `apps/api/src/modules/chat/routes.ts` (POST `/chat/uploads` with `chatAttachmentUpload.single("file")` middleware) |
-| Shared types | `packages/shared-types/src/chat.ts` (`ChatMessage` gains 6 attachment fields all `\| null`; new `ChatAttachmentUploadResult` shape returned by `/chat/uploads`) |
-| API tests | `modules/chat/chat-attachments.test.ts` (~5 cases: 5MB image upload returns Cloudinary URL → embed in send → DB row carries it; >10MB → 413; bad mime → 422; send with neither body nor attachment → 422; image attachment dimensions captured on response) |
-| FE (new) | `apps/web/src/features/chat/api/useUploadAttachment.ts` (multipart POST `/chat/uploads`) · `apps/web/src/features/chat/components/AttachmentChip.tsx` (preview chip in the composer for the picked file) · `apps/web/src/features/chat/components/AttachmentInBubble.tsx` (renders inline image OR PDF file card inside `MessageBubble`) · `apps/web/src/features/chat/components/EmojiPicker.tsx` (small popover with a curated 60-emoji grid; inserts at cursor) |
-| FE (modify) | `apps/web/src/features/chat/components/MessageComposer.tsx` (paperclip + smile buttons; file picker → upload → attach; emoji picker → insert) · `apps/web/src/features/chat/components/MessageBubble.tsx` (renders `<AttachmentInBubble>` when message has attachment) · `apps/web/src/features/chat/api/useSendMessage.ts` (POST body includes the attachment fields) |
-| Postman | EPIC 12 — new `Upload chat attachment` (multipart) + updated `Send message` body example showing attachment fields |
+| DB | **none** (calls are ephemeral; no schema change) |
+| API (new) | `apps/api/src/shared/chat/calls.ts` (in-memory `CallState` registry + helper functions: `createCall`, `addParticipant`, `removeParticipant`, `endCall`, `getCall`, `getCallsByUser`) |
+| API (modify) | `apps/api/src/shared/chat/gateway.ts` (register `call:*` event handlers; on socket-disconnect iterate calls and clean up) · `apps/api/src/shared/chat/types.ts` *(if exists)* — types for the new event payloads, or inline in the gateway |
+| Shared types | `packages/shared-types/src/chat.ts` (export `CallEventName` union, `CallInvitePayload`, `CallIncomingPayload`, `CallParticipantsPayload`, `CallOfferPayload`, `CallAnswerPayload`, `CallIcePayload`, `CallStatePayload`, `CallEndedPayload`; `CALL_EVENTS` const; `CallMode = 'AUDIO' \| 'VIDEO'`) |
+| API tests | `apps/api/src/shared/chat/gateway-calls.test.ts` (~10 cases — see §4) |
+| FE (new) | `apps/web/src/features/chat/socket/useCall.ts` (the heart of the FE — manages local state, RTCPeerConnections per peer, signaling, mute/cam toggles) · `apps/web/src/features/chat/socket/useIncomingCallStore.ts` (Zustand singleton — receives `call:incoming` and stores the pending invite so the modal can render from any page) · `apps/web/src/features/chat/components/IncomingCallModal.tsx` · `apps/web/src/features/chat/components/CallView.tsx` (full-screen overlay + participant grid + controls) · `apps/web/src/features/chat/components/ParticipantTile.tsx` (one tile — `<video ref autoPlay playsInline>` + name + mute icon overlay) · `apps/web/src/features/chat/components/CallButton.tsx` (camera + phone icon-buttons in chat header) · `apps/web/src/features/chat/utils/ringtone.ts` (loops a base64 WAV on a single Audio element) · `apps/web/src/features/chat/utils/rtc.ts` (`RTC_CONFIG` constant + small helpers like `applyMuteState`, `attachLocalStream`) |
+| FE (modify) | `apps/web/src/features/chat/pages/MessagesPage.tsx` (add `<CallButton>` in the header next to the bell) · `apps/web/src/app/RequireAuth.tsx` (mount `<IncomingCallModal>` + `<CallView>` so they're visible app-wide; subscribe `useIncomingCallStore` to socket) · `apps/web/src/features/chat/socket/useChatSocket.ts` (no behavior change — the new `call:*` events use the existing `on()` / `emit()` API) |
+| FE tests | none new — WebRTC interaction is too browser-API-heavy for vitest+jsdom; verified via manual checks per §5 |
+| Postman | EPIC 12 — no REST endpoints added; `WS Events` doc note in the collection root describing the `call:*` events and their payloads |
+| Docs | `user_manual.html` — add a "Voice & Video Calls" sub-entry under "Communication (chat)" with how to start/answer/leave a call + the 4-participant cap |
 
 ## 4. Implementation Steps
 
-**DB:**
-1. **Schema** — add the six nullable attachment columns to `Message`. No new indexes (we don't query by attachment fields).
-2. **Migration** `<ts>_chat_attachments` — six `ALTER TABLE messages ADD COLUMN ... NULL`. Backwards-compatible: existing rows have NULLs; readers tolerate NULLs.
+**BE — call registry (`shared/chat/calls.ts`):**
+1. Module-level `Map<string, CallState>` keyed by `callId`. Plus a reverse index `Map<string, Set<string>>` (userId → set of callIds) so disconnect cleanup is O(1) per user.
+2. **`createCall(opts)`** — validates `tenantId` + `conversationId` + `initiatorUserId`; mints `callId = randomUUID()`; registers the state with the initiator as the only participant; returns `CallState`.
+3. **`addParticipant(callId, userId, socketId)`** — refuses if already 4 participants (returns `{ ok: false, reason: 'CALL_FULL' }`); otherwise adds, returns the updated roster.
+4. **`removeParticipant(callId, userId)`** — removes; if 0 participants left, drops the state and returns `{ ended: true }`.
+5. **`endCall(callId)`** — drops the state and returns the participant list at-end (so the gateway can emit `call:ended` to everyone).
+6. **30-second GC tick** — `setInterval` removes calls older than 30 minutes (paranoia floor against leaks).
 
-**BE — storage:**
-1. **`FileStorage` interface** — add a third method:
-   ```ts
-   uploadChatAttachment(input: {
-     buffer: Buffer;
-     mimeType: string;
-     tenantId: string;
-     uploadId: string; // uuid for the public_id
-   }): Promise<{
-     url: string;
-     publicId: string;
-     bytes: number;
-     width: number | null;
-     height: number | null;
-   }>;
-   ```
-2. **`CloudinaryStorage`** — `resource_type` = `image` for `image/*`, `raw` for `application/pdf`. `public_id` = `crm-saas/chat/{tenantId}/{uploadId}`. No `overwrite: true` (each upload gets a fresh id; we never re-upload to the same public_id). Returns the secure URL + bytes from Cloudinary's response + width/height (NULL for PDFs).
-3. **`MemoryFileStorage`** — synthesizes a fake URL `memory://chat/{tenantId}/{uploadId}` + records the call so tests can assert.
+**BE — gateway wiring (`shared/chat/gateway.ts`):**
+1. **`socket.on('call:invite', ...)`** — Zod-parse payload; verify the user is a member of `conversationId`; if conv is GROUP and `members.length > 4` → reply `call:rejected { reason: 'GROUP_TOO_LARGE' }`; else `createCall`, then emit `call:incoming` to every other member's user-room.
+2. **`socket.on('call:accept', ...)`** — `addParticipant`; if `CALL_FULL` reply with `call:rejected`; else emit `call:participants` (full roster) to everyone in the call. Each existing participant's client uses this signal to start the offer→answer flow toward the new joiner.
+3. **`socket.on('call:reject', ...)`** — `removeParticipant` (well, the invitee was never in `participants` until they accepted — but the call may need to end if no one accepts and the initiator hangs up); emit `call:ended` to all addressed.
+4. **`socket.on('call:cancel', ...)`** — initiator-only; `endCall` + emit `call:ended` to all invitees.
+5. **`socket.on('call:leave', ...)`** — `removeParticipant`; emit `call:participants` to remaining; if empty, drop.
+6. **`socket.on('call:offer'/'call:answer'/'call:ice', ...)`** — relay to `toUserId`'s socket(s) **only if** both sender + target are in the call's participants. Otherwise silent-drop + warn-log.
+7. **`socket.on('call:state', ...)`** — broadcast to everyone else in the call.
+8. **On `disconnect`** — for each `callId` in the user's reverse-index set, `removeParticipant`; emit `call:participant-left` to others; if call ends, emit `call:ended`.
 
-**BE — upload middleware:**
-1. **`shared/upload.ts`** — append:
+**Tests (`gateway-calls.test.ts`, ~10 cases):**
+1. `call:invite` for DIRECT → other member receives `call:incoming` with same `callId`.
+2. `call:invite` for GROUP with 5+ members → initiator receives `call:rejected { reason: 'GROUP_TOO_LARGE' }`.
+3. `call:accept` adds the invitee to participants and broadcasts updated `call:participants` to everyone in the call.
+4. 5th `call:accept` on a 4-participant group call → `call:rejected { reason: 'CALL_FULL' }`.
+5. `call:offer` from a non-participant → silent drop; target receives nothing.
+6. `call:offer` from a participant to a non-participant target → silent drop.
+7. `call:offer` from one participant to another → target receives the relayed `call:offer` verbatim.
+8. `call:cancel` by initiator → all invitees receive `call:ended`.
+9. `call:leave` by last participant → call state is dropped; subsequent `call:offer` referencing that `callId` is silent-dropped.
+10. Socket-disconnect of a participant → others receive `call:participant-left`; if it was the last, the call ends.
+
+**FE — RTC config + helpers (`utils/rtc.ts`):**
+1. Export `RTC_CONFIG` with the two Google STUN URLs.
+2. `applyMuteState(pc, audio, video)` — flips `track.enabled` on the local audio track + uses `replaceTrack(null)` for video off.
+3. `attachLocalStream(pc, stream)` — adds all tracks to the peer connection.
+
+**FE — `useCall.ts` (Zustand singleton):**
+1. State shape:
    ```ts
-   export const ALLOWED_CHAT_ATTACHMENT_MIME = [
-     "image/png", "image/jpeg", "image/webp", "image/gif",
-     "application/pdf",
-   ] as const;
-   export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-   // ...
-   export const chatAttachmentUpload = multer({
-     storage: memoryStorage,
-     limits: { fileSize: MAX_CHAT_ATTACHMENT_BYTES, files: 1 },
-     fileFilter: chatAttachmentFileFilter,
-   });
-   export function mapChatAttachmentMulterError(err: unknown): AppError {
-     if (err instanceof MulterError && err.code === "LIMIT_FILE_SIZE") {
-       return new AppError("ATTACHMENT_TOO_LARGE", 413,  // ← AC2: 413, not 422
-         `Attachment must be ${MAX_CHAT_ATTACHMENT_BYTES / 1024 / 1024} MB or smaller`);
-     }
-     // ... shape mirrors the existing mapMulterError + mapCsvMulterError
+   type CallStore = {
+     state: 'idle' | 'inviting' | 'in-call' | 'ended';
+     callId: string | null;
+     conversationId: string | null;
+     mode: 'AUDIO' | 'VIDEO';
+     localStream: MediaStream | null;
+     localAudio: boolean;       // mic on?
+     localVideo: boolean;       // cam on?
+     peers: Map<userId, { pc: RTCPeerConnection; remoteStream: MediaStream; audio: boolean; video: boolean; name: string; }>;
+     // actions
+     start(conversationId, mode): Promise<void>;
+     accept(callId, conversationId, mode, fromUserId): Promise<void>;
+     hangup(): void;
+     toggleAudio(): void;
+     toggleVideo(): void;
+     // internal
+     _onParticipants(userIds: string[]): void;
+     _onOffer(fromUserId, sdp): Promise<void>;
+     _onAnswer(fromUserId, sdp): Promise<void>;
+     _onIce(fromUserId, candidate): Promise<void>;
+     _onParticipantLeft(userId: string): void;
+     _onCallEnded(): void;
    }
    ```
-2. **AppError + global error handler** — verify it honors the 413 status. If not, add a tiny mapping in `errorHandler.ts` so the response really is `413 Payload Too Large` (not 500).
+2. `start()` — `getUserMedia` → emit `call:invite` → state = `inviting` → wait for `call:participants` (i.e., someone accepted).
+3. `accept()` — `getUserMedia` → emit `call:accept` → state = `in-call`. The server's `call:participants` broadcast triggers the existing participants to send offers; we wait for them.
+4. **Offer/answer flow** — on `call:participants`, for each new userId we don't have a PC for: if `userId < me.id` lexicographically, **wait** for them to offer; else **we** offer first. Actually simpler rule (deterministic, avoids glare): **existing participants offer to new joiners**. The new joiner waits and answers.
+   - `existingParticipantOffersTo(userId)` — `new RTCPeerConnection(RTC_CONFIG)` → attach local tracks → `pc.createOffer()` → `setLocalDescription` → emit `call:offer { toUserId, sdp }`.
+   - `_onOffer({ fromUserId, sdp })` — create PC if absent → `setRemoteDescription` → `createAnswer` → `setLocalDescription` → emit `call:answer { toUserId: fromUserId, sdp }`.
+5. **ICE trickle** — `pc.onicecandidate` emits `call:ice`. `_onIce` calls `pc.addIceCandidate`.
+6. **Remote stream rendering** — `pc.ontrack` event sets `peers.get(userId).remoteStream = ev.streams[0]`; `<ParticipantTile>` binds the `<video>` element's `srcObject` via a ref effect.
+7. `hangup()` — emit `call:leave` → close all PCs → stop local tracks → state = `ended` → reset.
+8. `_onCallEnded()` — same teardown (initiated by server).
+9. Module-level subscription to `useChatSocket.on('call:*')` — registered once when the store initializes (StrictMode-safe, same pattern as the chat socket binding).
 
-**BE — chat module:**
-1. **`schema.ts::sendMessageBodySchema`** — change to:
-   ```ts
-   export const sendMessageBodySchema = z.object({
-     body: z.string().trim().max(4000).optional().default(""),
-     attachmentUrl: z.string().url().optional(),
-     attachmentMimeType: z.string().max(100).optional(),
-     attachmentName: z.string().max(255).optional(),
-     attachmentSizeBytes: z.number().int().positive().optional(),
-     attachmentWidth: z.number().int().positive().nullable().optional(),
-     attachmentHeight: z.number().int().positive().nullable().optional(),
-   }).refine(
-     (v) => v.body.length > 0 || !!v.attachmentUrl,
-     { message: "Message must have a body or an attachment", path: ["body"] },
-   ).refine(
-     (v) => !v.attachmentUrl || (!!v.attachmentMimeType && !!v.attachmentName && !!v.attachmentSizeBytes),
-     { message: "Attachment requires url + mimeType + name + sizeBytes", path: ["attachmentUrl"] },
-   );
-   ```
-2. **`service.ts::send`** — pass the attachment fields through to the `tx.message.create({ data: ... })` call. `toMessageDto` returns them all (or null).
-3. **`service.ts::MESSAGE_SELECT`** — add the six attachment columns.
-4. **`controller.ts::uploadAttachment`** (new) — pulls `req.file` from multer, calls `fileStorage().uploadChatAttachment({ buffer, mimeType, tenantId, uploadId: randomUUID() })`, returns:
-   ```ts
-   ok(res, {
-     url, mimeType: req.file.mimetype, name: req.file.originalname,
-     sizeBytes: result.bytes, width: result.width, height: result.height,
-   });
-   ```
-5. **`routes.ts`** — `POST /uploads` with `chatAttachmentUpload.single("file")` + `mapChatAttachmentMulterError` wrapper. Mounted under the existing `requireTenant` chain.
+**FE — incoming call (`useIncomingCallStore.ts` + `IncomingCallModal.tsx`):**
+1. **Store** — `{ pending: { callId, conversationId, mode, fromUserId, fromName } | null; setPending; clear; }`. Subscribed at module-level to `call:incoming`. Plays ringtone on set, stops on clear. Auto-clears after 45s if no action.
+2. **Modal** — fixed full-screen card. Avatar + caller name + "Incoming video/voice call". Two buttons: green Accept (calls `useCall.accept(...)` then `clear()`) and red Decline (emits `call:reject` then `clear()`).
 
-**Tests (`chat-attachments.test.ts`, ~5 cases):**
-1. **AC1 — happy path:** POST `/chat/uploads` with a 5MB synthetic image buffer → 200 with `{ url, mimeType, name, sizeBytes, width, height }`. Then POST `/chat/conversations/:id/messages` with the attachment fields → 201; assert `message.findUnique` returns a row with `attachment_url` populated.
-2. **AC2 — too large:** POST with an 11MB buffer → status **413** + code `ATTACHMENT_TOO_LARGE`. No row in storage's `uploaded` log.
-3. **Bad mime:** POST a 1KB `text/csv` → 422 + code `ATTACHMENT_BAD_MIME`.
-4. **Send guard — neither body nor attachment:** `POST /messages` with `{}` → 400 (Zod refine rejects).
-5. **Image dimensions captured:** synthetic 50×50 PNG → upload response carries `width: 50, height: 50` (memory mock returns parsed-from-buffer dims).
+**FE — call view (`CallView.tsx` + `ParticipantTile.tsx`):**
+1. **CallView** subscribes to `useCall`. Renders only when `state === 'in-call'`. Full-screen black backdrop, participant tiles in a CSS grid (`grid-cols-1` for 1, `grid-cols-2` for 2–4), local PiP in the corner, controls bar at the bottom.
+2. **Controls bar** — three icon-buttons (mic, cam, hangup). Hangup is red (`bg-rose-600`).
+3. **ParticipantTile** — `<video ref autoPlay playsInline />` bound to `peer.remoteStream` via `useEffect(() => { ref.current.srcObject = stream; }, [stream])`. Mute icon overlay when `peer.audio === false`. Greyed avatar fallback when `peer.video === false`.
 
-**FE — upload hook:**
-1. **`useUploadAttachment.ts`** — `useMutation`:
-   ```ts
-   async function upload(file: File) {
-     const fd = new FormData();
-     fd.append("file", file);
-     const res = await api.post("/chat/uploads", fd, {
-       headers: { "Content-Type": "multipart/form-data" },
-     });
-     return res.data;
-   }
-   ```
+**FE — call button (`CallButton.tsx` + `MessagesPage.tsx`):**
+1. **CallButton** — two icon buttons (phone, camera). Disabled when:
+   - active call already running (`useCall.state !== 'idle'`)
+   - GROUP conversation with >4 members (`disabled` + tooltip "Limited to 4 participants in group calls")
+2. Clicking starts the call (`useCall.start(conversationId, mode)`).
 
-**FE — composer:**
-1. **`MessageComposer.tsx`** — add three new state slots: `pickedFile: File | null`, `uploadResult: ChatAttachmentUploadResult | null`, `isUploading: boolean`. New paperclip button next to Send → opens a hidden `<input type="file" accept="image/*,application/pdf">` → on change: stash the file, fire `useUploadAttachment` → on success: show `<AttachmentChip file=... onRemove=...>` above the textarea.
-2. **Send wiring** — `submit()` builds the body to include `attachmentUrl`, `attachmentMimeType`, `attachmentName`, `attachmentSizeBytes`, `attachmentWidth`, `attachmentHeight` if `uploadResult` is set. After successful send, clear the picked file + upload result.
-3. **Disable Send while uploading** — `disabled={(!body.trim() && !uploadResult) || isUploading || send.isPending}`.
+**FE — RequireAuth wiring (`RequireAuth.tsx`):**
+1. Import `useIncomingCallStore` (module-side-effect wires the listener) just like `useChatSocket`.
+2. Render `<IncomingCallModal />` and `<CallView />` once at the app shell level (visible app-wide).
 
-**FE — emoji picker:**
-1. **`EmojiPicker.tsx`** — popover with a 6×10 grid of curated emoji (smileys, hands, hearts, common reactions). Pure CSS + emoji unicode chars (no images). On click → `onSelect(char)`.
-2. **Composer integration** — Smile button next to the paperclip; clicking opens the picker; selecting inserts at the textarea's current cursor position via `setSelectionRange`.
+**FE — ringtone (`utils/ringtone.ts`):**
+1. Reuse the base64 WAV trick from `sound.ts`: synthesize a 1.5s two-tone (B♭ → F) tune once at module-load, store in a `<audio loop>` element.
+2. Export `playRingtone()` and `stopRingtone()`.
+3. Volume capped at 0.6.
 
-**FE — bubble:**
-1. **`AttachmentInBubble.tsx`** — props `{ message }`; returns null if no `attachmentUrl`. Switches on `attachmentMimeType.startsWith("image/")`:
-   - **Image:** `<a href={url} target="_blank"><img src={url} width={attachmentWidth ?? undefined} height={attachmentHeight ?? undefined} className="block rounded-lg max-w-[360px] max-h-[360px] object-contain" loading="lazy" /></a>`. Width/height attrs reserve layout space before the asset loads (no CLS).
-   - **PDF / other:** small card — paperclip icon + filename + formatted size + download icon, all inside an `<a target="_blank">`.
-2. **`MessageBubble.tsx`** — render the existing body div, then `<AttachmentInBubble message={message} />` below it. Body renders even when empty if there's an attachment (so the bubble has something to anchor) — but if body is empty AND there's an attachment, skip the empty `<div>` for cleaner layout.
+**Docs (`user_manual.html`):**
+1. Add a sub-entry under "Communication (chat)" → "Voice & Video Calls" with: starting a call (camera/phone button), answering an incoming call, ending a call, the 4-participant cap on groups, the "may not work on strict corporate networks" note (TURN-less limitation).
 
 ## 5. Acceptance Verification
 | AC | Proof |
 |---|---|
-| 1 — 5MB upload → Cloudinary URL embedded in message | `chat-attachments.test.ts → "AC1: 5MB upload → URL → embed in message"`. Manual: open the chat composer, click the paperclip, pick a 5MB JPG → preview chip appears → type something → Send → bubble shows the inline image. Refresh → image is still there (persisted). |
-| 2 — >10MB upload → 413 | `chat-attachments.test.ts → "AC2: 11MB → 413 ATTACHMENT_TOO_LARGE"`. Manual: pick an 11MB file → toast "Attachment must be 10 MB or smaller" + chip never appears. |
+| 1 — DIRECT 1:1 video call works end-to-end | Manual: User A on Chrome, User B on Edge (same network or two browsers same machine). A clicks the video-call button on a DIRECT conv; B sees the IncomingCallModal + ringtone; B clicks Accept; both see each other's video and hear each other's audio within ~3s. Hangup from either side closes the call cleanly on both. |
+| 2 — GROUP up to 4, 5th rejected | `gateway-calls.test.ts → "5th call:accept on a 4-participant group call → CALL_FULL"`. Manual: a GROUP convo with 5 members; 4 join the call; the 5th's accept is rejected with a toast "Call is full"; FE button is disabled with tooltip when the conversation already has >4 members in the *room* (server is the source of truth). |
+| 3 — Hangup / disconnect within 5s | `gateway-calls.test.ts → "Socket-disconnect of a participant → others receive call:participant-left"`. Manual: in a 3-way call, kill one tab; within ~3s the other two see that participant's tile vanish + roster shrink. |
+| 4 — Mute / cam-off propagates within 1s | Manual: in a 2-way call, toggle mute → other party's tile shows the mute icon within a frame; toggle cam-off → other party's tile shows greyed avatar (last frame is replaced with `null` track). |
 
 ## 6. Definition of Done
-**DB:** six nullable attachment columns added to `messages` table; migration applied to dev + test DBs.
-**BE:** `FileStorage.uploadChatAttachment` on Cloudinary + memory implementations · `chatAttachmentUpload` multer preset (10MB cap, image/PDF mime allowlist) · `mapChatAttachmentMulterError` returns **413** for size · `POST /chat/uploads` returns the result shape · `POST /chat/conversations/:id/messages` accepts attachment fields with Zod refine guarding "body or attachment required" · ~5 new tests + existing 406 still green · ESLint + typecheck clean.
-**FE:** paperclip button on the composer → file picker → upload → preview chip → send embeds the attachment · smile button → 60-emoji popover → inserts at cursor · `MessageBubble` renders inline image (max 360×360, lazy-loaded, click-to-open) or PDF file card · sonner errors on upload failure · web typecheck clean.
-**Ship:** Postman EPIC 12 + `Upload chat attachment` (multipart) entry + updated `Send message` example with attachment fields · PR linked to Jira `12.5` with a note that voice chat is deferred (see §7).
+**DB:** no migrations (calls are ephemeral).
+**BE:** in-memory `CallState` registry · 13 `call:*` event handlers in the gateway · server enforces the 4-participant cap + tenant + membership checks on every relay · disconnect cleanup tested · ~10 new gateway-calls tests + existing chat tests still green · ESLint + typecheck clean.
+**FE:** `useCall` Zustand store managing local state + per-peer RTCPeerConnections + offer/answer/ICE relay · `IncomingCallModal` (app-wide, ringtone, accept/decline) · `CallView` (full-screen, gallery grid, local PiP, controls bar) · `ParticipantTile` (video / muted-icon / camera-off avatar fallback) · `CallButton` (phone + camera, disabled at 5+ members) · `RTC_CONFIG` with Google STUN · permission errors mapped to friendly toasts · `useChatSocket` carries the new events with no API change · web typecheck clean.
+**Ship:** `user_manual.html` "Voice & Video Calls" section · Postman doc note on the new WS events · PR linked to Jira `12.6` with the explicit "no TURN, no SFU, mesh-capped-at-4" decision called out.
 
 ## 7. Notes / Decisions
-- **Voice chat is deferred to its own epic.** The story title bundles it, but the description, ACs, and 5 SP estimate cover only attachments. Honest scoping: *audio calls* require WebRTC + signaling + STUN/TURN + permissions UX + connection state machine (~21 SP minimum); *voice messages* require MediaRecorder UX + a player component + the same upload pipeline as files (~5 SP on its own). Pretending either fits inside this story alongside file attachments would deliver something half-built. PR description names this explicitly.
-- **Two-step upload (POST /chat/uploads → JSON send) over one-shot multipart-send.** Survives flaky uploads without losing the typed body; keeps the message-send endpoint JSON (axios + WS shape unchanged); enables future drag-paste-image without touching the message routes.
-- **413 (not 422) for attachment-too-large.** AC2 names 413 verbatim. The two existing multer presets in the codebase return 422 for size — this one is the spec-mandated exception. Documented in `mapChatAttachmentMulterError`.
-- **Single attachment per message; six denormalized columns; no join table.** YAGNI on multi-attachment until we actually want to ship it. The columns are all nullable, the migration is forward-only and additive.
-- **Image dimensions captured at upload + stored on the message row.** Lets the FE render `<img width=... height=...>` and reserve layout space before the asset loads — eliminates cumulative layout shift in the thread. Cloudinary returns these dimensions in its upload response for free.
-- **`resource_type: image` for images, `raw` for PDFs.** Cloudinary's `image` pipeline does auto-format / auto-quality optimization; `raw` is a passthrough. PDFs as `image` would let us request a first-page thumbnail later but adds latency now and we don't need it for this story.
-- **No filename in the URL.** Cloudinary's `public_id` uses our generated UUID, not the user's filename. Avoids URL-encoding issues and prevents leaking weird filenames into logs.
-- **Body is allowed to be empty when an attachment is present.** Zod refine guards "at least one of (body, attachment) required". An attachment-only message (image with no caption) is the common WhatsApp/Slack pattern.
-- **Emoji picker is hand-rolled CSS + Unicode, not a library.** A 60-emoji curated grid covers the most-used reactions (😀 👍 ❤️ 🎉 🔥 🙌 🚀 + faces, hearts, hands). Saves ~150 KB vs `emoji-mart`. Browser native picker (Win+. / Cmd+Ctrl+Space) keeps working; this is just a friendly always-available alternative.
-- **Reactions to messages — out of scope.** `MessageReaction` table + per-reaction WS events + UI affordance is its own story. The emoji picker only inserts text into the composer; it doesn't tag existing messages.
-- **No virus scanning.** Cloudinary doesn't scan. ClamAV-or-similar is its own infra story. Acceptable risk for an internal-team chat used by tenant employees who already trust each other; we'd revisit if we ever opened external uploads.
-- **No attachment delete cascade.** Messages don't have a delete endpoint yet (chat is append-only). When delete lands, the cleanup story will (a) delete the Cloudinary asset and (b) hard-delete the message row OR set a tombstone — TBD then.
-- **PDF preview = native browser tab.** Click → opens the URL with `target="_blank"`; the browser's built-in PDF viewer handles it. A custom inline preview (PDF.js, etc.) is heavyweight and the click-to-open pattern matches Slack/Linear/Discord.
-- **Lightbox / image gallery — out.** Clicking an inline image opens the asset in a new tab. A proper lightbox (zoom, prev/next, swipe on mobile) is its own polish story.
-- **`uploadId` is a UUID minted server-side, not from the client.** Prevents a client from supplying a colliding id that overwrites another tenant's asset (defense in depth on top of the per-tenant Cloudinary subdir).
-- **`MAX_CHAT_ATTACHMENT_BYTES = 10 MB` is the gate; no client-side compression.** If users complain about long uploads on slow connections, a future polish story can add browser-side image resize before upload (canvas drawImage to a smaller dimension). Out for now.
+- **Mesh, not SFU.** Caps participants at 4 (mesh's practical limit on 5–10 Mbps upload). Trade-off accepted: zero infra, zero cost, ship today; revisit when product asks for 10-person all-hands. The WebRTC mesh code is structured so that swapping in a LiveKit-style SFU later is a localized change in `useCall.ts` (peer-pair → server-pair) rather than a rewrite.
+- **No TURN means ~10–15% of calls fail in strict-NAT scenarios.** Documented in the user manual ("may not work on some corporate networks"). Easy follow-up: install coturn on the existing API VPS, or point `RTC_CONFIG.iceServers` at Open Relay Project (no signup, free). Both are 30-min stories when we want them.
+- **No `Call` table — calls are ephemeral.** State is in-memory only; API restart cancels in-flight calls. Buying call-history persistence costs (a) a migration, (b) a `Call` + `CallParticipant` table, (c) a "Calls" tab UI, (d) WS events to refresh that tab. Pure cost with no current consumer. Defer until we want missed-call notifications or billing.
+- **Signaling rides the existing chat gateway.** No new auth surface. The relay rules ("must be a participant of `callId` to send `call:offer`") are the security boundary that keeps tenants isolated.
+- **Server is a pure SDP/ICE relay — never inspects payload.** Means we don't constrain SDP shape, codec preferences, or anything else the browsers negotiate. WebRTC handles VP8/VP9/H.264 codec selection, DTLS-SRTP encryption, and NAT traversal out of the box.
+- **Existing-participant-offers-new-joiner rule** avoids glare deterministically without comparing user IDs. The server's roster ordering (insertion order) is the source of truth: when a new userId appears, every existing participant fires an offer to them.
+- **Mute = `track.enabled = false`. Cam-off = `replaceTrack(null)`.** No renegotiation needed for mute (it's a per-frame gate); cam-off via `replaceTrack` triggers a tiny renegotiation but is cleaner than freezing on the last frame. Both also emit `call:state` so the remote UI can render the mute / cam-off icons.
+- **`getUserMedia` permission failures are user-actionable toasts**, not silent failures. The four named errors (`NotAllowedError` / `NotFoundError` / `NotReadableError` / generic) each map to a copy line.
+- **45s ringer timeout.** If no one accepts in 45s, the call self-cancels (initiator emits `call:cancel`, server emits `call:ended`). Same window WhatsApp uses.
+- **Group-call cap of 4 is enforced both client-side (UX) and server-side (security).** The server is the source of truth — the FE gate just keeps the button from looking enabled when it shouldn't be.
+- **Local Picture-in-Picture is fixed bottom-right, 200×150.** Not draggable, not resizable. We can polish later if anyone asks.
+- **Audio-only mode shows avatars instead of video.** Saves bandwidth; same protocol, just `getUserMedia({ video: false })`. Composer gets two buttons (phone for audio, camera for video).
+- **No WebRTC codec preference forcing.** Browsers negotiate the best available; on modern Chromium that's VP9 or AV1, on Safari it's H.264. Forcing a codec is a useful debugging knob but not needed at MVP.
+- **Connection-state UX.** Each `RTCPeerConnection` exposes `connectionState`. Tile shows a small "Connecting…" overlay while `connectionState === 'connecting'`; on `'failed'` we show a "Connection lost" overlay (the user can choose to leave). No automatic ICE-restart in this story.
+- **Future TURN integration is one config swap.** Coturn install + add `{ urls: 'turn:turn.example.com', username: '...', credential: '...' }` to `RTC_CONFIG.iceServers`. Credentials should be **time-limited HMAC** (per Coturn's REST auth), not static — credentials story for that day.
+- **Future SFU swap is localized.** When we want LiveKit, the change is: replace per-peer PCs in `useCall` with a single LiveKit Room object. The Zustand store shape, the UI components, and the call invite/accept flow all stay. Even the call gateway can stay as the *invite/accept* signaling, with LiveKit handling the *media* signaling separately.
+- **The ringtone reuses the existing `sound.ts` user-gesture-unlock plumbing.** No new autoplay-policy headaches.
+- **No screen share, no recording, no virtual backgrounds, no E2E encryption beyond DTLS-SRTP.** Each is its own future story; documented in §2 out-of-scope to prevent scope drift.
+- **Plain WebRTC, no library.** No `simple-peer`, no `peerjs`, no LiveKit client. The native browser API is well-documented; mesh logic is ~150 lines in `useCall.ts`. A library would just hide ICE handling we want to control later when adding TURN.

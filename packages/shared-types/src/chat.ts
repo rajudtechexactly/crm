@@ -89,3 +89,136 @@ export interface TypingFromEvent {
   name: string;
   expiresAt: string;
 }
+
+// ─── Story 12.6 — Video / audio calls (WebRTC mesh, ≤4 participants) ──────
+
+export type CallMode = "AUDIO" | "VIDEO";
+
+export const CALL_EVENTS = {
+  // client → server
+  INVITE: "call:invite",
+  ACCEPT: "call:accept",
+  REJECT: "call:reject",
+  CANCEL: "call:cancel",
+  LEAVE: "call:leave",
+  OFFER: "call:offer",
+  ANSWER: "call:answer",
+  ICE: "call:ice",
+  STATE: "call:state",
+  // server → client
+  INCOMING: "call:incoming",
+  REJECTED: "call:rejected",
+  PARTICIPANTS: "call:participants",
+  PARTICIPANT_LEFT: "call:participant-left",
+  ENDED: "call:ended",
+} as const;
+
+export type CallEventName = (typeof CALL_EVENTS)[keyof typeof CALL_EVENTS];
+
+/** Reasons the server may end / reject a call. */
+export type CallRejectReason =
+  | "CALL_FULL"
+  | "GROUP_TOO_LARGE"
+  | "NOT_MEMBER"
+  | "DECLINED"
+  | "TIMEOUT"
+  | "INITIATOR_LEFT";
+
+export interface CallInvitePayload {
+  conversationId: string;
+  mode: CallMode;
+}
+
+export interface CallIncomingPayload {
+  callId: string;
+  conversationId: string;
+  mode: CallMode;
+  fromUserId: string;
+  fromName: string;
+}
+
+export interface CallAcceptPayload {
+  callId: string;
+}
+
+export interface CallRejectPayload {
+  callId: string;
+  reason?: CallRejectReason;
+}
+
+export interface CallCancelPayload {
+  callId: string;
+}
+
+export interface CallLeavePayload {
+  callId: string;
+}
+
+/** Server → all participants whenever the roster changes. */
+export interface CallParticipantsPayload {
+  callId: string;
+  /** Stable insertion order. */
+  participants: { userId: string; name: string }[];
+}
+
+export interface CallParticipantLeftPayload {
+  callId: string;
+  userId: string;
+}
+
+/**
+ * Portable structural types for SDP / ICE payloads — avoids depending on
+ * the DOM `RTCSessionDescriptionInit` / `RTCIceCandidateInit` globals on
+ * the server, which only relays them as opaque blobs.
+ */
+export interface SdpDescription {
+  type: "offer" | "answer" | "pranswer" | "rollback";
+  sdp?: string;
+}
+
+export interface IceCandidate {
+  candidate?: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+
+export interface CallOfferPayload {
+  callId: string;
+  toUserId: string;
+  /** Set on emit; server adds `fromUserId` when relaying. */
+  fromUserId?: string;
+  sdp: SdpDescription;
+}
+
+export interface CallAnswerPayload {
+  callId: string;
+  toUserId: string;
+  fromUserId?: string;
+  sdp: SdpDescription;
+}
+
+export interface CallIcePayload {
+  callId: string;
+  toUserId: string;
+  fromUserId?: string;
+  candidate: IceCandidate;
+}
+
+/** Mute / camera-off broadcast. */
+export interface CallStatePayload {
+  callId: string;
+  fromUserId?: string;
+  audio: boolean;
+  video: boolean;
+}
+
+export interface CallRejectedPayload {
+  callId: string;
+  reason: CallRejectReason;
+}
+
+export interface CallEndedPayload {
+  callId: string;
+  reason?: CallRejectReason;
+}

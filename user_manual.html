@@ -432,6 +432,7 @@
       <a href="#chat-sound">Sound notifications</a>
       <a href="#chat-attachments">Files &amp; voice messages</a>
       <a href="#chat-emojis">Emojis</a>
+      <a href="#chat-calls">Voice &amp; video calls</a>
 
       <div class="toc-section">Notifications &amp; activity</div>
       <a href="#bell">In-app bell</a>
@@ -1266,6 +1267,43 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       <div class="callout note">
         <span class="ico">i</span>
         <p>Emoji <strong>reactions</strong> on existing messages (👍 tag) aren't shipped yet — the picker only inserts emoji into your composed message. Reactions are a planned future enhancement.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <section id="chat-calls">
+      <h2>Voice &amp; video calls</h2>
+      <p>Open a conversation. In the chat header (next to the title) you'll see two small icon buttons — a <strong>phone</strong> (voice call) and a <strong>video camera</strong> (video call). They work for both 1-on-1 (DIRECT) and group conversations.</p>
+      <h3>Starting a call</h3>
+      <ol class="steps">
+        <li>Open the conversation you want to call.</li>
+        <li>Click the <strong>phone icon</strong> for voice-only or the <strong>camera icon</strong> for video.</li>
+        <li>Grant camera/microphone permission when the browser prompts (one-time per origin).</li>
+        <li>The full-screen call view opens. The other side sees an incoming-call modal with a ringtone; the call connects on accept.</li>
+      </ol>
+      <h3>Receiving a call</h3>
+      <p>If someone calls you, a full-screen <strong>incoming-call modal</strong> pops up — visible from any page in the app, not just the chat — with the caller's name, a ringtone, and two buttons: green <strong>Accept</strong> and red <strong>Decline</strong>. Calls auto-decline after 45 seconds if you don't answer.</p>
+      <h3>In-call controls</h3>
+      <p>The bottom of the call view shows three buttons:</p>
+      <ul>
+        <li><strong>Mic toggle</strong> — mutes / unmutes your microphone. The other side's tile shows a mic-off icon when you're muted.</li>
+        <li><strong>Camera toggle</strong> (video calls only) — turns your camera off / on. The other side sees a greyed avatar instead of your video feed.</li>
+        <li><strong>Hang up</strong> (red phone) — leaves the call.</li>
+      </ul>
+      <p>Your own video appears as a small Picture-in-Picture in the bottom-right corner. Other participants are tiled on the main canvas (1×1, 2×1, or 2×2 depending on count).</p>
+      <h3>Group calls</h3>
+      <p>Group calls work the same way as 1:1 — anyone in the conversation can start one, anyone else can join. <strong>Group calls are limited to 4 simultaneous participants</strong> (current build uses peer-to-peer mesh; we'll lift this when we add a media server). The call buttons are disabled with a tooltip when a group has more than 4 members.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Calls use WebRTC peer-to-peer with Google's free STUN servers (no TURN). On <strong>most</strong> networks (home Wi-Fi, mobile data, lightweight office NAT) calls connect cleanly. A small fraction of strict corporate firewalls / symmetric NATs will fail — if a call doesn't connect after 15 seconds, try a different network. We can add a TURN relay later if this becomes a real problem.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Privacy: calls are <strong>peer-to-peer</strong> in mesh mode — your video and audio go directly between browsers (encrypted with DTLS-SRTP). The server only relays the connection-setup messages (SDP / ICE), never the media bytes.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Not yet shipped: screen sharing, recording, virtual backgrounds, missed-call notifications, and call history. All planned future enhancements.</p>
       </div>
     </section>
 
