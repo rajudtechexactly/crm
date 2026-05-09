@@ -8,10 +8,16 @@
   ],
   "scripts": {
     "api:dev": "npm -w @crm/api run dev",
+    "api:build": "npm -w @crm/api run build",
     "api:test": "npm -w @crm/api run test",
     "web:dev": "npm -w @crm/web run dev",
+    "web:build": "npm -w @crm/web run build",
+    "db:generate": "npm -w @crm/db run generate",
     "db:migrate": "npm -w @crm/db run migrate",
+    "db:migrate:deploy": "npm -w @crm/db run migrate:deploy",
     "db:rollback": "npm -w @crm/db run rollback",
+    "build": "npm run web:build && npm run api:build",
+    "start:prod": "npm run db:migrate:deploy && npm -w @crm/api run start",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down"
   },

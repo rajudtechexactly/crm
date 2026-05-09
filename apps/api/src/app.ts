@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express, { type Application } from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -27,21 +29,43 @@ import { platformAuthRouter } from "./modules/platform/auth/routes.js";
 import { platformTenantsRouter } from "./modules/platform/tenants/routes.js";
 import { platformDlqRouter } from "./modules/platform/dlq/routes.js";
 
+function mountApi(router: express.Router): void {
+  router.get("/health", (_req, res) => {
+    res.json({ success: true, data: { status: "ok" } });
+  });
+
+  router.use("/auth", authRouter);
+  router.use("/admin/auth", platformAuthRouter);
+  router.use("/admin/tenants", platformTenantsRouter);
+  router.use("/admin/dlq", platformDlqRouter);
+  router.use("/admin", adminRouter);
+  router.use("/users", usersRouter);
+  router.use("/tenants", tenantsRouter);
+  router.use("/leads", leadsRouter);
+  router.use("/contacts", contactsRouter);
+  router.use("/invoices", invoicePaymentsRouter);
+  router.use("/invoices", invoicesRouter);
+  router.use("/payments", paymentsRouter);
+  router.use("/deals", dealsRouter);
+  router.use("/deal-stages", dealStagesRouter);
+  router.use("/notifications", notificationsRouter);
+  router.use("/me/notification-preferences", notificationPreferencesRouter);
+  router.use("/audit-log", auditRouter);
+  router.use("/chat", chatRouter);
+  router.use("/analytics", analyticsRouter);
+}
+
 export function createApp(): Application {
   const app = express();
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const webDistDir = path.resolve(here, "../../web/dist");
+  const webIndexFile = path.join(webDistDir, "index.html");
+  const hasWebBuild = fs.existsSync(webIndexFile);
 
   app.set("trust proxy", 1);
-  // requestId is mounted FIRST so even body-parser errors carry a correlation id.
   app.use(requestId);
-  // accessLog hooks res.on('finish') — mounted right after requestId so it
-  // covers every request (body-parser errors, 404s, the lot).
   app.use(accessLog);
-  // CORP relaxed so the SPA can load logo images served from /uploads.
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
-  // CORS allowlist — null Origin (curl, Postman, same-origin) passes through;
-  // any Origin not in the allowlist gets cb(null, false) → no ACAO header →
-  // browser blocks the response. Echoing the request Origin only when it
-  // matches keeps `credentials: true` safe.
   app.use(
     cors({
       origin: (origin, cb) => {
@@ -52,9 +76,7 @@ export function createApp(): Application {
       credentials: true,
     }),
   );
-  // Story 8.1+8.2 — Stripe webhook MUST receive the raw body bytes for HMAC
-  // signature verification. Mount BEFORE express.json or constructEvent fails
-  // on every request (json re-stringify changes the bytes).
+
   app.post(
     "/webhooks/stripe",
     express.raw({ type: "application/json" }),
@@ -68,35 +90,30 @@ export function createApp(): Application {
     express.static(path.resolve(config.uploadsDir), { maxAge: "1d" }),
   );
 
+  const apiRouter = express.Router();
+  mountApi(apiRouter);
+
+  app.use("/api", apiRouter);
+  app.use(apiRouter);
   app.get("/health", (_req, res) => {
     res.json({ success: true, data: { status: "ok" } });
   });
 
-  app.use("/auth", authRouter);
-  // Platform admin realm — separate JWT actor, mounted under /admin/* alongside
-  // the existing tenant-scoped /admin/ping placeholder.
-  app.use("/admin/auth", platformAuthRouter);
-  app.use("/admin/tenants", platformTenantsRouter);
-  app.use("/admin/dlq", platformDlqRouter);
-  app.use("/admin", adminRouter);
-  app.use("/users", usersRouter);
-  app.use("/tenants", tenantsRouter);
-  app.use("/leads", leadsRouter);
-  app.use("/contacts", contactsRouter);
-  // Payments mount UNDER /invoices for natural URLs (POST /invoices/:id/payments).
-  // Mounted BEFORE invoicesRouter so the more-specific :id/payments path wins.
-  app.use("/invoices", invoicePaymentsRouter);
-  app.use("/invoices", invoicesRouter);
-  app.use("/payments", paymentsRouter);
-  app.use("/deals", dealsRouter);
-  app.use("/deal-stages", dealStagesRouter);
-  app.use("/notifications", notificationsRouter);
-  app.use("/me/notification-preferences", notificationPreferencesRouter);
-  app.use("/audit-log", auditRouter);
-  app.use("/chat", chatRouter);
-  app.use("/analytics", analyticsRouter);
+  if (hasWebBuild) {
+    app.use(
+      express.static(webDistDir, {
+        index: false,
+        maxAge: config.env === "production" ? "1h" : 0,
+      }),
+    );
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api") || req.path.startsWith("/webhooks")) {
+        return next();
+      }
+      res.sendFile(webIndexFile);
+    });
+  }
 
-  // Tail-mount: anything not matched above lands here as a JSON 404 envelope.
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;
