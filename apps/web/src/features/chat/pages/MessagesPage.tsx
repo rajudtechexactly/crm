@@ -16,6 +16,7 @@ import { ConversationList } from "../components/ConversationList";
 import { MessageThread } from "../components/MessageThread";
 import { MessageComposer } from "../components/MessageComposer";
 import { CreateConversationDialog } from "../components/CreateConversationDialog";
+import { CallButton } from "../components/CallButton";
 import { useChatSocket } from "../socket/useChatSocket";
 import { useConversations } from "../api/useConversations";
 import { useMarkConversationRead } from "../api/useMarkMessageRead";
@@ -301,6 +302,7 @@ export function MessagesPage() {
                     )}
                   </div>
                 </div>
+                <CallButton conversation={activeConversation} />
               </div>
               <MessageThread
                 conversationId={conversationId}

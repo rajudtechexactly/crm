@@ -10,6 +10,7 @@ import {
   Settings,
   Sparkles,
   TrendingUp,
+  UserCog,
   Users,
   X,
   type LucideIcon,
@@ -40,6 +41,14 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { to: "/contacts", label: "Contacts", icon: Contact2 },
       { to: "/deals", label: "Deals", icon: TrendingUp },
       { to: "/invoices", label: "Invoices", icon: Receipt },
+      // Story 15.1 — team management. ADMIN+ only; server enforces
+      // requireRole on the route.
+      {
+        to: "/team",
+        label: "Team",
+        icon: UserCog,
+        adminOnly: true,
+      },
     ],
   },
   {

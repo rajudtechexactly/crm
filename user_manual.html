@@ -397,11 +397,13 @@
       <a href="#forgot-password">Forgot your password</a>
       <a href="#invite-members">Invite members</a>
       <a href="#accept-invite">Accept an invite</a>
+      <a href="#team-management">Team management</a>
 
       <div class="toc-section">Workspace</div>
       <a href="#workspace-settings">Workspace settings</a>
       <a href="#profile">Your profile</a>
       <a href="#notifications-prefs">Notification preferences</a>
+      <a href="#sales-kpis">Sales KPIs (dashboard)</a>
 
       <div class="toc-section">CRM</div>
       <a href="#leads">Leads</a>
@@ -432,6 +434,7 @@
       <a href="#chat-sound">Sound notifications</a>
       <a href="#chat-attachments">Files &amp; voice messages</a>
       <a href="#chat-emojis">Emojis</a>
+      <a href="#chat-calls">Voice &amp; video calls</a>
 
       <div class="toc-section">Notifications &amp; activity</div>
       <a href="#bell">In-app bell</a>
@@ -878,6 +881,43 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
     </section>
 
     <!-- ============================================================ -->
+    <section id="team-management">
+      <h2>Team management <span class="badge admin">Admin+</span></h2>
+      <p class="lead">Sidebar → <strong>Workspace → Team</strong> (or visit <code>/team</code> directly). Lists every active member of your workspace and lets ADMIN+ users edit, remove, or restore teammates.</p>
+      <h3>The table</h3>
+      <ul>
+        <li><strong>Member</strong> — avatar, name (or email's local part if no name set), and email.</li>
+        <li><strong>Role</strong> — OWNER / ADMIN / MEMBER badge.</li>
+        <li><strong>Joined</strong> — the date the user first signed up or accepted their invite.</li>
+        <li><strong>Status</strong> — Active (verified), Pending invite (invited but hasn't accepted), or Removed (soft-deleted).</li>
+        <li><strong>Actions</strong> menu (3-dot) per row — Edit and Remove for active members; Restore for removed members.</li>
+      </ul>
+      <h3>Tabs</h3>
+      <p>Two tabs above the table: <strong>Active</strong> (default) and <strong>Removed</strong>. The Removed tab shows previously-removed teammates so you can bring them back.</p>
+      <h3>Editing a member</h3>
+      <p>Click <strong>Edit</strong> in the actions menu. You can change the name and/or role:</p>
+      <ul>
+        <li>Any ADMIN can promote/demote between MEMBER and ADMIN.</li>
+        <li>Only an OWNER can promote someone to OWNER, or demote an OWNER.</li>
+        <li>You can't change your own role — ask another OWNER to do it.</li>
+        <li>You can't demote the last OWNER — promote someone else first, then demote.</li>
+      </ul>
+      <h3>Removing a member</h3>
+      <p>Click <strong>Remove from workspace</strong> in the actions menu. A typed-confirm dialog asks you to type the member's email to enable the destructive button. On confirm:</p>
+      <ul>
+        <li>The user is signed out and can no longer access the workspace (their JWT is rejected within ~60 seconds).</li>
+        <li>Their existing deals, invoices, audit log entries, and chat history stay attributed to them.</li>
+        <li>The same constraints as Edit apply: can't remove yourself, can't remove the last OWNER.</li>
+      </ul>
+      <h3>Restoring a member</h3>
+      <p>Open the <strong>Removed</strong> tab, find the member, and click <strong>Restore</strong>. They come back as the same user (same id, same history). They can sign in with their previous password.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>If you re-invite a removed member's email via the regular Invite flow, the system automatically revives the original row when the invite is accepted — preserving all their old deals, invoices, and audit history rather than creating an orphan account.</p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
     <section id="notifications-prefs">
       <h2>Notification preferences</h2>
       <p>Each user controls which channels deliver which event types. Open <strong>Settings → Notifications</strong>.</p>
@@ -890,6 +930,28 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       <div class="callout note">
         <span class="ico">i</span>
         <p>SMS is set up at the platform level (via Twilio) but isn't wired to invoice-paid yet, so it doesn't appear as a toggle for that event. Future event types will include SMS where it makes sense.</p>
+      </div>
+    </section>
+
+    <hr />
+
+    <!-- ============================================================ -->
+    <section id="sales-kpis">
+      <h2>Sales KPIs (dashboard)</h2>
+      <p class="lead">Top of <strong>/dashboard</strong>. Four cards summarising the money side of your tenant.</p>
+      <ul>
+        <li><strong>MRR (proxy)</strong> — total revenue from invoices marked PAID in the trailing 30 days. The tooltip on the card calls out that classical MRR (sum of contractual recurring revenue) needs subscription billing — when that ships, this card switches without changing where it lives.</li>
+        <li><strong>Pipeline</strong> — sum of <code>value</code> across every <em>open</em> deal (status = Open). Won and Lost deals are excluded. Snapshot — not affected by the date filter.</li>
+        <li><strong>Won</strong> — count + total value of deals marked Won whose <em>actual close date</em> falls in the selected range.</li>
+        <li><strong>Lost</strong> — same shape for deals marked Lost.</li>
+      </ul>
+      <h3>Date range</h3>
+      <p>Three preset chips above the cards: <strong>Today</strong>, <strong>This month</strong> (default), <strong>Last 30 days</strong>. The <strong>Custom</strong> chip opens a popover with two date pickers (max span 365 days, end ≤ today). Pipeline + MRR ignore this filter (they're snapshots); Won + Lost recompute as you change it.</p>
+      <h3>Refresh cadence</h3>
+      <p>Each card refetches every 60 seconds in the background. While a refetch is in flight, the cards fade slightly so you know the numbers are about to update.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>If your tenant has deals in more than one currency, an info-icon tooltip appears on the cards. Numbers are summed naively in cents (no FX) at the moment — multi-currency normalization will land in a future story.</p>
       </div>
     </section>
 
@@ -1269,6 +1331,74 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       </div>
     </section>
 
+    <!-- ============================================================ -->
+    <section id="chat-calls">
+      <h2>Voice &amp; video calls</h2>
+      <p>Open a conversation. In the chat header (next to the title) you'll see two small icon buttons — a <strong>phone</strong> (voice call) and a <strong>video camera</strong> (video call). They work for both 1-on-1 (DIRECT) and group conversations.</p>
+      <h3>Starting a call</h3>
+      <ol class="steps">
+        <li>Open the conversation you want to call.</li>
+        <li>Click the <strong>phone icon</strong> for voice-only or the <strong>camera icon</strong> for video.</li>
+        <li>Grant camera/microphone permission when the browser prompts (one-time per origin).</li>
+        <li>The full-screen call view opens. The other side sees an incoming-call modal with a ringtone; the call connects on accept.</li>
+      </ol>
+      <h3>Receiving a call</h3>
+      <p>If someone calls you, a full-screen <strong>incoming-call modal</strong> pops up — visible from any page in the app, not just the chat — with the caller's name, a ringtone, and two buttons: green <strong>Accept</strong> and red <strong>Decline</strong>. Calls auto-decline after 45 seconds if you don't answer.</p>
+      <h3>In-call controls</h3>
+      <p>The bottom of the call view shows three buttons:</p>
+      <ul>
+        <li><strong>Mic toggle</strong> — mutes / unmutes your microphone. The other side's tile shows a mic-off icon when you're muted.</li>
+        <li><strong>Camera toggle</strong> (video calls only) — turns your camera off / on. The other side sees a greyed avatar instead of your video feed.</li>
+        <li><strong>Hang up</strong> (red phone) — leaves the call.</li>
+      </ul>
+      <p>Your own video appears as a small Picture-in-Picture in the bottom-right corner. Other participants are tiled on the main canvas (1×1, 2×1, or 2×2 depending on count).</p>
+      <h3>Group calls</h3>
+      <p>Group calls work the same way as 1:1 — anyone in the conversation can start one, anyone else can join. <strong>Group calls are limited to 4 simultaneous participants</strong> (current build uses peer-to-peer mesh; we'll lift this when we add a media server). The call buttons are disabled with a tooltip when a group has more than 4 members.</p>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Calls use WebRTC peer-to-peer with Google's free STUN servers (no TURN). On <strong>most</strong> networks (home Wi-Fi, mobile data, lightweight office NAT) calls connect cleanly. A small fraction of strict corporate firewalls / symmetric NATs will fail — if a call doesn't connect after 15 seconds, try a different network. We can add a TURN relay later if this becomes a real problem.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Privacy: calls are <strong>peer-to-peer</strong> in mesh mode — your video and audio go directly between browsers (encrypted with DTLS-SRTP). The server only relays the connection-setup messages (SDP / ICE), never the media bytes.</p>
+      </div>
+      <h3>Sharing your screen</h3>
+      <ol class="steps">
+        <li>While in a video call, click the <strong>monitor icon</strong> in the controls bar.</li>
+        <li>The browser asks which window, tab, or full screen to share — pick one.</li>
+        <li>The other participants instantly see your screen replace your camera tile, with a small "Sharing" pill in the top-right of your tile.</li>
+        <li>To stop, click the same icon again (or use the browser's native "Stop sharing" overlay). Your camera comes back automatically.</li>
+      </ol>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Screen sharing only works on <strong>video</strong> calls (the camera tile is what gets replaced). Audio-only calls have no video sender to swap.</p>
+      </div>
+      <h3>Call history in the conversation</h3>
+      <p>Every call leaves a small system-style row in the conversation timeline:</p>
+      <ul>
+        <li><strong>📞 Voice call · 3:42 · Alice, Bob</strong> — completed call with duration + participants.</li>
+        <li>An emerald-green pulsing pill marks calls that are still in progress.</li>
+        <li>Hover the row for the start time and who initiated it.</li>
+      </ul>
+      <p>Reload the page or revisit the conversation later — the rows persist and stay sorted alongside messages by timestamp.</p>
+      <h3>Recording a call</h3>
+      <ol class="steps">
+        <li>The <strong>call initiator</strong> (whoever started the call) sees a red <strong>circle icon</strong> in the controls bar — click it to start recording.</li>
+        <li>All participants see a red <strong>REC</strong> badge in the call header so the recording is never hidden.</li>
+        <li>Click the icon again (it becomes a stop square) to end the recording. Maximum length is 30 minutes (auto-stops at the cap).</li>
+        <li>The .webm file downloads automatically to your Downloads folder.</li>
+        <li>If the file is small enough (≤10 MB, roughly 90 seconds at default quality), it's also auto-attached to the conversation as a chat message you and others can play back inline.</li>
+      </ol>
+      <div class="callout warn">
+        <span class="ico">!</span>
+        <p>Only the initiator can record this build. Per-participant consent flow is a future enhancement. The recording captures every visible video tile via a canvas composite + everyone's audio mixed via Web Audio — quality is solid but not Zoom-grade. Server-side recording (heavier, higher quality) would require an SFU which we deliberately deferred.</p>
+      </div>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>Not yet shipped: virtual backgrounds, missed-call notifications, and live transcription. All planned future enhancements.</p>
+      </div>
+    </section>
+
     <hr />
 
     <!-- ============================================================ -->
@@ -1276,12 +1406,17 @@ npm -w @crm/api exec -- vitest watch                # watch mode</code></pre>
       <h2>In-app notifications (the bell)</h2>
       <p>Top-right of the topbar. Shows a red badge with your unread count (<code>9+</code> for double digits).</p>
       <ul>
-        <li><strong>Polled every 30 seconds</strong> for unread count — no need to refresh the page.</li>
+        <li><strong>Real-time updates over WebSocket</strong> — when a new notification fires, the badge bumps within ~500ms with no page refresh; a small toast slides in from the top-right (suppressed if the bell popover is already open, since you'll see the entry land in the list).</li>
+        <li><strong>Polling fallback</strong> — if the WebSocket connection drops (flaky network, proxy that blocks WS upgrades, etc.), the bell automatically falls back to polling the unread count every 30 seconds. No user action needed.</li>
         <li>Click to open the dropdown — list loads on open (not while closed, to save bandwidth).</li>
         <li>Click any notification to mark it read AND navigate to the linked entity (e.g. an invoice detail page).</li>
         <li><strong>Mark all as read</strong> button at the bottom of the dropdown clears the badge in one click.</li>
       </ul>
       <p>Today's only producer is "<strong>Invoice paid</strong>" — fans out to every OWNER + ADMIN of your tenant when an invoice flips to PAID (manual or via Stripe webhook). MEMBERs don't receive payment notifications.</p>
+      <div class="callout note">
+        <span class="ico">i</span>
+        <p>How it works under the hood: the payment record publishes a <code>payment.received</code> event to RabbitMQ. A dedicated <em>notification consumer</em> drains the bus and fans out to in-app + email + SMS + a real-time WebSocket push, each gated by the recipient's notification preferences. SMS is currently a logged stub — real provider (Twilio / MSG91) is a planned follow-up.</p>
+      </div>
       <div class="callout tip">
         <span class="ico">!</span>
         <p>To stop getting these, flip <strong>In-app</strong> off for "Invoice paid" in <a href="#notifications-prefs">notification preferences</a>.</p>

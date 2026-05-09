@@ -20,6 +20,7 @@ import {
 } from "./shared/events/EventOutboxPoller.js";
 import { auditEventConsumer } from "./modules/audit/event-consumer.js";
 import { emailEventConsumer } from "./shared/email/EmailConsumer.js";
+import { notificationFanoutConsumer } from "./modules/notifications/event-consumer.js";
 import { closeGateway, initGateway } from "./shared/chat/gateway.js";
 
 const app = createApp();
@@ -48,6 +49,7 @@ const server = httpServer.listen(config.apiPort, () => {
     .then(async () => {
       await auditEventConsumer.start();
       await emailEventConsumer.start();
+      await notificationFanoutConsumer.start();
     })
     .catch((err) => logger.error({ err }, "rabbit boot failed"));
   startEventOutboxPoller();
@@ -63,6 +65,7 @@ function shutdown(signal: string): void {
   stopEventOutboxPoller();
   void auditEventConsumer.stop();
   void emailEventConsumer.stop();
+  void notificationFanoutConsumer.stop();
   void rabbitConnection.close();
   // Story 12.1+12.2 — close Socket.IO BEFORE the HTTP server so connected
   // clients receive disconnect frames cleanly (no ECONNRESET at proxies).

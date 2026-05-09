@@ -195,31 +195,50 @@ export async function acceptInvite(
     throw new AppError("TOKEN_EXPIRED", 410, "Invite has expired");
   }
 
-  const existing = await raw.user.findFirst({
-    where: { tenantId: row.tenantId, email: row.email },
+  // Story 15.1 — check for both an active member AND a soft-deleted one.
+  // Active match → 409 ALREADY_MEMBER. Soft-deleted match → revive the
+  // existing row so deals/invoices/audit history re-attach to the same id.
+  const existingActive = await raw.user.findFirst({
+    where: { tenantId: row.tenantId, email: row.email, deletedAt: null },
     select: { id: true },
   });
-  if (existing) {
+  if (existingActive) {
     throw new AppError(
       "ALREADY_MEMBER",
       409,
       "This email is already part of the workspace",
     );
   }
+  const existingDeleted = await raw.user.findFirst({
+    where: { tenantId: row.tenantId, email: row.email, deletedAt: { not: null } },
+    select: { id: true },
+  });
 
   const passwordHash = await bcrypt.hash(input.password, config.bcryptRounds);
 
   const user = await raw.$transaction(async (tx) => {
-    const created = await tx.user.create({
-      data: {
-        tenantId: row.tenantId,
-        email: row.email,
-        name: row.name,
-        passwordHash,
-        role: row.role,
-        isVerified: true,
-      },
-    });
+    const created = existingDeleted
+      ? await tx.user.update({
+          where: { id: existingDeleted.id },
+          data: {
+            name: row.name,
+            passwordHash,
+            role: row.role,
+            isVerified: true,
+            deletedAt: null,
+            deletedByUserId: null,
+          },
+        })
+      : await tx.user.create({
+          data: {
+            tenantId: row.tenantId,
+            email: row.email,
+            name: row.name,
+            passwordHash,
+            role: row.role,
+            isVerified: true,
+          },
+        });
     await tx.invite.update({
       where: { id: row.id },
       data: { usedAt: new Date() },

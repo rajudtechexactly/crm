@@ -1,10 +1,16 @@
 import { useEffect, useRef } from "react";
 import { MessageSquareText } from "lucide-react";
-import type { ConversationMember } from "@crm/shared-types";
+import type {
+  CallHistoryEntry,
+  ChatMessage,
+  ConversationMember,
+} from "@crm/shared-types";
 import { useMessages } from "../api/useMessages";
+import { useChatCalls } from "../api/useChatCalls";
 import { MessageBubble } from "./MessageBubble";
 import { SeenReceipt } from "./SeenReceipt";
 import { TypingIndicator } from "./TypingIndicator";
+import { CallTimelineRow } from "./CallTimelineRow";
 import { useTypers } from "../socket/useTypingStore";
 import { useAuthStore } from "@/shared/auth/store";
 
@@ -37,6 +43,7 @@ export function MessageThread({
 }: Props) {
   const me = useAuthStore((s) => s.user);
   const { data, isLoading, isError } = useMessages(conversationId, 1, 50);
+  const { data: callsData } = useChatCalls(conversationId, 1, 50);
   const typers = useTypers(conversationId);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const userPinnedToBottom = useRef(true);
@@ -80,9 +87,27 @@ export function MessageThread({
     );
   }
 
-  const rows = (data?.rows ?? []).slice().reverse();
+  const messages = (data?.rows ?? []).slice().reverse();
+  const calls = callsData?.rows ?? [];
 
-  if (rows.length === 0) {
+  // Merge messages + calls into one timeline sorted by timestamp.
+  type TimelineItem =
+    | { kind: "message"; ts: string; msg: ChatMessage }
+    | { kind: "call"; ts: string; call: CallHistoryEntry };
+  const items: TimelineItem[] = [
+    ...messages.map((m) => ({
+      kind: "message" as const,
+      ts: m.createdAt,
+      msg: m,
+    })),
+    ...calls.map((c) => ({
+      kind: "call" as const,
+      ts: c.startedAt,
+      call: c,
+    })),
+  ].sort((a, b) => a.ts.localeCompare(b.ts));
+
+  if (items.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-12 text-center">
         <div className="flex h-14 w-14 items-center justify-center rounded-full bg-brand-50 text-brand-600">
@@ -100,12 +125,12 @@ export function MessageThread({
 
   let lastDay = "";
   let lastSenderId: string | null = null;
-  // Story 12.4 — find the index of my LAST own-message so we can render
-  // SeenReceipt under it only (Slack/iMessage convention; per-message
-  // receipts are visual noise).
+  // Story 12.4 — find the index of my LAST own-message in the merged list
+  // (matching the conventional spot for SeenReceipt).
   const lastOwnIdx = (() => {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      if (rows[i]!.senderId === me?.id) return i;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!;
+      if (item.kind === "message" && item.msg.senderId === me?.id) return i;
     }
     return -1;
   })();
@@ -117,11 +142,26 @@ export function MessageThread({
       className="flex-1 overflow-y-auto px-6 py-6"
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-3">
-        {rows.map((msg, i) => {
-          const day = dayKey(msg.createdAt);
+        {items.map((item, i) => {
+          const day = dayKey(item.ts);
           const showDayDivider = day !== lastDay;
           if (showDayDivider) lastSenderId = null;
           lastDay = day;
+          if (item.kind === "call") {
+            return (
+              <div key={`call-${item.call.id}`}>
+                {showDayDivider && (
+                  <div className="my-4 flex justify-center">
+                    <span className="rounded-full bg-white/80 px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 shadow-sm ring-1 ring-slate-200/70 backdrop-blur">
+                      {formatDate(item.ts)}
+                    </span>
+                  </div>
+                )}
+                <CallTimelineRow call={item.call} meId={me?.id} />
+              </div>
+            );
+          }
+          const msg = item.msg;
           // In groups, label each new sender's run of consecutive messages.
           const showSender =
             isGroup &&

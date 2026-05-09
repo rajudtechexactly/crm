@@ -473,7 +473,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 13: Event-Driven Notifications
 
-### Story 13.1 + 13.2 — Notification Worker + Real-Time WS Push
+### Story 13.1 + 13.2 — Notification Worker + Real-Time WS Push (✅ Done!)
 **Description:** A single notification consumer subscribes to all relevant domain events and fans out to email, SMS, in-app, and WebSocket channels per user preferences. The bell icon polling from Phase 2 is replaced with WS push (with polling fallback when WS is unavailable). Worker and push are one feature: the worker dispatches the WS event.
 **Acceptance Criteria:**
 - Given a `PaymentReceived` event, When consumed, Then email + in-app + WS notification are dispatched per user prefs.
@@ -486,7 +486,7 @@ Scope: Chat System · RabbitMQ · Event-Driven Notifications · Analytics Dashbo
 
 ## EPIC 14: Analytics Dashboard
 
-### Story 14.1 — Sales KPIs (MRR, Pipeline Value, Won/Lost)
+### Story 14.1 — Sales KPIs (MRR, Pipeline Value, Won/Lost) (✅ Done!)
 **Description:** Dashboard cards showing key metrics scoped to tenant.
 **Acceptance Criteria:**
 - Given tenant data, When the dashboard is loaded, Then MRR, pipeline $, won deals (this month), lost deals are shown.

@@ -116,6 +116,11 @@ export const ALLOWED_CHAT_ATTACHMENT_MIME = [
   "audio/mp4",
   "audio/mpeg",
   "audio/wav",
+  // Story 12.7 — call recordings (canvas composite + WebAudio mix). webm
+  // is the Chromium/Firefox default; mp4 is Safari's. Cloudinary `video`
+  // resource_type handles both.
+  "video/webm",
+  "video/mp4",
 ] as const;
 export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB (AC2)
 

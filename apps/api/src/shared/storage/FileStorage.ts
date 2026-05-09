@@ -119,6 +119,7 @@ class CloudinaryStorage implements FileStorage {
     this.ensureConfigured();
     const isImage = mimeType.startsWith("image/");
     const isAudio = mimeType.startsWith("audio/");
+    const isVideo = mimeType.startsWith("video/");
     // Per-tenant subdir so cleanup + accounting is straightforward when we
     // need it. UUID-based public_id (not filename) so user-controlled bytes
     // never end up in URLs.
@@ -126,12 +127,10 @@ class CloudinaryStorage implements FileStorage {
 
     // resource_type:
     //  - "image" for image/* — auto-format/quality pipeline
-    //  - "video" for audio/* — Cloudinary's a/v pipeline (handles audio
-    //    too); gives us a stable URL the browser's <audio> element can
-    //    play directly. (Cloudinary's "raw" works for audio but doesn't
-    //    set the right Content-Type for in-browser playback.)
+    //  - "video" for audio/* and video/* — Cloudinary's a/v pipeline (also
+    //    serves audio with the right Content-Type for browser playback).
     //  - "raw" for PDFs and anything else — passthrough
-    const resourceType = isImage ? "image" : isAudio ? "video" : "raw";
+    const resourceType = isImage ? "image" : isAudio || isVideo ? "video" : "raw";
 
     const result = await new Promise<UploadApiResponse>((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
